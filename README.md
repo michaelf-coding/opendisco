@@ -863,7 +863,9 @@ it's the device's only address (no DHCP); radios that have a lease often report 
 and that one is ignored. Left out: public addresses (private ranges only), airMAX's
 192.168.172.x wireless management address (every radio has 192.168.172.1), subnets the
 networks file already lists, and scan targets (routed or VPN subnets, where a temporary
-address would take the route away). At most 16 subnets per scan.
+address would take the route away). With Trunk VLANs or Direct, each subnet is probed on the
+VLAN its device was heard on, through that VLAN's temporary tagged interface; otherwise (and
+for a device whose VLAN isn't known) untagged. At most 16 subnets a VLAN (`--max-subnets`).
 In the app it's the **Probe discovered networks** switch next to Probe listed networks.
 
 **Rounds per interface:**
@@ -935,6 +937,13 @@ Other details:
 
 - **Probing known VLANs:** `--vlan 20,30,100-105` probes those VLANs directly. It can be
   combined with `--vlans`.
+- **How many subnets a VLAN:** up to 16 of the subnets heard on each VLAN (untagged counts as
+  one) are probed, and with `--discovered` up to 16 discovered ones too. `--max-subnets N`
+  changes that; in the app it's **Subnets probed per VLAN** in Settings. Each subnet adds a few
+  seconds.
+- **A native VLAN heard tagged:** when the switch says the port's native VLAN is 1 but frames
+  also arrive tagged VLAN 1, another network shares that id (something else tags it). That
+  VLAN is probed through a tagged interface like any other.
 - **A silent VLAN** (nothing heard, but listed by the switch or given with `--vlan`) is
   still probed with `networks.txt`. That's how a factory-default device sitting on
   192.168.1.20 gets found.

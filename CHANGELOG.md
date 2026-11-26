@@ -19,6 +19,12 @@ and known issues.
 - **Trunk VLANs probes a tagged native VLAN.** When the switch reports VLAN 1 (say) as the port's
   native VLAN but frames also arrive tagged with VLAN 1, a second network is sharing that VLAN id.
   Trunk VLANs used to skip it; it now probes it through a tagged interface like any other VLAN.
+- **Probe discovered networks uses the right VLAN.** With Trunk VLANs or Direct, a discovered
+  subnet is probed on the VLAN its device was heard on (a switch heard on VLAN 30 is probed
+  through VLAN 30).
+- **Subnets probed per VLAN** is a new setting (`--max-subnets`, default 16). Trunk VLANs and
+  Direct probe up to that many of the subnets heard on each VLAN (6 before), and Probe
+  discovered networks up to that many discovered ones on each VLAN.
 
 ## 1.8.3 (2026-11-18)
 

@@ -1495,5 +1495,7 @@
  "On Android: Settings › Network › Wi-Fi › the network › ✎ (or Advanced) › IP settings › Static.": "Androidの場合: 設定 › ネットワーク › Wi-Fi › そのネットワーク › ✎（または詳細設定） › IP設定 › 静的。",
  "Keep addresses (--hold) keeps that address for working on it, and Open Web UI, SSH and Ping put it back when it's needed.": "「アドレスを保持」（--hold）を使うと、そのアドレスを保持してこのデバイスで作業できます。「Web UIを開く」、SSH、Pingは必要なときにそのアドレスを戻します。",
  "{network}: probed through {address}, the temporary address OpenDisco keeps on {interface}.": "{network}: OpenDiscoが{interface}に保持している一時アドレス{address}経由でプローブしました。",
- "Answers discovery from other subnets (older firmware does), but its address isn't in this phone's subnet ({networks}), so its web UI can't be reached from here.": "他のサブネットからの探索に応答します（古いファームウェアはそうします）が、アドレスがこの電話のサブネット（{networks}）にないため、ここからWeb UIに届きません。"
+ "Answers discovery from other subnets (older firmware does), but its address isn't in this phone's subnet ({networks}), so its web UI can't be reached from here.": "他のサブネットからの探索に応答します（古いファームウェアはそうします）が、アドレスがこの電話のサブネット（{networks}）にないため、ここからWeb UIに届きません。",
+ "Subnets probed per VLAN": "VLANごとにプローブするサブネット数",
+ "Trunk VLANs, Direct and Probe discovered networks probe at most this many subnets on each VLAN (untagged counts as one), each through a temporary address. More finds more, but each one adds a few seconds.": "トランクのVLAN、デバイスに直結、検出したネットワークをプローブは、各VLAN（タグなしは1つと数えます）でこの数までのサブネットを、それぞれ一時アドレスでプローブします。多いほど見つかりますが、1つごとに数秒かかります。"
 }
