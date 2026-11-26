@@ -214,6 +214,26 @@ def flex(share: float) -> tuple:
     return first, 1000 - first
 
 
+# -- every widget of a window ------------------------------------------------------------
+def widgets(root):
+    """A widget and every widget in it, each before what it holds, in the order they're held: a
+    box's children, a tabbed pane's pages, a split pane's two sides, a scrolling pane's content.
+    (Toga keeps those in different places; a place that's empty is passed over.)"""
+    yield root
+    kind = type(root).__name__
+    if kind == "OptionContainer":
+        inner = [item.content for item in root.content]
+    elif kind == "SplitContainer":
+        inner = list(root.content)
+    elif kind == "ScrollContainer":
+        inner = [root.content]
+    else:
+        inner = list(root.children)
+    for child in inner:
+        if child is not None:
+            yield from widgets(child)
+
+
 # -- light and dark ----------------------------------------------------------------------
 APPEARANCE_KEY = "appearance"  # settings.json
 APPEARANCES = {"system": N_("System"), "light": N_("Light"), "dark": N_("Dark")}

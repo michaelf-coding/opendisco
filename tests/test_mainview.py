@@ -384,5 +384,32 @@ class Appearance(unittest.TestCase):
         self.assertFalse(mainview.wants_dark(None, True, follows_system=False))
 
 
+class Widgets(unittest.TestCase):
+    """The one walk of a window's widgets (the dark painter and the scroll bars' theme use it)."""
+
+    @staticmethod
+    def _widget(kind, name, children, content):
+        widget = type(kind, (), {})()
+        widget.name, widget.children, widget.content = name, list(children), content
+        return widget
+
+    def test_each_widget_before_what_it_holds_in_order(self):
+        w = self._widget
+        tabs = w("OptionContainer", "tabs", (), [SimpleNamespace(content=w("Label", "tab one", (), None)),
+                                                 SimpleNamespace(content=None),
+                                                 SimpleNamespace(content=w("Table", "tab three", (), None))])
+        split = w("SplitContainer", "split", (), [w("Box", "left", [w("Button", "in left", (), None)], None), None])
+        scroll = w("ScrollContainer", "scroll", (), w("Box", "scrolled", [w("Switch", "in scroll", (), None)], None))
+        root = w("Box", "root", [w("Label", "first", (), None), tabs, split, scroll,
+                                 w("ScrollContainer", "empty scroll", (), None)], None)
+        self.assertEqual([widget.name for widget in mainview.widgets(root)],
+                         ["root", "first", "tabs", "tab one", "tab three", "split", "left", "in left", "scroll",
+                          "scrolled", "in scroll", "empty scroll"])
+
+    def test_a_widget_alone(self):
+        only = self._widget("Label", "only", (), None)
+        self.assertEqual(list(mainview.widgets(only)), [only])
+
+
 if __name__ == "__main__":
     unittest.main()

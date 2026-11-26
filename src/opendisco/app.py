@@ -1494,10 +1494,12 @@ class OpenDiscoApp(toga.App):
         contents = [window.content for window in self.windows if not window.closed]
         return [widget for widget in [*contents, *held] if widget is not None]
 
-    def _paint_tree(self, widget, dark: bool):
-        kind = type(widget).__name__
-        # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
-        if kind not in DARK_SKIPPED and not getattr(widget, "own_colours", False):
+    def _paint_tree(self, root, dark: bool):
+        for widget in mainview.widgets(root):
+            kind = type(widget).__name__
+            # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
+            if kind in DARK_SKIPPED or getattr(widget, "own_colours", False):
+                continue
             if not dark:  # the system's own again (the app sets no colours anywhere else)
                 del widget.style.background_color
                 del widget.style.color
@@ -1506,17 +1508,6 @@ class OpenDiscoApp(toga.App):
                 if kind != "Label":  # (a label shows what's behind it)
                     widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
                                                      DARK["button"] if kind == "Button" else DARK["window"])
-        if kind == "OptionContainer":
-            inner = [item.content for item in widget.content]
-        elif kind == "SplitContainer":
-            inner = list(widget.content)
-        elif kind == "ScrollContainer":
-            inner = [widget.content]
-        else:
-            inner = list(widget.children)
-        for child in inner:
-            if child is not None:
-                self._paint_tree(child, dark)
 
     def _paint_native(self, dark: bool):
         """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
@@ -1553,25 +1544,14 @@ class OpenDiscoApp(toga.App):
         for root in self._paint_roots():
             self._theme_scroll_bars(root, dark, ctypes)
 
-    def _theme_scroll_bars(self, widget, dark: bool, ctypes):
-        kind = type(widget).__name__
-        if kind in ("Table", "Tree", "MultilineTextInput"):
-            try:
-                handle = ctypes.c_void_p(int(widget._impl.native.Handle.ToString()))
-                ctypes.windll.uxtheme.SetWindowTheme(handle, "DarkMode_Explorer" if dark else "Explorer", None)
-            except Exception:
-                pass
-        if kind == "OptionContainer":
-            inner = [item.content for item in widget.content]
-        elif kind == "SplitContainer":
-            inner = list(widget.content)
-        elif kind == "ScrollContainer":
-            inner = [widget.content]
-        else:
-            inner = list(widget.children)
-        for child in inner:
-            if child is not None:
-                self._theme_scroll_bars(child, dark, ctypes)
+    def _theme_scroll_bars(self, root, dark: bool, ctypes):
+        for widget in mainview.widgets(root):
+            if type(widget).__name__ in ("Table", "Tree", "MultilineTextInput"):
+                try:
+                    handle = ctypes.c_void_p(int(widget._impl.native.Handle.ToString()))
+                    ctypes.windll.uxtheme.SetWindowTheme(handle, "DarkMode_Explorer" if dark else "Explorer", None)
+                except Exception:
+                    pass
 
     def _repaint(self):
         """Windows: a window or a page made while the dark look is on gets it too."""
