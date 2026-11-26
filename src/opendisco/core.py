@@ -682,6 +682,22 @@ class Device:
         if ip and ip != "0.0.0.0" and ip not in self.ips:
             self.ips.append(ip)
 
+    def owns_mac(self, mac: str) -> bool:
+        """Whether a MAC seen at one of its addresses (in ARP, mDNS, SSDP, a capture) is this
+        device's own: its MAC, one it lists for its interfaces or its LLDP chassis, or one of its
+        other ports' (the same OUI, a few numbers away, or the locally administered twin airMAX
+        uses for its radio). Any other MAC is another device on the same address: an IP conflict,
+        to be listed on its own."""
+        mac = norm_mac(mac)
+        if not self.mac or mac == self.mac or mac in self.other_macs:
+            return True
+        ifaces = self.info.get("interfaces") or []
+        if mac in {x.get("mac") for x in ifaces if isinstance(x, dict)} | {self.lldp.get("chassis_mac")}:
+            return True
+        a, b = bytes.fromhex(self.mac.replace(":", "")), bytes.fromhex(mac.replace(":", ""))
+        return ((a[:3] == b[:3] and abs(int.from_bytes(a[3:], "big") - int.from_bytes(b[3:], "big")) <= 8)
+                or (a[0] ^ b[0] == 0x02 and a[1:] == b[1:]))
+
     def add_sample(self, rec: "PacketRecord") -> None:
         if len(self.samples) < 8 and all(s.proto != rec.proto for s in self.samples):
             self.samples.append(rec)
@@ -914,13 +930,17 @@ class Inventory:
 
     def attach(self, ip: str, mac: str | None, via: str) -> Device:
         """Attach a sighting from a non-UBNT source (ARP, mDNS, SSDP) to the device with that MAC,
-        else by IP. (By IP first, two devices sharing an address got linked to each other.)"""
-        mac = mac if valid_mac(mac) else None
+        else by IP. (By IP first, two devices sharing an address got linked to each other.) A MAC
+        that isn't the IP's device's own (owns_mac) is another device on that address, listed on
+        its own: the two get an IP conflict, rather than one hiding the other."""
+        mac = norm_mac(mac) if valid_mac(mac) else None
         dev = (self.find(mac=mac) if mac else None) or self.find(ip=ip)
-        if dev is None or (dev.mac is None and mac):
+        if dev is not None and mac and dev.mac and not dev.owns_mac(mac):
+            dev = self.devices[mac] = Device(key=mac, mac=mac)
+        elif dev is None or (dev.mac is None and mac):
             dev = self.lookup(mac=mac, ip=ip)
-        elif mac and dev.mac and norm_mac(mac) != dev.mac:
-            dev.other_macs.add(norm_mac(mac))
+        elif mac and dev.mac and mac != dev.mac:
+            dev.other_macs.add(mac)
         dev.add_ip(ip)
         dev.via.add(via)
         return dev
@@ -2941,8 +2961,10 @@ class Trunk:
                     for o in self.neighbors.values()):
                 continue
             mgmt = nb.lldp.get("mgmt_ip")
-            dev = (inv.find(mac=nb.mac) or inv.find(mac=nb.lldp.get("chassis_mac"))
-                   or (inv.find(ip=mgmt) if mgmt else None))
+            dev = inv.find(mac=nb.mac) or inv.find(mac=nb.lldp.get("chassis_mac"))
+            by_ip = inv.find(ip=mgmt) if mgmt and dev is None else None
+            if by_ip and any(by_ip.owns_mac(m) for m in (nb.mac, nb.lldp.get("chassis_mac")) if valid_mac(m)):
+                dev = by_ip  # (another MAC on its address is a device of its own: an IP conflict)
             if dev is None and (sniff_all or nb.vendor):
                 used = [(vid, ip) for vid, seen in sorted(nb.vlans.items()) for ip in sorted(seen["ips"])]
                 for vid, ip in used:  # a talker only judged at the end (--direct on a port with an address)

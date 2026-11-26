@@ -12,6 +12,11 @@ and known issues.
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
   management Wi-Fi, so that address no longer counts as a conflict between radios.
+- **Two devices on the same IP are both listed, each flagged "IP conflict".** A device seen only
+  through ARP, mDNS, SSDP or listening (one with discovery off, say) at the address of a device
+  already found was folded into it as one of its "Other MACs", so it never showed. A MAC is now
+  taken as the same device's only when it's one of its own (listed for its interfaces or LLDP
+  chassis, or a few numbers away on the same OUI); any other is a device of its own.
 
 ## 1.8.3 (2026-11-18)
 
