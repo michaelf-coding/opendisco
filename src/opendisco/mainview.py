@@ -1,0 +1,184 @@
+"""What the desktop main window's device list shows (app.py builds the window): which columns and
+in which order, the filter buttons over the list and each device's status dot. Nothing here needs
+a window, so the tests cover it without one.
+
+    python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+from opendisco import core, records
+from opendisco.i18n import N_
+
+# -- columns -----------------------------------------------------------------------------
+# The list shows the name first (it carries the status dot), then the address, then the export's
+# other columns in the export's order. The ones below start hidden (View > Columns… shows them);
+# a column this list doesn't know, one a later version adds, shows (Ethernet, the link speed, did).
+FIRST_COLUMNS = ("Name", "IP")
+HIDDEN_COLUMNS = ("VLAN", "Vendor", "MAC", "HTTP", "HTTPS", "SSH", "Uptime", "Via")
+FIXED_COLUMN = "name"  # always shown: the dot sits beside it
+COLUMNS_KEY = "hidden_columns"  # settings.json: the accessors of the columns switched off
+
+
+def column_order(columns) -> list:
+    """The export's columns (their English headings) in the order the list shows them."""
+    first = [c for c in FIRST_COLUMNS if c in columns]
+    return first + [c for c in columns if c not in first]
+
+
+def hidden_columns(saved, columns) -> set:
+    """The accessors of the columns that don't show: the saved choice (settings.json's list)
+    where there is one, else the ones that start hidden. Names that aren't columns are dropped,
+    and the name's column always shows."""
+    known = {c.lower() for c in columns}
+    if isinstance(saved, list):
+        hidden = {str(name) for name in saved}
+    else:
+        hidden = {c.lower() for c in HIDDEN_COLUMNS}
+    return (hidden & known) - {FIXED_COLUMN}
+
+
+def shown_columns(saved, columns) -> list:
+    """The headings of the columns that show, in the list's order."""
+    hidden = hidden_columns(saved, columns)
+    return [c for c in column_order(columns) if c.lower() not in hidden]
+
+
+# -- what the list's cells say -----------------------------------------------------------
+def firmware_text(d) -> str:
+    """The list's Firmware cell: "8.7.11 ↑ 8.7.25" when a newer release is out, short enough to
+    show whole beside the device pane; else the version, as health.firmware_cell has it. (Details,
+    the exports, the search and the sorting keep their own longer forms.)"""
+    fw = d.health.get("firmware") or {}
+    if fw.get("newer") and fw.get("latest"):
+        return f"{fw.get('current') or d.firmware} ↑ {fw['latest']}"
+    return d.firmware
+
+
+def status_text(text: str) -> str:
+    """The list's Status cell beside a status dot: core's text without its leading red exclamation
+    mark (core.ALERT, for a known CVE), which the red dot already says."""
+    return text.removeprefix(f"{core.ALERT} ")
+
+
+def list_floors(need, least, width, name=None, name_least=0.0, whole=(), other_least=0.0) -> tuple:
+    """The least width each column keeps in a list too narrow for what its columns hold, so every
+    row can still be read: the name's column name_least (a name's worth of letters), the columns
+    in `whole` (the address, the MAC) all they need, the others other_least (a few letters); none
+    more than it needs, none less than its heading (`least`). Returns (floors, scrolls): the
+    floors to fit the columns with, and whether even those are wider than the list, when they're
+    used as they are and the list scrolls sideways rather than cut the columns further."""
+    floors = []
+    for i, (wanted, heading) in enumerate(zip(need, least)):
+        if i in whole:
+            floors.append(max(heading, wanted))
+        else:
+            floors.append(max(heading, min(wanted, name_least if i == name else other_least)))
+    return floors, sum(floors) >= width
+
+
+# -- the status dot ----------------------------------------------------------------------
+DOT_LEVELS = ("error", "warn", "note", "ok")  # red, amber, blue, green
+
+
+def dot_level(d) -> str:
+    """The colour of a device's dot, as the level it stands for: "error" (red) with an error or a
+    known CVE, "warn" (amber) with warnings at most, "note" (blue) with notices only, "ok" (green)
+    with no finding."""
+    if d.cves:
+        return "error"
+    worst = "ok"
+    for issue in d.issues:
+        level = issue[0] if issue[0] in core.LEVEL_ORDER else "warn"
+        if core.LEVEL_ORDER.index(level) > core.LEVEL_ORDER.index(worst):
+            worst = level
+    return worst
+
+
+# -- the filter buttons ------------------------------------------------------------------
+ALL = "all"
+# (name, what its button says): a text here, or the Status column's word for a finding (core's)
+FILTERS = (("all", N_("All")), ("attention", N_("Needs attention")), ("cve", "CVE"),
+           ("firmware", N_("Firmware updates")), ("factory", "FACTORY-LOGIN"))
+
+
+def filter_title(name: str) -> str:
+    """A filter button's text in English (the app shows it through _()); the findings' names are
+    core's own, as the Status column says them."""
+    text = dict(FILTERS)[name]
+    return core.STATUS_LABELS.get(text, text)
+
+
+def _wanted(devices, name: str) -> set:
+    """The keys of the devices a filter keeps."""
+    if name == "attention":  # a warning or an error, as the Site Report counts them
+        return {d.key for d in records.needs_attention(devices)}
+    if name == "cve":
+        return {d.key for d in devices if d.cves}
+    if name == "firmware":  # a newer release is out (health.py's check)
+        return {d.key for d in devices if (d.health.get("firmware") or {}).get("newer")}
+    if name == "factory":
+        return {d.key for d in devices if any(issue[1] == "FACTORY-LOGIN" for issue in d.issues)}
+    return {d.key for d in devices}
+
+
+def filter_counts(devices) -> dict:
+    """How many of these devices each filter keeps: {name: count}."""
+    devices = list(devices)
+    return {name: len(_wanted(devices, name)) for name, _title in FILTERS}
+
+
+def filter_tree(devices, query: str = "", name: str = ALL) -> list:
+    """[(device, depth)] as records.filter_tree gives it for the search, narrowed to the devices
+    the filter keeps too. As there, a device that stays keeps the ones it was found through, so an
+    indented row still sits under its parent."""
+    devices = list(devices)
+    if name == ALL or name not in dict(FILTERS):
+        return records.filter_tree(devices, query)
+    wanted = _wanted(devices, name)
+    rows = core.tree_order(devices)
+    by_key = {d.key: d for d, _depth in rows}
+    keep = set()
+    for d, _depth in rows:
+        if d.key in wanted and records.matches(d, query):
+            current = d
+            while current is not None and current.key not in keep:
+                keep.add(current.key)
+                current = by_key.get(current.found_by.get("key"))
+    return [(d, depth) for d, depth in rows if d.key in keep]
+
+
+# -- the panes' sizes --------------------------------------------------------------------
+LAYOUT_KEY = "layout"  # settings.json: {"list": share, "upper": share, "pane": shown, "drawer": shown}
+LAYOUT = {"list": 0.66, "upper": 0.64, "pane": True, "drawer": True}
+SHARE_LIMITS = (0.15, 0.85)  # a divider never starts so far over that a pane can't be seen
+
+
+def layout(saved) -> dict:
+    """The main window's remembered layout: the device list's share of the width beside the device
+    pane, the upper part's share of the height over the drawer, and whether each shows. Anything
+    missing or not a sensible value is as at first."""
+    found = dict(LAYOUT)
+    if isinstance(saved, dict):
+        for key in ("list", "upper"):
+            value = saved.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 1:
+                found[key] = round(min(SHARE_LIMITS[1], max(SHARE_LIMITS[0], float(value))), 3)
+        for key in ("pane", "drawer"):
+            if isinstance(saved.get(key), bool):
+                found[key] = saved[key]
+    return found
+
+
+def flex(share: float) -> tuple:
+    """A divider's place as the two whole-number weights a split is made with."""
+    first = max(1, min(999, round(share * 1000)))
+    return first, 1000 - first
+
+
+# -- light and dark ----------------------------------------------------------------------
+APPEARANCE_KEY = "appearance"  # settings.json
+APPEARANCES = {"system": N_("System"), "light": N_("Light"), "dark": N_("Dark")}
+
+
+def appearance(saved) -> str:
+    return saved if saved in APPEARANCES else "system"

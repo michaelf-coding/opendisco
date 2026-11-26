@@ -1,0 +1,233 @@
+"""The desktop main window's list (mainview.py): the columns that show and their order, the filter
+buttons with their counts, the status dots and the remembered layout.
+
+    python3 -m unittest discover -s tests -v
+"""
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from opendisco import core, mainview, records  # noqa: E402
+
+COLUMNS = list(core.EXPORT_COLUMNS)
+CVE = SimpleNamespace(cve={"id": "CVE-2020-0000", "score": 9.8})  # a known CVE, as vulns.check lists them
+
+
+def device(key, ip="", parent=None, issues=(), cves=None, newer=False, name="", firmware="", **kw):
+    info = {**({"hostname": name} if name else {}), **({"firmware": firmware} if firmware else {})}
+    d = core.Device(key=key, ips=[ip] if ip else [], info=info, **kw)
+    d.issues = [tuple(issue) for issue in issues]
+    d.cves = cves
+    if newer:
+        d.health["firmware"] = {"newer": True, "latest": "9.9.9", "current": "1.0.0"}
+    if parent:
+        d.found_by = {"key": parent, "ip": "", "how": "ssh"}
+    return d
+
+
+def keys(rows):
+    return [(d.key, depth) for d, depth in rows]
+
+
+class Columns(unittest.TestCase):
+    def test_default_columns(self):
+        self.assertEqual(mainview.shown_columns(None, COLUMNS),
+                         ["Name", "IP", "Model", "Firmware", "Latency", "Ethernet", "Status"])
+
+    def test_default_columns_before_ethernet(self):
+        columns = [c for c in COLUMNS if c != "Ethernet"]
+        self.assertEqual(mainview.shown_columns(None, columns),
+                         ["Name", "IP", "Model", "Firmware", "Latency", "Status"])
+
+    def test_every_shown_column_sorts(self):
+        devs = [core.Device(key="a", ips=["192.0.2.1"]), core.Device(key="b")]
+        for heading in mainview.column_order(COLUMNS):
+            for descending in (False, True):
+                rows = records.sort_tree(mainview.filter_tree(devs), heading.lower(), descending)
+                self.assertEqual(sorted(d.key for d, _depth in rows), ["a", "b"], heading)
+
+    def test_every_column_is_listed_once(self):
+        order = mainview.column_order(COLUMNS)
+        self.assertEqual(order[:2], ["Name", "IP"])
+        self.assertEqual(sorted(order), sorted(COLUMNS))
+
+    def test_an_unknown_column_shows(self):
+        # a later version's column, after Latency: on by default, and with a saved choice from before it
+        columns = COLUMNS[:COLUMNS.index("Latency") + 1] + ["Link"] + COLUMNS[COLUMNS.index("Latency") + 1:]
+        self.assertEqual(mainview.shown_columns(None, columns),
+                         ["Name", "IP", "Model", "Firmware", "Latency", "Link", "Ethernet", "Status"])
+        self.assertIn("Link", mainview.shown_columns(["vlan", "mac"], columns))
+
+    def test_saved_choice(self):
+        shown = mainview.shown_columns(["latency", "firmware"], COLUMNS)
+        self.assertNotIn("Latency", shown)
+        self.assertIn("MAC", shown)
+        self.assertEqual(mainview.shown_columns([], COLUMNS), mainview.column_order(COLUMNS))
+
+    def test_name_always_shows_and_strangers_are_dropped(self):
+        self.assertEqual(mainview.hidden_columns(["name", "nonsense", 7, "via"], COLUMNS), {"via"})
+        self.assertEqual(mainview.hidden_columns("vlan", COLUMNS),  # not a list: as at first
+                         {c.lower() for c in mainview.HIDDEN_COLUMNS})
+
+    def test_hidden_by_default_are_columns(self):
+        self.assertLessEqual(set(mainview.HIDDEN_COLUMNS), set(COLUMNS))
+
+
+class Cells(unittest.TestCase):
+    def test_firmware_short_when_newer(self):
+        d = device("a", newer=True, firmware="XC.v8.7.11.46972")
+        d.health["firmware"]["current"] = "8.7.11"
+        self.assertEqual(mainview.firmware_text(d), "8.7.11 ↑ 9.9.9")
+        d.health["firmware"]["current"] = ""  # not told apart: the version as the device says it
+        self.assertEqual(mainview.firmware_text(d), "8.7.11.46972 ↑ 9.9.9")
+
+    def test_firmware_as_it_is_otherwise(self):
+        self.assertEqual(mainview.firmware_text(device("a", firmware="8.7.11")), "8.7.11")
+        d = device("b", firmware="8.7.25")
+        d.health["firmware"] = {"newer": False, "latest": "8.7.25", "current": "8.7.25"}
+        self.assertEqual(mainview.firmware_text(d), "8.7.25")
+        self.assertEqual(mainview.firmware_text(device("c")), device("c").firmware)
+
+    def test_status_without_the_exclamation_mark(self):
+        d = device("a", issues=[("warn", "CVE", "CVE-2020-0000")], cves=[CVE])
+        text = core.status_cell(d)[0]
+        self.assertTrue(text.startswith(core.ALERT))
+        self.assertEqual(mainview.status_text(text), core.status_label("CVE"))
+        plain = core.status_cell(device("b"))[0]
+        self.assertEqual(mainview.status_text(plain), plain)
+
+
+class NarrowList(unittest.TestCase):
+    NEED, LEAST = [200, 100, 120, 170, 60], [60, 40, 60, 80, 70]  # Name, IP, Model, Firmware, Latency
+
+    def floors(self, width, need=None):
+        return mainview.list_floors(need or self.NEED, self.LEAST, width, name=0, name_least=150, whole=[1],
+                                    other_least=90)
+
+    def test_readable_floors(self):
+        floors, scrolls = self.floors(600)
+        self.assertEqual(floors, [150, 100, 90, 90, 70])  # the name's letters, the address whole, a few letters
+        self.assertFalse(scrolls)
+
+    def test_none_keeps_more_than_it_needs_or_less_than_its_heading(self):
+        floors, _scrolls = self.floors(600, need=[90, 100, 65, 170, 60])
+        self.assertEqual(floors, [90, 100, 65, 90, 70])
+
+    def test_scrolls_rather_than_cut_further(self):
+        floors, scrolls = self.floors(480)
+        self.assertTrue(scrolls)
+        self.assertEqual(floors, [150, 100, 90, 90, 70])
+
+    def test_without_a_name_column(self):
+        floors, scrolls = mainview.list_floors(self.NEED, self.LEAST, 600)
+        self.assertEqual(floors, self.LEAST)
+        self.assertFalse(scrolls)
+
+
+class Dots(unittest.TestCase):
+    def test_levels(self):
+        self.assertEqual(mainview.dot_level(device("a")), "ok")
+        self.assertEqual(mainview.dot_level(device("a", issues=[("note", "OFF-SUBNET", "")])), "note")
+        self.assertEqual(mainview.dot_level(device("a", issues=[("note", "OFF-SUBNET", ""),
+                                                                ("warn", "LOSS", "")])), "warn")
+        self.assertEqual(mainview.dot_level(device("a", issues=[("warn", "LOSS", ""),
+                                                                ("error", "IP-CONFLICT", "")])), "error")
+
+    def test_a_cve_is_red(self):
+        self.assertEqual(mainview.dot_level(device("a", issues=[("warn", "CVE", "")], cves=[CVE])), "error")
+        self.assertEqual(mainview.dot_level(device("a", cves=[])), "ok")  # checked, none known
+
+    def test_an_unknown_level_counts_as_a_warning(self):
+        self.assertEqual(mainview.dot_level(device("a", issues=[("odd", "X", "")])), "warn")
+
+    def test_every_level_has_a_dot_image(self):
+        resources = Path(mainview.__file__).parent / "resources"
+        for level in mainview.DOT_LEVELS:
+            self.assertTrue((resources / f"dot-{level}.png").is_file(), level)
+
+
+class Filters(unittest.TestCase):
+    def devices(self):
+        return [device("ok", "192.0.2.1"),
+                device("warn", "192.0.2.2", issues=[("warn", "LOSS", "missed replies")]),
+                device("note", "192.0.2.3", issues=[("note", "OFF-SUBNET", "elsewhere")]),
+                device("cve", "192.0.2.4", issues=[("warn", "CVE", "CVE-2020-0000")], cves=[CVE]),
+                device("fw", "192.0.2.5", newer=True),
+                device("factory", "192.0.2.6", issues=[("error", "FACTORY-LOGIN", "ubnt / ubnt")])]
+
+    def test_counts(self):
+        self.assertEqual(mainview.filter_counts(self.devices()),
+                         {"all": 6, "attention": 3, "cve": 1, "firmware": 1, "factory": 1})
+        self.assertEqual(mainview.filter_counts([]), {"all": 0, "attention": 0, "cve": 0, "firmware": 0, "factory": 0})
+
+    def test_each_filter(self):
+        devs = self.devices()
+        self.assertEqual(keys(mainview.filter_tree(devs, "", "all")), keys(records.filter_tree(devs, "")))
+        self.assertEqual({k for k, _ in keys(mainview.filter_tree(devs, "", "attention"))}, {"warn", "cve", "factory"})
+        self.assertEqual(keys(mainview.filter_tree(devs, "", "cve")), [("cve", 0)])
+        self.assertEqual(keys(mainview.filter_tree(devs, "", "firmware")), [("fw", 0)])
+        self.assertEqual(keys(mainview.filter_tree(devs, "", "factory")), [("factory", 0)])
+
+    def test_attention_matches_the_site_report(self):
+        devs = self.devices()
+        self.assertEqual({k for k, _ in keys(mainview.filter_tree(devs, "", "attention"))},
+                         {d.key for d in records.needs_attention(devs)})
+
+    def test_combines_with_the_search(self):
+        devs = self.devices()
+        self.assertEqual(keys(mainview.filter_tree(devs, "192.0.2.4", "attention")), [("cve", 0)])
+        self.assertEqual(mainview.filter_tree(devs, "192.0.2.1", "attention"), [])  # found, but nothing to attend to
+        self.assertEqual(keys(mainview.filter_tree(devs, "192.0.2.5", "all")), [("fw", 0)])
+
+    def test_a_child_keeps_its_parents(self):
+        devs = [device("top", "192.0.2.1"), device("mid", "198.51.100.2", parent="top"),
+                device("leaf", "198.51.100.3", parent="mid", issues=[("error", "IP-CONFLICT", "")]),
+                device("other", "192.0.2.9")]
+        self.assertEqual(keys(mainview.filter_tree(devs, "", "attention")), [("top", 0), ("mid", 1), ("leaf", 2)])
+        self.assertEqual(mainview.filter_counts(devs)["attention"], 1)  # the parents are only kept in view
+
+    def test_an_unknown_filter_is_all(self):
+        devs = self.devices()
+        self.assertEqual(keys(mainview.filter_tree(devs, "", "nonsense")), keys(records.filter_tree(devs, "")))
+
+    def test_titles_are_cores_words(self):
+        self.assertEqual(mainview.filter_title("cve"), core.STATUS_LABELS["CVE"])
+        self.assertEqual(mainview.filter_title("factory"), core.STATUS_LABELS["FACTORY-LOGIN"])
+        self.assertEqual(mainview.filter_title("all"), "All")
+
+    def test_sorting_still_applies(self):
+        devs = [device("b", "192.0.2.2", name="beta", issues=[("warn", "LOSS", "")]),
+                device("a", "192.0.2.9", name="alpha", issues=[("warn", "LOSS", "")]), device("c", "192.0.2.1")]
+        rows = records.sort_tree(mainview.filter_tree(devs, "", "attention"), "name")
+        self.assertEqual(keys(rows), [("a", 0), ("b", 0)])
+
+
+class Layout(unittest.TestCase):
+    def test_first_layout(self):
+        self.assertEqual(mainview.layout(None), mainview.LAYOUT)
+        self.assertEqual(mainview.layout("nonsense"), mainview.LAYOUT)
+
+    def test_saved_and_clamped(self):
+        found = mainview.layout({"list": 0.5, "upper": 0.99, "pane": False, "drawer": "yes", "extra": 1})
+        self.assertEqual(found, {"list": 0.5, "upper": 0.85, "pane": False, "drawer": True})
+        self.assertEqual(mainview.layout({"list": 0.01})["list"], 0.15)
+        self.assertEqual(mainview.layout({"list": True, "upper": -3})["list"], mainview.LAYOUT["list"])
+        self.assertEqual(mainview.layout({"upper": 7})["upper"], mainview.LAYOUT["upper"])
+
+    def test_flex(self):
+        self.assertEqual(mainview.flex(0.62), (620, 380))
+        for share in (0.0001, 0.15, 0.5, 0.85, 0.9999):
+            first, second = mainview.flex(share)
+            self.assertTrue(first > 0 and second > 0 and first + second == 1000, share)
+
+    def test_appearance(self):
+        self.assertEqual(mainview.appearance(None), "system")
+        self.assertEqual(mainview.appearance("dark"), "dark")
+        self.assertEqual(mainview.appearance("purple"), "system")
+
+
+if __name__ == "__main__":
+    unittest.main()
