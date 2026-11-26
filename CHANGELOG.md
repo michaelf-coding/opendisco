@@ -8,6 +8,14 @@ and known issues.
 
 ## Unreleased
 
+- **Probe discovered networks.** A new switch next to Probe listed networks (`--discovered` on
+  the command line) probes the subnets of the devices a scan finds outside this computer's own:
+  a device at 192.168.5.23 while the computer is on 192.168.1.0/24 gets 192.168.5.0/24 probed
+  through a temporary address, with no networks file to edit. Gear found there that is in yet
+  another subnet gets one more round. A device whose only address is self-assigned (169.254.x.x,
+  no DHCP) is probed there too. airMAX's 192.168.172.x wireless management address, the extra
+  169.254 address radios with a lease report, public addresses and the subnets you scan as
+  targets are left out.
 - **Trunk VLANs probes a tagged native VLAN.** When the switch reports VLAN 1 (say) as the port's
   native VLAN but frames also arrive tagged with VLAN 1, a second network is sharing that VLAN id.
   Trunk VLANs used to skip it; it now probes it through a tagged interface like any other VLAN.
