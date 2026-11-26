@@ -23,13 +23,12 @@ import html
 import json
 import os
 import re
-import sys
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
-from opendisco import __version__, i18n, tls
+from opendisco import __version__, datafolder, i18n, tls
 from opendisco.i18n import _, N_, sentences, tr
 
 FORMAT = 1  # of cves.json; a saved list in another format is ignored
@@ -57,14 +56,9 @@ def nvd_url(cve_id: str) -> str:
 
 
 def default_data_dir() -> Path:
-    """The app's data folder, where Toga 0.5 puts it, for the command line to share the app's list."""
-    home = Path.home()
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "com.michaelfroehlke.opendisco" / "Data"
-    if sys.platform.startswith("win"):
-        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
-        return local / "Nekobyte-Coding" / "OpenDisco" / "Data"  # app.WINDOWS_PUBLISHER
-    return Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share") / "opendisco"
+    """The app's data folder, for the command line to share the app's list (datafolder.default_dir),
+    or the earlier one while bringing it over hasn't finished (datafolder.move_old_data)."""
+    return datafolder.in_use or datafolder.default_dir()
 
 
 # ---------------------------------------------------------------------------

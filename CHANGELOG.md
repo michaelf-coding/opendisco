@@ -49,6 +49,12 @@ and known issues.
   numbers, latency and uptime by time, and Status by how serious it is. Devices found through
   another one stay listed under it. Empty cells go last, and the list remembers the column you
   picked. On a Mac, Windows and Linux.
+- **Windows: the app's data folder is now `%LOCALAPPDATA%\Michael-Froehlke\OpenDisco`** (it was
+  `%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco`). The first time the new version opens, it copies
+  everything over (settings, the networks file, hidden devices, notes, config backups, SSH host
+  keys) and checks the copy before using it. If the copy can't finish, the app keeps using the old
+  folder and tries again the next time it opens. The old folder is left as it was. Saved logins
+  are in Windows Credential Manager and aren't affected.
 
 ## 1.8.3 (2026-11-18)
 
