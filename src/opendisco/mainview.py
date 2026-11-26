@@ -132,10 +132,14 @@ def _wanted(devices, name: str) -> set:
     return {d.key for d in devices}
 
 
-def filter_counts(devices) -> dict:
-    """How many of these devices each filter keeps: {name: count}."""
+def filter_counts(devices, query: str = "") -> dict:
+    """How many of these devices each filter finds, within the search: {name: count}. The rule is
+    the list's own (filter_tree): the devices the filter keeps that also match the search. A
+    device the list shows only because one found through it matches isn't counted: it's there
+    to say where the other one is."""
     devices = list(devices)
-    return {name: len(_wanted(devices, name)) for name, _title in FILTERS}
+    found = {d.key for d in devices if records.matches(d, query)}
+    return {name: len(_wanted(devices, name) & found) for name, _title in FILTERS}
 
 
 def filter_tree(devices, query: str = "", name: str = ALL) -> list:

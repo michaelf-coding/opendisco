@@ -1323,9 +1323,11 @@ class OpenDiscoApp(toga.App):
             pass  # the columns are still fitted as the rows change and the window is resized
 
     # -- the filters over the list -----------------------------------------------------
-    def _update_filter_buttons(self, listed):
-        """Each filter button's count of the listed devices; the one picked is ticked and bold."""
-        counts = mainview.filter_counts(listed)
+    def _update_filter_buttons(self, listed) -> dict:
+        """Each filter button's count: the listed devices it finds, within the search typed (the
+        rule the rows follow: mainview.filter_counts). The one picked is ticked and bold. Returns
+        the counts."""
+        counts = mainview.filter_counts(listed, self.search.value or "")
         for name, button in self.filter_buttons.items():
             picked = name == self.filter
             text = tr("{filter} ({count})", filter=_(mainview.filter_title(name)), count=counts[name])
@@ -1335,6 +1337,7 @@ class OpenDiscoApp(toga.App):
             weight = "bold" if picked else "normal"
             if button.style.font_weight != weight:
                 button.style.font_weight = weight
+        return counts
 
     def _pick_filter(self, name):
         self.filter = name
@@ -1970,8 +1973,7 @@ class OpenDiscoApp(toga.App):
         rows = []
         # Found through another device: indented under it, which a search keeps in view
         tree = mainview.filter_tree(listed, self.search.value or "", self.filter)
-        if self.filter_buttons:  # their counts, as the devices are now
-            self._update_filter_buttons(listed)
+        counts = self._update_filter_buttons(listed) if self.filter_buttons else {}  # as the devices are now
         if self.sort and not self.caps["mobile"]:  # a column's heading was clicked
             tree = records.sort_tree(tree, *self.sort)
         for d, depth in tree:
@@ -1998,8 +2000,9 @@ class OpenDiscoApp(toga.App):
             self.search_count.text = ""
         elif self.caps["mobile"]:
             self.search_count.text = tr("{shown} of {count} shown", shown=len(rows), count=len(listed))
-        else:  # (beside the search box in the bar, which is short of room)
-            self.search_count.text = tr("{shown} of {count}", shown=len(rows), count=len(listed))
+        else:  # beside the search box in the bar, which is short of room: the picked filter's own count
+            self.search_count.text = tr("{shown} of {count}", shown=counts.get(self.filter, len(rows)),
+                                        count=len(listed))
         data = self.table.data
         selected = getattr(self.table.selection, "key", None)
         if [key for key, _ in rows] == [getattr(row, "key", None) for row in data]:
