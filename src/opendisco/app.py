@@ -278,7 +278,6 @@ class OpenDiscoApp(toga.App):
                 except (NotImplementedError, RuntimeError, ValueError):
                     pass
         self.result = None  # the last finished scan
-        self.shown_key = None  # desktops: the device Details shows (on_select)
         self.demo = None  # demo.Demo while the demo network shows
         self.live_inv = None  # the inventory of the scan that's running
         self.running = False
@@ -302,8 +301,10 @@ class OpenDiscoApp(toga.App):
         self.dots = {}  # the status dots, by level
         self.start_screen = None  # in the list's place until the first scan
         self.drawer = self.body = self.upper = self.theme_button = None
-        self.page = None  # the device page beside the list (devicepage.Pane)
-        self.packets_text = ""  # the selected device's packets, decoded, for its Packets tab
+        # Desktops: the device page beside the list (devicepage.Pane), and the box it's in. (Not
+        # self.page: that's the phones' own page object, phone.py's.) None on phones, and on a
+        # desktop whose web view can't run the page: the device then shows as text (_page_failed).
+        self.device_page = self.device_area = None
         self.page_error = ""  # what last went wrong showing the device page
         self.close_columns = None  # closes View > Columns… while it's open
         self.options_row = None  # holds the options the picked mode uses (on_mode)
@@ -401,7 +402,7 @@ class OpenDiscoApp(toga.App):
         mono = Pack(flex=1, font_family="monospace", font_size=12 if mobile else 11)
         self.wire = toga.MultilineTextInput(readonly=True, placeholder=_("Sniff, Trunk VLANs and Direct show what "
                                             "they heard on the wire here."), style=mono)
-        self.shown_packets = None  # (device, packets received) the Packets tab shows
+        self.shown_packets = None  # (device, packets received, their text) the Packets tab shows
         self.notes = toga.MultilineTextInput(readonly=True, style=mono)
         self.log = toga.MultilineTextInput(readonly=True, style=mono)
         # Phones: a device's Details and Packets, as text, lead the tabs (titled in the app's language:
@@ -432,8 +433,10 @@ class OpenDiscoApp(toga.App):
             self.tabs = toga.OptionContainer(content=tabs, style=Pack(flex=1))
         else:
             self.drawer = toga.OptionContainer(content=lower, style=Pack(flex=1))
-            self.page = devicepage.Pane(toga, Pack, self._page_said, on_tick=self._page_tick,
-                                        showing=lambda: self.panes["pane"], dark=self.dark)
+            self.device_page = devicepage.Pane(
+                toga, Pack, self._page_said, on_tick=self._page_tick, showing=lambda: self.panes["pane"],
+                dark=self.dark, log=lambda text: self._append_log(text, False), failed=self._page_failed)
+            self.device_area = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[self.device_page.view])
 
         self.spinner = toga.ActivityIndicator()
         self.status = toga.Label(_("Ready."), style=Pack(flex=1, margin_left=6))
@@ -1104,7 +1107,7 @@ class OpenDiscoApp(toga.App):
         self.panes = mainview.layout(self.settings.get(mainview.LAYOUT_KEY))
         # (Toga names a split by its divider: VERTICAL is side by side)
         self.upper = toga.SplitContainer(
-            content=[(pane, share) for pane, share in zip((self.list_area, self.page.view),
+            content=[(pane, share) for pane, share in zip((self.list_area, self.device_area),
                                                           mainview.flex(self.panes["list"]))],
             direction=toga.SplitContainer.VERTICAL, style=Pack(flex=1))
         self.body = toga.SplitContainer(
@@ -1446,8 +1449,8 @@ class OpenDiscoApp(toga.App):
         self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
         if self.term:
             self.term.set_theme(self.dark)
-        if self.page:
-            self.page.set_theme(self.dark)
+        if self.device_page:
+            self.device_page.set_theme(self.dark)
         if self.close_settings and self.look_picker is not None:  # Settings is open: its list says the same
             shown = _(mainview.APPEARANCES[choice])
             if self.look_picker.value != shown:
@@ -1921,14 +1924,13 @@ class OpenDiscoApp(toga.App):
 
     def _show_packets(self, d, force=False):
         """Fill the Packets tab for a device; while scanning, only when it has sent more."""
-        if force or self.shown_packets != (d, d.ubnt_packets):
-            self.shown_packets = (d, d.ubnt_packets)
+        if force or (self.shown_packets or ())[:2] != (d, d.ubnt_packets):
             res = self.result
             text = core.render_packets(d, res.inv if res else self.live_inv, res.counters if res else None)
-            if self.page is None:
+            self.shown_packets = (d, d.ubnt_packets, text)
+            if self.device_page is None:
                 self.packets.value = text
             else:
-                self.packets_text = text
                 self._refresh_device()
 
     def _show_devices(self, devices):
@@ -1979,7 +1981,7 @@ class OpenDiscoApp(toga.App):
         if [key for key, _ in rows] == [getattr(row, "key", None) for row in data]:
             for row, (_, values) in zip(data, rows):
                 for attr, value in values.items():
-                    if getattr(row, attr) != value:
+                    if mainview.cell_changed(getattr(row, attr), value):
                         setattr(row, attr, value)
         else:
             self.table.data = [dict(values, key=key) for key, values in rows]
@@ -2094,23 +2096,16 @@ class OpenDiscoApp(toga.App):
         return self._device(getattr(row, "key", None)) if row is not None else None
 
     def on_select(self, widget, **kwargs):
+        """A device was selected, by hand or again after its row was replaced (a filter click, a scan
+        listing more): it shows as it is now. Shown again, nothing jumps: the device page takes
+        only what changed, and the Terminal leaves the session picked in it (show_device)."""
         d = self._selected_device()
         self._update_find_buttons()
         if d is None:  # (desktops: the device page says to select one)
             self._refresh_device()
             return
-        # Desktops: the device that shows already, selected again. Its row was replaced (a filter
-        # click, a scan listing more), or it was clicked again after a filter had taken it out of
-        # the list. Either way its page shows it as it is now, and since only what changed is sent
-        # to the page, its tab and its place stay; and the Terminal keeps the session picked in
-        # it. (A phone opens the device's page at every tap.)
-        again = not self.caps["mobile"] and d.key == self.shown_key
-        if not self.caps["mobile"]:
-            self.shown_key = d.key
         self._show_details(d)
-        self._show_packets(d, force=not again)
-        if again:
-            return
+        self._show_packets(d, force=True)
         if self.term:  # its session, if it has one; the others keep running
             self.term.show_device(d.key, d.ip or d.mac or _("this device"))
         if self.phone_ui:  # its own page
@@ -2122,22 +2117,21 @@ class OpenDiscoApp(toga.App):
     def _show_details(self, d, front=False):
         """Show a device's details as they are now. front: bring them into view too (a tool has
         just read something new into them)."""
-        if self.page is None:
+        if self.device_page is None:
             self.details.value = core.render_details(d)
             if front:
-                self.tabs.current_tab = _("Details")
+                self._show_tab(_("Details"))
             return
         self._refresh_device()
         if front and self._selected_device() is d:
             if not self.panes["pane"]:  # hidden: opened again, as a new session opens the drawer
                 self._toggle_pane("pane")
-            self.page.front("overview")
+            self.device_page.front("overview")
 
     def _clear_device(self):
         """A new scan is starting: nothing is listed, so no device shows."""
-        self.shown_packets = self.shown_key = None
-        self.packets_text = ""
-        if self.page is None:
+        self.shown_packets = None
+        if self.device_page is None:
             self.details.value = self.packets.value = ""
         else:
             self._refresh_device()
@@ -2147,14 +2141,15 @@ class OpenDiscoApp(toga.App):
         right-click menu would have it; with nothing selected, its hint to select one. Rows are
         replaced as the list changes, which drops the selection for a moment (_reselect puts it
         back): the hint waits for that (settled), so the page doesn't blink."""
-        if self.page is None:
+        if self.device_page is None:
             return
         d = self._selected_device()
-        if d is None and not settled and self.page.wanted.get("key"):
+        if d is None and not settled and self.device_page.wanted.get("key"):
             self.loop.call_later(0.3, lambda: self._refresh_device(settled=True))
             return
         try:
-            self.page.show(devicepage.model(d, self._menu_state(d) if d is not None else None, self.packets_text))
+            packets = self.shown_packets[2] if self.shown_packets and self.shown_packets[0] is d else ""
+            self.device_page.show(devicepage.model(d, self._menu_state(d) if d is not None else None, packets))
         except Exception:  # a bug here mustn't stop the scan that's listing its devices
             error = traceback.format_exc()
             if error != self.page_error:  # (said once, not at every refresh)
@@ -2166,17 +2161,48 @@ class OpenDiscoApp(toga.App):
         (a tool that started or finished, a session that opened, changes them with no other word)."""
         self._refresh_device(settled=True)
 
-    def _page_said(self, kind, name):
+    def _page_said(self, kind, name, key):
         """A click on the device page: one of the menu's actions, done as the menu does it, or a
-        CVE to read about on its NVD page. Anything else the page says is ignored."""
+        CVE to read about on its NVD page. key is the device the page showed when it was clicked:
+        an action is done only while that device is still the one selected (the app hears of a
+        click a moment later, and Copy IP address, Hide device and the rest act on the selection).
+        Anything else the page says is ignored."""
         try:
+            d = self._selected_device()
             if kind == "act" and name in devicepage.action_names(DEVICE_ACTIONS):
-                self._device_action(name)
-                self.loop.call_later(0.1, lambda: self._refresh_device(settled=True))
+                if d is not None and d.key == key:
+                    self._device_action(name)
+                    self.loop.call_later(0.1, lambda: self._refresh_device(settled=True))
             elif kind == "cve" and devicepage.CVE_ID.fullmatch(name):
                 webbrowser.open(vulns.nvd_url(name))
         except Exception:  # (the page goes on taking clicks)
             self._append_log(traceback.format_exc())
+
+    def _page_failed(self):
+        """The web view can't run the device page here (it never came up, or kept going away): the
+        device shows as text instead, in the Details and Packets tabs the pane had before the
+        page, as phones show it."""
+        if self.device_page is None:
+            return
+        mono = Pack(flex=1, font_family="monospace", font_size=11)
+        self.details = toga.MultilineTextInput(readonly=True, placeholder=_("Select a device to see everything "
+                                               "it reported and what to check."), style=mono)
+        self.packets = toga.MultilineTextInput(readonly=True, placeholder=_("Select a device to see the packets "
+                                               "it sent, decoded and checked for damage."), style=mono)
+        self.tabs = toga.OptionContainer(content=[(_("Details"), self.details), (_("Packets"), self.packets)],
+                                         style=Pack(flex=1))
+        view, self.device_page = self.device_page.view, None
+        try:
+            self.device_area.remove(view)
+            self.device_area.add(self.tabs)
+        except Exception:
+            self._append_log("Couldn't put the device's details in the page's place:\n" + traceback.format_exc(), False)
+            return
+        self._repaint()
+        d = self._selected_device()
+        if d is not None:
+            self._show_details(d)
+            self._show_packets(d, force=True)
 
     # -- device actions: right-click menu and the Device menu --------------------
     def _add_device_menu(self):

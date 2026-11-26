@@ -59,6 +59,35 @@ class NameCell(unittest.TestCase):
         self.assertEqual(mainview.name_text(d, 2), f"    └ CPE {records.NOTE_MARK}")  # (the indent stays)
 
 
+class Icon:
+    """A status dot as Toga's GTK backend before 0.5.7 has it: asking whether two are equal raises."""
+
+    def __eq__(self, other):
+        raise AttributeError("'Icon' object has no attribute 'path'")
+
+    __hash__ = object.__hash__
+
+
+class ChangedCells(unittest.TestCase):
+    def test_a_dot_that_changed_is_told_by_which_icon_it_is(self):
+        red, green = Icon(), Icon()
+        self.assertTrue(mainview.cell_changed((red, "Tower1"), (green, "Tower1")))  # (it raised here)
+        self.assertFalse(mainview.cell_changed((red, "Tower1"), (red, "Tower1")))
+        self.assertTrue(mainview.cell_changed((red, "Tower1"), (red, "Tower1 ✎")))
+        self.assertTrue(mainview.cell_changed((red, "Tower1"), (green, "Tower2")))
+
+    def test_plain_cells_by_their_text(self):
+        self.assertFalse(mainview.cell_changed("10.60.12.1", "10.60.12.1"))
+        self.assertTrue(mainview.cell_changed("3 ms", "4 ms"))
+        self.assertTrue(mainview.cell_changed("", "OK"))
+
+    def test_a_cell_that_gains_or_loses_its_dot(self):
+        dot = Icon()
+        self.assertTrue(mainview.cell_changed("Tower1", (dot, "Tower1")))
+        self.assertTrue(mainview.cell_changed((dot, "Tower1"), "Tower1"))
+        self.assertTrue(mainview.cell_changed(None, (dot, "Tower1")))
+
+
 class Columns(unittest.TestCase):
     def test_default_columns(self):
         self.assertEqual(mainview.shown_columns(None, COLUMNS),
