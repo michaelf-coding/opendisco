@@ -447,31 +447,48 @@ class OwnSession(Session):
 EMPTY = N_("Right-click a device to get started: Open SSH or Ping.")  # the pane with no session shown
 
 
-def page_html() -> str:
+# The page's light look (the dark one is xterm.js's own colours on #1e1e1e): text and the sixteen
+# ANSI colours dark enough to read on white.
+LIGHT_THEME = {"background": "#ffffff", "foreground": "#1e1e1e", "cursor": "#1e1e1e", "cursorAccent": "#ffffff",
+               "selectionBackground": "#add6ff", "black": "#000000", "red": "#c72e2e", "green": "#007a00",
+               "yellow": "#7a6400", "blue": "#0451a5", "magenta": "#a304a3", "cyan": "#047c94", "white": "#555555",
+               "brightBlack": "#666666", "brightRed": "#c72e2e", "brightGreen": "#0b8a0b", "brightYellow": "#8a6d00",
+               "brightBlue": "#0451a5", "brightMagenta": "#a304a3", "brightCyan": "#047c94", "brightWhite": "#3b3b3b"}
+
+
+def page_html(dark: bool = True) -> str:
     xterm = RESOURCES / "xterm"
-    return """<!doctype html><html><head><meta charset="utf-8"><style>%s
-html, body { margin: 0; height: 100%%; background: #1e1e1e; overflow: hidden; }
-.xterm .xterm-viewport { background-color: #1e1e1e !important; }
+    return """<!doctype html><html%s><head><meta charset="utf-8"><style>%s
+:root { --bg: #1e1e1e; --thumb: #4a4a4a; --dim: #a0a0a0; }
+:root.light { --bg: #ffffff; --thumb: #c1c1c1; --dim: #5f5f5f; }
+html, body { margin: 0; height: 100%%; background: var(--bg); overflow: hidden; }
+.xterm .xterm-viewport { background-color: var(--bg) !important; }
 ::-webkit-scrollbar { width: 10px; }
-::-webkit-scrollbar-track { background: #1e1e1e; }
-::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 5px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--thumb); border-radius: 5px; }
 .term { position: absolute; inset: 4px 2px 2px 6px; display: none; }
 .term.on { display: block; }
 #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-         padding: 0 24px; text-align: center; color: #a0a0a0;
+         padding: 0 24px; text-align: center; color: var(--dim);
          font: 13px -apple-system, "Segoe UI", system-ui, sans-serif; }
 </style><script>%s</script><script>%s</script></head><body>
 <div id="empty">%s</div>
 <script>
 const S = {}, outbox = [];
-let current = null;
+const THEMES = {dark: {background: '#1e1e1e'}, light: %s};
+let current = null, look = document.documentElement.classList.contains('light') ? 'light' : 'dark';
+function theme(dark) {
+  look = dark ? 'dark' : 'light';
+  document.documentElement.classList.toggle('light', !dark);
+  for (const k in S) S[k].t.options.theme = THEMES[look];
+}
 function make(id) {
   const el = document.createElement('div');
   el.className = 'term';
   document.body.appendChild(el);
   // linkHandler: a link the device prints (OSC 8) isn't one to follow from here, so a click does nothing
   const t = new Terminal({fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", monospace', fontSize: 12,
-                          cursorBlink: true, scrollback: 10000, theme: {background: '#1e1e1e'},
+                          cursorBlink: true, scrollback: 10000, theme: THEMES[look],
                           linkHandler: {activate() {}}});
   const fit = new FitAddon.FitAddon();
   t.loadAddon(fit);
@@ -507,15 +524,17 @@ function drop(id) {
 }
 function take() { const s = JSON.stringify(outbox); outbox.length = 0; return s; }
 new ResizeObserver(() => { if (current && S[current]) S[current].fit.fit(); }).observe(document.body);
-</script></body></html>""" % ((xterm / "xterm.css").read_text(encoding="utf-8"), (xterm / "xterm.js").read_text(encoding="utf-8"),
-                               (xterm / "addon-fit.js").read_text(encoding="utf-8"), html.escape(_(EMPTY)))
+</script></body></html>""" % ("" if dark else ' class="light"', (xterm / "xterm.css").read_text(encoding="utf-8"),
+                               (xterm / "xterm.js").read_text(encoding="utf-8"),
+                               (xterm / "addon-fit.js").read_text(encoding="utf-8"), html.escape(_(EMPTY)),
+                               json.dumps(LIGHT_THEME))
 
 
 class TerminalPane:
     """The Terminal tab: a session picker over an xterm.js web view with one terminal per
     session. Showing a device shows its latest session; the others keep running."""
 
-    def __init__(self, toga, Pack, on_close=None):
+    def __init__(self, toga, Pack, on_close=None, dark: bool = True):
         from toga.style.pack import COLUMN, ROW
         self.toga = toga
         self.sessions: dict = {}  # sid -> Session
@@ -525,8 +544,9 @@ class TerminalPane:
         self.pending: list = []  # JavaScript to run once the page is ready
         self.pumping = False
         self.on_close = on_close
+        self.dark = dark  # the page's look: dark as a terminal usually is, or light with the app (set_theme)
         self.view = toga.WebView(style=Pack(flex=1))
-        self.view.set_content("https://terminal.invalid/", page_html())
+        self.view.set_content("https://terminal.invalid/", page_html(dark))
         self.choice = toga.Selection(items=[], on_change=self._chosen, style=Pack(width=360))
         self.close_button = toga.Button(_("Close session"), on_press=self._close_current, enabled=False)
         self.box = toga.Box(style=Pack(direction=COLUMN, flex=1, gap=6), children=[
@@ -613,6 +633,12 @@ class TerminalPane:
         for session in list(self.sessions.values()):
             session.close()
         self.sessions.clear()
+
+    def set_theme(self, dark: bool) -> None:
+        """The page and every terminal on it dark or light, as the app turns."""
+        if dark != self.dark:
+            self.dark = dark
+            self._js(f"theme({json.dumps(bool(dark))})")
 
     # -- talking to the page ---------------------------------------------
     def _js(self, code: str) -> None:

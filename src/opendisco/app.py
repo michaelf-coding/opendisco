@@ -27,6 +27,7 @@ from travertino.size import at_least
 from opendisco import (FULL_NAME, __version__, core, datafolder, fullexport, health, i18n, phone, records,
                        savedlogins, screenfit, terms, updatekey, vulns)
 from opendisco.i18n import _, N_, tr
+from opendisco import mainview  # the desktop main window's list: its columns, filters and status dots
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
     from opendisco import update
@@ -47,8 +48,10 @@ MODES = [
 ]
 COLUMNS = list(core.EXPORT_COLUMNS)
 ACCESSORS = [c.lower() for c in COLUMNS]
-# The columns that stay whole longest when the list is too narrow for them all (fit_columns)
-WHOLE = ("IP", "MAC")
+HEADINGS = dict(zip(ACCESSORS, COLUMNS))  # a column's English heading, by its accessor
+# The columns that stay whole longest when the list is too narrow for them all (fit_columns):
+# what tells one device from another
+WHOLE = ("Name", "IP", "MAC")
 # Phones: Android's table doesn't scroll sideways, so twelve columns ran off the screen. Three
 # larger ones instead; tapping a device shows the rest in Details.
 PHONE_COLUMNS = [N_("IP"), N_("Model"), N_("Name")]
@@ -91,6 +94,25 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins", *SETTINGS, "update",
                   "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
                   records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
+# The desktop main window's own: light or dark, the columns switched off, and the panes' sizes
+SAVED_SETTINGS += (mainview.APPEARANCE_KEY, mainview.COLUMNS_KEY, mainview.LAYOUT_KEY)
+# Light and dark, on every desktop: macOS's and Linux's standard controls turn at the app's word
+# (_apply_appearance). Windows Forms' controls don't: they keep the system's light colours
+# whatever an app asks for. There the app paints its own dark colours on its own widgets (_paint),
+# which leaves some parts light: column headings, the tab strips, tick boxes, drop-down arrows and
+# lists, menus once opened, and the system's dialogs. Not tried on a Windows PC yet.
+PAINTS_APPEARANCE = ("windows",)
+DARK = {"window": "#202020", "field": "#2b2b2b", "button": "#3a3a3a", "text": "#f0f0f0"}  # (_paint)
+# The widgets painted as places to type or pick in, and the ones that keep their own background
+DARK_FIELDS = ("TextInput", "PasswordInput", "NumberInput", "MultilineTextInput", "Table", "Tree", "DetailedList",
+               "Selection")
+DARK_SKIPPED = ("WebView", "ActivityIndicator", "ImageView", "Canvas", "ProgressBar")
+# The start screen's choices, before the first scan: (the mode each starts, its button)
+START_CHOICES = (("Quick", N_("Quick scan")), ("Full scan", N_("Full scan")), ("Demo network", N_("Try the demo")))
+COPYRIGHT = N_("© 2026 Michael Froehlke")  # at the end of the desktops' status line
+# A narrow list: the letters a name keeps, and the other columns (the address and the MAC stay
+# whole); narrower than that, the list scrolls sideways
+NAME_CHARS, OTHER_CHARS = 18, 10
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
@@ -268,6 +290,7 @@ class OpenDiscoApp(toga.App):
                 except (NotImplementedError, RuntimeError, ValueError):
                     pass
         self.result = None  # the last finished scan
+        self.shown_key = None  # desktops: the device Details shows (on_select)
         self.demo = None  # demo.Demo while the demo network shows
         self.live_inv = None  # the inventory of the scan that's running
         self.running = False
@@ -285,6 +308,22 @@ class OpenDiscoApp(toga.App):
         self.update_cancel = None  # stops a download
         self.close_settings = None
         self._panels = []  # Android: (page, what Back does, title, subtitle) over the device list, newest last
+        # Desktops (the main window's parts, _desktop_window): None or empty on phones
+        self.filter = mainview.ALL  # the filter button picked over the device list
+        self.filter_buttons = {}
+        self.dots = {}  # the status dots, by level
+        self.start_screen = None  # in the list's place until the first scan
+        self.drawer = self.body = self.upper = self.theme_button = None
+        self.close_columns = None  # closes View > Columns… while it's open
+        self.options_row = None  # holds the options the picked mode uses (on_mode)
+        self.options_area = self.options_holder = None  # the row (in its holder) over the line that says what the mode does
+        self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
+        self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
+        self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
+        self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
+        self.system_dark = False
+        self.theme_look = None  # Linux: the look a theme fixes, dark or light (_theme_look)
+        self.look_picker = None  # Settings' Appearance list, while Settings is open
         self.back_callback = None  # Android: takes Back while a page is open
         self._move_old_data()
         self._private_data()
@@ -302,7 +341,6 @@ class OpenDiscoApp(toga.App):
         i18n.set_language(i18n.choose(self.settings.get(i18n.SETTING)))
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
-        self.sort = self._saved_sort()  # (column, descending) the device list is sorted by, or None
         core.FACTORY_LOGINS_FOUND = self.settings.setdefault("factory_logins", {})  # kept with the settings
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
@@ -318,15 +356,17 @@ class OpenDiscoApp(toga.App):
         self.mode = toga.Selection(items=[_(m[0]) for m in self.modes], on_change=self.on_mode,
                                    style=Pack(flex=1) if mobile else Pack(width=190))
         self.port_names = self._ports()  # what the Interface list shows -> the interface name
-        self.port = toga.Selection(items=list(self.port_names), style=Pack(width=230))
-        self.start_button = toga.Button(_("Start"), on_press=self.on_start, style=Pack(width=90))
+        self.port = toga.Selection(items=list(self.port_names), style=Pack(width=200))
+        self.start_button = toga.Button(_("Start") if mobile else _("Scan"), on_press=self.on_start,
+                                        style=Pack(width=90))
         self.stop_button = toga.Button(_("Stop"), on_press=self.on_stop, enabled=False,
                                        style=Pack(flex=1) if phone_ui else Pack(width=90))
-        self.aliases = toga.Switch(_("Probe listed networks (temporary addresses)"), enabled=self.caps["aliases"])
+        self.aliases = toga.Switch(_("Probe listed networks"), enabled=self.caps["aliases"])  # (temporary addresses)
         self.aliases_choice = None  # the switch as it was set, while a mode that needs it on is picked
         # the subnets of devices found outside this computer's, through temporary addresses too
         self.discovered = toga.Switch(_("Probe discovered networks"), enabled=self.caps["aliases"])
-        self.deep = toga.Switch(_("Deep checks (ports, console API)"),
+        # (desktops' options row is short of room: there it's the two words, and Details says the rest)
+        self.deep = toga.Switch(_("Deep checks (ports, console API)") if mobile else _("Deep checks"),
                                 value=phone_ui and bool(self.settings.get("deep_checks")))  # phones: in Settings
         # GTK draws − and + beside the number, so on Linux the box takes its own width (for "300")
         # instead of a fixed one, which pushed the + outside the box.
@@ -357,9 +397,16 @@ class OpenDiscoApp(toga.App):
                                              style=Pack(flex=1))
                                  for action, text in (("find_http", "HTTP"), ("find_https", "HTTPS"),
                                                       ("find_ssh", "SSH"), ("all_ports", _("All ports")))]
-        else:
-            self.table = toga.Table(columns=_headed(COLUMNS, ACCESSORS), on_select=self.on_select,
+        else:  # the columns View > Columns… has on, the name first
+            shown = mainview.shown_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
+            self.table = toga.Table(columns=_headed(shown), on_select=self.on_select,
                                     on_activate=self.on_activate, style=Pack(flex=1))
+            if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's off now: not sorted
+                self.settings.pop(records.SORT_KEY, None)
+            self.dots = {level: toga.Icon(f"resources/dot-{level}") for level in mainview.DOT_LEVELS}
+            self.system_dark = self._system_dark()
+            self.theme_look = self._theme_look()
+            self.dark = self._wants_dark()
         mono = Pack(flex=1, font_family="monospace", font_size=12 if mobile else 11)
         self.details = toga.MultilineTextInput(readonly=True, placeholder=_("Select a device to see everything "
                                                "it reported and what to check."), style=mono)
@@ -372,19 +419,24 @@ class OpenDiscoApp(toga.App):
         self.log = toga.MultilineTextInput(readonly=True, style=mono)
         # The tabs are titled in the app's language: picked and compared as _("Details") and so on
         tabs = [(_("Details"), self.details), (_("Packets"), self.packets)]
+        # Desktops: the device pane keeps those two, and the rest go in the drawer under the list
+        lower = tabs if mobile else []
+        self.notes_title = _("Notes") if mobile else _("Scan notes")
         self.term = None
         self.console = None  # iOS: the Tools tab's output
         if phone_ui:  # ping, the port finder and more, in place of On the wire (a phone hears no wire)
             tabs.append((_("Tools"), phone.tools(self)))
         elif not mobile:  # SSH and ping sessions to devices
             from opendisco import terminal
-            self.term = terminal.TerminalPane(toga, Pack)
-            tabs.append((_("Terminal"), self.term.box))
+            self.term = terminal.TerminalPane(toga, Pack, dark=self.dark)  # light or dark with the app
+            lower.append((_("Terminal"), self.term.box))
         if not phone_ui:
-            tabs.append((_("On the wire"), self.wire))
-        tabs += [(_("Notes"), self.notes), (_("Log"), self.log)]
+            lower.append((_("On the wire"), self.wire))
+        lower += [(self.notes_title, self.notes), (_("Log"), self.log)]
         self.networks = None  # the networks file's editor, in Settings while it's open
         self.tabs = toga.OptionContainer(content=tabs, style=Pack(flex=1))
+        if not mobile:
+            self.drawer = toga.OptionContainer(content=lower, style=Pack(flex=1))
 
         self.spinner = toga.ActivityIndicator()
         self.status = toga.Label(_("Ready."), style=Pack(flex=1, margin_left=6))
@@ -396,38 +448,30 @@ class OpenDiscoApp(toga.App):
         self.main_window = toga.MainWindow(title=title, **self._first_frame())
         if phone_ui:  # the device list; each device gets a page of its own
             self.main_window.content = phone.main_screen(self)
-        else:
-            controls = [toga.Label(_("Mode")), self.mode]
-            if not mobile:
-                controls += [toga.Label(_("Interface")), self.port]
-            controls += [self.start_button, self.stop_button] + ([] if mobile else [self.mode_help])
-            options = [self.aliases, self.discovered, self.deep] if not mobile else [self.deep]
+        elif mobile:  # a phone without screens of its own: one column, no splitter
+            controls = [toga.Label(_("Mode")), self.mode, self.start_button, self.stop_button]
+            options = [self.deep]
             if self.offers_listening:
                 options += [toga.Label(_("Listen (s)")), self.listen]
-            if not mobile:
-                options += [toga.Box(style=Pack(flex=1)), self.hidden_button]
             footer = [self.spinner, self.status, self.export_button]
             if self.caps["aliases"]:
                 footer.append(self.hold_button)
 
             row = Pack(direction=ROW, align_items="center", gap=8)
             searching = toga.Box(style=row, children=[self.search, self.search_count])
-            if mobile:  # phones: one column, no splitter
-                finder = toga.Box(style=Pack(direction=ROW, align_items="center", gap=4),
-                                  children=[toga.Label(_("Find port")), *self.find_buttons])
-                body = toga.Box(style=Pack(direction=COLUMN, flex=1, gap=6),
-                                children=[searching, self.table, finder, self.tabs])
-            else:
-                listed = toga.Box(style=Pack(direction=COLUMN, gap=6), children=[searching, self.table])
-                body = toga.SplitContainer(content=[listed, self.tabs], direction=toga.SplitContainer.HORIZONTAL,
-                                           style=Pack(flex=1))
+            finder = toga.Box(style=Pack(direction=ROW, align_items="center", gap=4),
+                              children=[toga.Label(_("Find port")), *self.find_buttons])
+            body = toga.Box(style=Pack(direction=COLUMN, flex=1, gap=6),
+                            children=[searching, self.table, finder, self.tabs])
             self.main_window.content = toga.Box(style=Pack(direction=COLUMN, margin=10, gap=8), children=[
                 toga.Box(style=row, children=controls),
-                *([self.mode_help] if mobile else []),
+                self.mode_help,
                 toga.Box(style=row, children=options),
                 body,
                 toga.Box(style=row, children=footer),
             ])
+        else:
+            self.main_window.content = self._desktop_window()
         self.main_content = self.main_window.content
         self.on_exit = self.handle_exit
         if phone_ui:  # Settings, Export and the scan's Notes and Log are in the title bar
@@ -441,17 +485,21 @@ class OpenDiscoApp(toga.App):
         self.on_mode(self.mode)
         if not mobile:
             self._add_device_menu()
+            self._apply_appearance()  # before the window shows, so it doesn't open light and turn dark
         self.main_window.show()
         if not mobile:
             self._install_context_menu()
             self._install_status_tips()
             self._install_sorting()
+            self._fit_desktop()
         # macOS re-centres the tab labels whenever it re-tiles the tab view (window resizes,
         # dragging the divider, tab changes, moving to another display), so snap a moment later.
         self.main_window.on_resize = lambda *args, **kwargs: (self.loop.call_later(0.05, self._align_tab_labels),
                                                               self.loop.call_later(0.05, self._size_columns),
                                                               self.loop.call_later(0.05, self._fit_safe_area))
         self.tabs.on_select = lambda *args, **kwargs: self.loop.call_later(0.05, self._align_tab_labels)
+        if self.drawer is not None:
+            self.drawer.on_select = self.tabs.on_select
         self._watch_tab_labels()
         self.loop.call_later(0.3, self._align_tab_labels)
         self.loop.call_later(0.3, self._fit_safe_area)
@@ -495,6 +543,7 @@ class OpenDiscoApp(toga.App):
                 close[0]()
             else:
                 self.main_window.content = self.main_content
+            self._repaint()
             self._opened()
             self.loop.call_later(0.3, self._align_tab_labels)
             self.loop.call_later(0.3, self._fit_safe_area)
@@ -522,6 +571,7 @@ class OpenDiscoApp(toga.App):
             self.loop.call_later(0.1, lambda: close.append(phone.hook(self, "present")(self, page)))
         else:
             self.main_window.content = phone.middle(self, page) if self.phone_ui else page
+            self._repaint()
 
     def _terms_text(self):
         """The terms in the app's language and, where that's a translation, a switch showing the
@@ -632,22 +682,29 @@ class OpenDiscoApp(toga.App):
             return
         try:
             from rubicon.objc import NSPoint
-            view = self.tabs._impl.native
-            scale = view.window.backingScaleFactor if view.window else 2.0
-            for sub in view.subviews:
-                if "Segmented" not in str(sub.className):
-                    continue
-                origin = view.convertPoint_toView_(sub.frame.origin, None)  # in window coordinates
-                dx = round(origin.x * scale) / scale - origin.x
-                dy = round(origin.y * scale) / scale - origin.y
-                if dx or dy:
-                    dy = -dy if view.isFlipped else dy
-                    sub.setFrameOrigin(NSPoint(sub.frame.origin.x + dx, sub.frame.origin.y + dy))
+            for view in self._tab_views():
+                scale = view.window.backingScaleFactor if view.window else 2.0
+                for sub in view.subviews:
+                    if "Segmented" not in str(sub.className):
+                        continue
+                    origin = view.convertPoint_toView_(sub.frame.origin, None)  # in window coordinates
+                    dx = round(origin.x * scale) / scale - origin.x
+                    dy = round(origin.y * scale) / scale - origin.y
+                    if dx or dy:
+                        dy = -dy if view.isFlipped else dy
+                        sub.setFrameOrigin(NSPoint(sub.frame.origin.x + dx, sub.frame.origin.y + dy))
         except Exception:
             pass  # purely cosmetic
 
-    # IP ... Status. Firmware is the widest: it fits "8.7.11 (latest: 8.7.25)" at the window's first size.
-    COLUMN_WEIGHTS = (1.1, 0.45, 0.8, 1.5, 1.0, 1.2, 1.9, 1.0, 0.8, 0.55, 0.6, 0.5, 0.7, 0.7, 1.3)
+    def _tab_views(self) -> list:
+        """The native tab views: the device pane's and, on desktops, the drawer's."""
+        return [tabs._impl.native for tabs in (self.tabs, self.drawer) if tabs is not None]
+
+    # Each column's share of the list's spare width, by its heading (one that isn't here takes 1).
+    # Firmware is the widest: it fits "8.7.11 (latest: 8.7.25)" at the window's first size.
+    COLUMN_WEIGHTS = {"IP": 1.1, "VLAN": 0.45, "Vendor": 0.8, "MAC": 1.5, "Model": 1.0, "Name": 1.5, "Firmware": 1.9,
+                      "Latency": 1.0, "Ethernet": 0.8, "HTTP": 0.55, "HTTPS": 0.6, "SSH": 0.5, "Uptime": 0.7, "Via": 0.7,
+                      "Status": 1.3}
 
     # Linux: what each column typically holds, for its width (the heading's when wider). Names,
     # models and Via are free text: they share what's left, names the most.
@@ -679,8 +736,20 @@ class OpenDiscoApp(toga.App):
 
     def _column_texts(self, titles) -> list:
         """Each column's few longest texts in the list (they stand for the rest), by English heading."""
+        def text(value):  # (the name's cell is its status dot and its text)
+            return str((value[1] if isinstance(value, tuple) else value) or "")
+
         rows = list(self.table.data)[:300]
-        return [sorted({str(getattr(r, title.lower(), "") or "") for r in rows}, key=len)[-5:] for title in titles]
+        return [sorted({text(getattr(r, title.lower(), "")) for r in rows}, key=len)[-5:] for title in titles]
+
+    def _shown(self) -> list:
+        """Desktops: the device list's columns as they stand, left to right, by accessor (View >
+        Columns… switches them on and off)."""
+        return [getattr(column, "accessor", None) for column in self.table.columns]
+
+    def _column_weights(self) -> list:
+        """COLUMN_WEIGHTS for the columns that show; one the weights don't know takes 1."""
+        return [self.COLUMN_WEIGHTS.get(HEADINGS.get(accessor), 1.0) for accessor in self._shown()]
 
     def _size_columns(self, *args, first: bool = False, **kwargs):
         """Windows: toga sizes the table's columns once, before the window has its width, which left
@@ -699,7 +768,7 @@ class OpenDiscoApp(toga.App):
                 view = self.table._impl.native_table
                 width = self.table._impl.native.contentSize.width
                 columns = list(view.tableColumns)
-                weights = self.COLUMN_WEIGHTS[:len(columns)]
+                weights = self._column_weights()
                 if width >= 200 and len(weights) == len(columns):
                     spacing = view.intercellSpacing.width * len(columns)
                     for column, weight in zip(columns, weights):
@@ -714,7 +783,8 @@ class OpenDiscoApp(toga.App):
             width = view.ClientSize.Width
             if width < 200:
                 return
-            texts = self._column_texts(COLUMNS)
+            titles = [HEADINGS[accessor] for accessor in self._shown()]
+            texts = self._column_texts(titles)
             if getattr(self, "_columns_sized", None) == (width, texts):
                 return
             self._columns_sized = (width, texts)
@@ -725,12 +795,19 @@ class OpenDiscoApp(toga.App):
                     for head, column in zip(least, texts)]
             need[0] += 20  # the first column leaves room for an icon
             least[0] += 20
-            weights = self.COLUMN_WEIGHTS[:view.Columns.Count]
+            weights = self._column_weights()
             if sum(need) <= width:
                 spare = width - sum(need)
                 sizes = [n + spare * w / sum(weights) for n, w in zip(need, weights)]
-            else:
-                sizes = fit_columns(need, least, width, [i for i, title in enumerate(COLUMNS) if title in WHOLE])
+            else:  # every column keeps a readable width; the list scrolls sideways before they're cut further
+                def letters(count):
+                    return TextRenderer.MeasureText("0" * count, font).Width + pad
+
+                whole = [i for i, title in enumerate(titles) if title in WHOLE]
+                floors, scrolls = mainview.list_floors(
+                    need, least, width, titles.index("Name") if "Name" in titles else None,
+                    letters(NAME_CHARS) + 20, [i for i in whole if titles[i] != "Name"], letters(OTHER_CHARS))
+                sizes = floors if scrolls else fit_columns(need, floors, width, whole)
             for column, size in zip(view.Columns, sizes):
                 column.Width = int(size)
         except Exception:
@@ -767,14 +844,21 @@ class OpenDiscoApp(toga.App):
                 return view.create_pango_layout(text).get_pixel_size()[0]
 
             least = [measure(t) + 16 for t in titles]
-            need = [max(head, max((measure(t) for t in column if t), default=0) + 14)
+            need = [max(head, max((measure(t) for t in column if t), default=0) + 10)
                     for head, column in zip(least, texts)]
+            if self.dots and "Name" in names:  # room for the status dot
+                need[names.index("Name")] += 20
             shares = [self.GTK_FLEXIBLE.get(t, 0) for t in names]
             if sum(need) <= width and sum(shares):  # the free-text ones share what's left
                 spare = width - sum(need)
                 widths = [n + spare * share / sum(shares) for n, share in zip(need, shares)]
-            else:
-                widths = fit_columns(need, least, width, [i for i, t in enumerate(names) if t in WHOLE])
+            else:  # every column keeps a readable width; the list scrolls sideways before they're cut further
+                whole = [i for i, t in enumerate(names) if t in WHOLE]
+                floors, scrolls = mainview.list_floors(
+                    need, least, width, names.index("Name") if "Name" in names else None,
+                    measure("0" * NAME_CHARS) + 10 + (20 if self.dots else 0),
+                    [i for i in whole if names[i] != "Name"], measure("0" * OTHER_CHARS) + 10)
+                widths = floors if scrolls else fit_columns(need, floors, width, whole)
             for column, w in zip(columns, widths):
                 column.set_expand(False)
                 column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
@@ -793,7 +877,7 @@ class OpenDiscoApp(toga.App):
         try:
             from rubicon.objc import Block, ObjCClass, ObjCInstance
             center = ObjCClass("NSNotificationCenter").defaultCenter
-            view = self.tabs._impl.native
+            views = self._tab_views()
             pending = []
 
             def changed(note: ObjCInstance) -> None:
@@ -805,9 +889,9 @@ class OpenDiscoApp(toga.App):
                 self._align_tab_labels()
 
             self._tab_label_block = Block(changed)  # keep the block and the observers alive
-            strips = [sub for sub in view.subviews if "Segmented" in str(sub.className)]
-            watched = [("NSViewFrameDidChangeNotification", v) for v in [view, *strips]]
-            watched.append(("NSWindowDidChangeBackingPropertiesNotification", view.window))
+            strips = [sub for view in views for sub in view.subviews if "Segmented" in str(sub.className)]
+            watched = [("NSViewFrameDidChangeNotification", v) for v in [*views, *strips]]
+            watched.append(("NSWindowDidChangeBackingPropertiesNotification", views[0].window))
             self._tab_label_observers = []
             for name, obj in watched:
                 if name == "NSViewFrameDidChangeNotification":
@@ -889,6 +973,7 @@ class OpenDiscoApp(toga.App):
         return screenfit.fit_position(position, size, self._work_area())
 
     def _show_over_main(self, window):
+        self._repaint()
         window.show()
         position = self._over_main(tuple(window.size))  # its real size, now its content is laid out
         if position:
@@ -969,6 +1054,612 @@ class OpenDiscoApp(toga.App):
                 style=Pack(direction=COLUMN, margin=(margin, margin, 0, margin), gap=gap), children=body)),
             buttons])
 
+    # -- the desktop main window -------------------------------------------------------
+    def _desktop_window(self):
+        """Desktops: a row of controls (the mode, the interface, Scan and Stop, the search, Export…,
+        Settings and light/dark), the options the mode uses with what the mode does, the filters
+        over the device list, the list beside the device pane with the drawer under both, and the
+        status line."""
+        row = Pack(direction=ROW, align_items="center", gap=8)
+        self.start_button.style.font_weight = "bold"  # the button the window is for
+        # The search's count sits before it and is the bar's flexible gap, so the search box stays
+        # put as the count comes and goes. The count and the status line give way when the window
+        # is narrow (the count's numbers come first), so a long text can't push the window off
+        # the screen.
+        self.search_count.style.update(flex=1, text_align="right")
+        del self.search.style.flex
+        try:  # a narrower box in a window that opens narrow (a small screen), or the count has no room
+            self.search.style.width = 220 if self.main_window.size.width >= 1340 else 170
+        except Exception:
+            self.search.style.width = 170
+        for label in (self.search_count, self.status):
+            self._let_shrink(label)
+        self._let_shrink(self.mode_help)
+        for button in (self.start_button, self.stop_button):  # as wide as their words: the bar is short of room
+            del button.style.width
+        bar = [toga.Label(_("Mode")), self.mode, toga.Label(_("Interface")), self.port, self.start_button,
+               self.stop_button, self.search_count, self.search, self.export_button,
+               toga.Button(_("Settings"), on_press=lambda widget, **kwargs: self.preferences())]
+        self.theme_button = toga.Button("", on_press=self.on_theme)
+        bar.append(self.theme_button)
+        self.listen_label = toga.Label(_("Listen (s)"))
+        # The options the picked mode uses (on_mode fills the row), and under them, on a line of
+        # its own, what the mode does: the same in every language, at every width. The row is as
+        # high as its tallest option whichever it holds (a box of that height beside it: a row
+        # given a height of its own would put what it holds at its top), so the list under it
+        # stays put as the mode changes.
+        del self.mode_help.style.flex
+        self.mode_help.style.margin_left = 0
+        self.options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
+        tallest = toga.Box(style=Pack(width=0, height=self._tallest(self.deep, self.listen)))
+        self.options_holder = toga.Box(style=Pack(direction=ROW, align_items="center"),
+                                       children=[tallest, self.options_row])
+        self.options_area = toga.Box(style=Pack(direction=COLUMN, gap=4),
+                                     children=[self.options_holder, self.mode_help])
+        self.filter_buttons = {
+            name: toga.Button("", on_press=lambda widget, name=name, **kwargs: self._pick_filter(name))
+            for name, _title in mainview.FILTERS}
+        self._update_filter_buttons(())
+        filters = toga.Box(style=row, children=[*self.filter_buttons.values(), toga.Box(style=Pack(flex=1)),
+                                                self.hidden_button])
+        self.list_area = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[self._start_screen()])
+        self.panes = mainview.layout(self.settings.get(mainview.LAYOUT_KEY))
+        # (Toga names a split by its divider: VERTICAL is side by side)
+        self.upper = toga.SplitContainer(
+            content=[(pane, share) for pane, share in zip((self.list_area, self.tabs),
+                                                          mainview.flex(self.panes["list"]))],
+            direction=toga.SplitContainer.VERTICAL, style=Pack(flex=1))
+        self.body = toga.SplitContainer(
+            content=[(pane, share) for pane, share in zip((self.upper, self.drawer),
+                                                          mainview.flex(self.panes["upper"]))],
+            direction=toga.SplitContainer.HORIZONTAL, style=Pack(flex=1))
+        footer = [self.spinner, self.status]
+        if self.caps["aliases"]:
+            footer.append(self.hold_button)
+        footer.append(toga.Label(_(COPYRIGHT)))
+        return toga.Box(style=Pack(direction=COLUMN, margin=10, gap=8), children=[
+            toga.Box(style=row, children=bar),
+            self.options_area,
+            filters,
+            self.body,
+            toga.Box(style=row, children=footer),
+        ])
+
+    def _let_shrink(self, label, lines=False):
+        """A label that gives way: where the window is too narrow for its text, the text ends in
+        "…" (or is cut at the label's edge) instead of setting the window's least width. A long
+        status line (the demo's, in Spanish) made the window wider than a 1280 screen. The label
+        needs flex in its row, which gives it the room that's left. lines: its text has several
+        lines (only GTK ends each of those in "…")."""
+        impl = label._impl
+        hint = impl.rehint
+
+        def shrinking():
+            hint()
+            label.intrinsic.width = at_least(0)
+
+        impl.rehint = shrinking
+        try:
+            if self.caps["platform"] == "linux":
+                from gi.repository import Pango
+                impl.native.set_ellipsize(Pango.EllipsizeMode.END)
+            elif self.caps["platform"] == "macos" and not lines:
+                impl.native.cell.lineBreakMode = 4  # NSLineBreakByTruncatingTail
+            elif self.caps["platform"] == "windows" and not lines:
+                impl.native.AutoEllipsis = True
+        except Exception:
+            pass  # cut at the label's edge, then
+
+    def _start_screen(self):
+        """In the list's place until the first scan: what the app is for, and three ways to begin,
+        each with what it does (the mode's own description)."""
+        choices = []
+        for mode, text in START_CHOICES:
+            found = next((m for m in self.modes if m[0] == mode), None)
+            if found is not None:
+                button = toga.Button(_(text), style=Pack(width=170),
+                                     on_press=lambda widget, mode=mode, **kwargs: self._start_mode(mode))
+                choices.append(toga.Box(style=Pack(direction=ROW, align_items="center", gap=12),
+                                        children=[button, toga.Label(i18n.fill(_(found[1]), 84))]))
+        self.start_screen = toga.ScrollContainer(style=Pack(flex=1), content=toga.Box(
+            style=Pack(direction=COLUMN, margin=24, gap=14), children=[
+                toga.Label(_("Find the Ubiquiti gear on this network"), style=Pack(font_weight="bold", font_size=18)),
+                toga.Label(i18n.fill(_("Pick a scan to begin. The devices it finds are listed here, each with "
+                                       "what to check."), 100)),
+                *choices]))
+        return self.start_screen
+
+    def _start_mode(self, mode):
+        """A start screen button: its mode picked in the bar, and started."""
+        if self.running or self.starting:
+            return
+        if "--demo" in next(m[2] for m in self.modes if m[0] == mode):
+            self.try_demo()
+            return
+        self.mode.value = _(mode)
+        asyncio.create_task(self.on_start(None))
+
+    def _show_list(self):
+        """Desktops: the device list in the start screen's place, from the first scan on."""
+        if self.start_screen is None:
+            return
+        screen, self.start_screen = self.start_screen, None
+        self.list_area.remove(screen)
+        self.list_area.add(self.table)
+        for wait in (0.1, 0.5):  # once it has its width (the rows are sized to it as they come, too)
+            self.loop.call_later(wait, lambda: self._size_columns(first=True))
+
+    def _mode_options(self, mode) -> list:
+        """Desktops: the options a mode uses, as the options row holds them; the others leave the
+        row. Trunk VLANs and Direct keep Probe listed networks in view, switched on: they always
+        probe through temporary addresses."""
+        name, _description, flags, needs = mode
+        if "--demo" in flags:  # (the demo network is the same whatever is switched on)
+            return []
+        wanted = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
+        wanted.append(self.deep)
+        if self.offers_listening and needs in ("listen", "vlans"):
+            wanted += [self.listen_label, self.listen]
+        return wanted
+
+    @staticmethod
+    def _tallest(*widgets) -> float:
+        """The height of the tallest of some widgets, as each says it needs before any window has
+        laid it out; 0 if none can say."""
+        heights = []
+        for widget in widgets:
+            try:
+                widget._impl.rehint()
+                heights.append(float(getattr(widget.intrinsic.height, "value", widget.intrinsic.height)))
+            except Exception:
+                pass
+        return max(heights, default=0)
+
+    def _fit_desktop(self):
+        """Once the main window is up: Scan as the button to press, the dots drawn smoothly, and
+        the device pane and the drawer hidden if that's how they were left."""
+        try:
+            if self.caps["platform"] == "linux":
+                self.start_button._impl.native.get_style_context().add_class("suggested-action")
+                from gi.repository import Gtk  # the list scrolls sideways when it's too narrow (Toga: never)
+                self.table._impl.native.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                # and its scroll bars stay in view while there's more to scroll to (GTK's overlay
+                # bars hide until the pointer moves: nothing showed more columns to the right)
+                self.table._impl.native.set_overlay_scrolling(False)
+            elif self.caps["platform"] == "windows":  # (256 colours otherwise: ragged edges)
+                from System.Windows.Forms import ColorDepth
+                self.table._impl.native.SmallImageList.ColorDepth = ColorDepth.Depth32Bit
+        except Exception:
+            pass  # cosmetic
+        for which in ("pane", "drawer"):
+            if not self.panes[which]:  # after the first layout has placed the dividers
+                self.loop.call_later(0.3, self._set_collapsed, which, True)
+        self._watch_list_width()
+
+    def _watch_list_width(self):
+        """Dragging a divider, or hiding the device pane, changes the list's width while the
+        window keeps its own: the columns are fitted to it again (_size_columns), a moment later
+        and once per burst. Linux and Windows; macOS's table resizes its columns itself."""
+        waiting = []
+
+        def fit():
+            waiting.clear()
+            self._size_columns()
+
+        def changed(*args):
+            if not waiting:
+                waiting.append(self.loop.call_later(0.05, fit))
+
+        try:
+            if self.caps["platform"] == "linux":
+                self.table._impl.native.connect("size-allocate", changed)
+            elif self.caps["platform"] == "windows":
+                self.table._impl.native.Resize += changed
+                self._list_width_handler = changed  # (kept alive)
+        except Exception:
+            pass  # the columns are still fitted as the rows change and the window is resized
+
+    # -- the filters over the list -----------------------------------------------------
+    def _update_filter_buttons(self, listed) -> dict:
+        """Each filter button's count: the listed devices it finds, within the search typed (the
+        rule the rows follow: mainview.filter_counts). The one picked is ticked and bold. Returns
+        the counts."""
+        counts = mainview.filter_counts(listed, self.search.value or "")
+        for name, button in self.filter_buttons.items():
+            picked = name == self.filter
+            text = tr("{filter} ({count})", filter=_(mainview.filter_title(name)), count=counts[name])
+            text = f"✓ {text}" if picked else text
+            if button.text != text:
+                button.text = text
+            weight = "bold" if picked else "normal"
+            if button.style.font_weight != weight:
+                button.style.font_weight = weight
+        return counts
+
+    def _pick_filter(self, name):
+        self.filter = name
+        self._show_devices(self._all_devices())
+
+    # -- the device pane and the drawer --------------------------------------------------
+    def _split_of(self, which):
+        """The split whose second pane is the device pane ("pane") or the drawer ("drawer"), and
+        the setting that keeps its divider's place."""
+        return (self.upper, "list") if which == "pane" else (self.body, "upper")
+
+    def _split_share(self, split):
+        """Where a split's divider is, as its first pane's share of the split; None when that
+        can't be told (Toga's splits don't say: each platform's own widget is asked)."""
+        try:
+            impl, platform = split._impl, self.caps["platform"]
+            across = split.direction == toga.SplitContainer.VERTICAL  # side by side
+            if platform == "linux":
+                whole = impl.native.get_allocated_width() if across else impl.native.get_allocated_height()
+                share = impl.native.get_position() / whole
+            elif platform == "windows":
+                share = impl.get_position()
+            elif platform == "macos":
+                first, whole = impl.sub_containers[0].native.frame.size, impl.native.frame.size
+                share = first.width / whole.width if across else first.height / whole.height
+            else:
+                return None
+        except Exception:
+            return None
+        return float(share) if 0 < share < 1 else None
+
+    def _remember_layout(self):
+        """Note where the dividers are (those of the parts that show) for settings.json."""
+        if self.body is None or self.main_window.content is not self.main_content:  # (the terms are showing)
+            return
+        for which in ("pane", "drawer"):
+            split, key = self._split_of(which)
+            share = self._split_share(split) if self.panes[which] else None
+            if share is not None:
+                self.panes[key] = share
+        self.panes = mainview.layout(self.panes)
+        self.settings[mainview.LAYOUT_KEY] = dict(self.panes)
+
+    def _set_collapsed(self, which, hidden: bool) -> bool:
+        """Hide or show the device pane or the drawer, the platform's own way: the rest of the
+        split takes its room, and it comes back where its divider was."""
+        split, key = self._split_of(which)
+        try:
+            impl, platform = split._impl, self.caps["platform"]
+            if platform == "linux":
+                second = impl.sub_containers[1]
+                second.set_no_show_all(hidden)  # (or the next show_all() brings it back)
+                second.set_visible(not hidden)
+            elif platform == "windows":
+                impl.native.Panel2Collapsed = hidden
+                impl.resize_content()
+            elif platform == "macos":
+                impl.sub_containers[1].native.hidden = hidden
+                impl.native.adjustSubviews()
+                if not hidden:  # (it comes back with no size of its own)
+                    whole = impl.native.frame.size
+                    across = split.direction == toga.SplitContainer.VERTICAL
+                    impl.native.setPosition(self.panes[key] * (whole.width if across else whole.height),
+                                            ofDividerAtIndex=0)
+            else:
+                return False
+        except Exception:
+            self._append_log("Couldn't change the window's layout:\n" + traceback.format_exc(), False)
+            return False
+        return True
+
+    def _toggle_pane(self, which):
+        """View > Show or hide the device pane / the drawer; remembered in settings.json."""
+        if self.body is None or self.terms_waiting:
+            return
+        showing = self.panes[which]
+        if showing:
+            self._remember_layout()  # where its divider is, to come back to
+        if not self._set_collapsed(which, showing):
+            self.status.text = _("That part of the window can't be hidden here.")
+            return
+        self.panes[which] = not showing
+        self.settings[mainview.LAYOUT_KEY] = dict(self.panes)
+        self._save_settings()
+
+    def _show_tab(self, title):
+        """Bring a tab to the front by its title as shown, in the device pane or, on desktops, the
+        drawer, which opens if it was hidden (a new SSH session would be out of sight)."""
+        for which, tabs in (("pane", self.tabs), ("drawer", self.drawer)):
+            if tabs is not None and any(tab.text == title for tab in tabs.content):
+                tabs.current_tab = title
+                if self.body is not None and not self.panes[which]:
+                    self._toggle_pane(which)
+                return
+
+    # -- light and dark ----------------------------------------------------------------
+    def _system_dark(self) -> bool:
+        """Linux: whether the desktop asks for dark: GTK's own setting as the app opens, or
+        GNOME's colour scheme, which GTK 3 doesn't follow by itself."""
+        if self.caps["platform"] != "linux":
+            return False
+        try:
+            from gi.repository import Gio, Gtk
+            if Gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme"):
+                return True
+            source = Gio.SettingsSchemaSource.get_default()  # (asking for a schema that isn't there ends the app)
+            schema = source.lookup("org.gnome.desktop.interface", True) if source else None
+            if schema is not None and schema.has_key("color-scheme"):
+                return Gio.Settings.new("org.gnome.desktop.interface").get_string("color-scheme") == "prefer-dark"
+        except Exception:
+            pass
+        return False
+
+    def _theme_look(self):
+        """Linux: True (dark) or False where the theme decides the look whatever the app asks, else
+        None. With GTK_THEME set GTK takes no notice of the app's wish, and a theme that is dark by
+        its name has no light side to turn to: the app then goes by what shows, so the Terminal's
+        page isn't white in a dark window (or dark in a light one)."""
+        if self.caps["platform"] != "linux":
+            return None
+        try:
+            forced = os.environ.get("GTK_THEME")
+            if forced:
+                return mainview.dark_by_name(forced)
+            from gi.repository import Gtk
+            if mainview.dark_by_name(Gtk.Settings.get_default().get_property("gtk-theme-name")):
+                return True
+        except Exception:
+            pass
+        return None
+
+    def _wants_dark(self) -> bool:
+        """Whether the app is to show dark: Settings' Appearance, or with "System" the system's
+        (on Windows light: its dark look is the app's own painting, not tried on a PC yet, so
+        nobody gets it without picking Dark)."""
+        saved = self.settings.get(mainview.APPEARANCE_KEY)
+        if self.caps["platform"] in PAINTS_APPEARANCE:  # painted only when asked for by name: System is light there
+            return mainview.wants_dark(saved, False, follows_system=False)
+        if self.caps["platform"] == "linux":
+            if self.theme_look is not None:  # the theme's own look, which the app can't change
+                return self.theme_look
+            return mainview.wants_dark(saved, self.system_dark)
+        try:
+            return mainview.wants_dark(saved, bool(self.dark_mode))
+        except Exception:
+            return mainview.wants_dark(saved, False)
+
+    def _apply_appearance(self):
+        """The whole app light or dark, as Settings' Appearance or the bar's button last chose,
+        each platform's own way: macOS's app appearance, GTK's prefer-dark setting; on Windows,
+        whose controls have neither, the app's own colours (_paint). The Terminal's page turns
+        with it."""
+        platform = self.caps["platform"]
+        choice = mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))
+        try:
+            if platform in PAINTS_APPEARANCE:
+                self._paint(self._wants_dark())
+            elif platform == "macos":
+                from rubicon.objc import ObjCClass
+                name = {"light": "NSAppearanceNameAqua", "dark": "NSAppearanceNameDarkAqua"}.get(choice)
+                ObjCClass("NSApplication").sharedApplication.appearance = (
+                    ObjCClass("NSAppearance").appearanceNamed(name) if name else None)  # None: the system's
+            elif platform == "linux":
+                from gi.repository import Gtk
+                Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", self._wants_dark())
+        except Exception:
+            self._append_log("Couldn't switch between light and dark:\n" + traceback.format_exc(), False)
+        self.dark = self.painted if platform in PAINTS_APPEARANCE else self._wants_dark()
+        # the bar's button, a sun or a moon: the look it switches to, named when hovered over
+        self.theme_button.text = "☀" if self.dark else "☾"
+        self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
+        if self.term:
+            self.term.set_theme(self.dark)
+        if self.close_settings and self.look_picker is not None:  # Settings is open: its list says the same
+            shown = _(mainview.APPEARANCES[choice])
+            if self.look_picker.value != shown:
+                self.look_picker.value = shown
+
+    # Windows only (PAINTS_APPEARANCE), and not tried on a Windows PC yet: every step is guarded, and
+    # a failure leaves the light look.
+    def _paint(self, dark: bool):
+        """Windows: the app's own dark colours (DARK) on its own widgets, through Toga's styles:
+        windows' and boxes' backgrounds, labels, buttons, text boxes, the device list and the
+        Details, Packets and Log panes; and back to the system's. With them, where Windows has a
+        way: a dark title bar, dark scroll bars on the lists and text panes, and the menu bar's
+        colours (_paint_native). If the painting fails part-way, the light look is put back.
+        Until dark is first painted nothing is touched, natively either: the light look is the
+        one Windows gives, as before there was a dark one."""
+        if not dark and not self.ever_painted:
+            return
+        self.ever_painted = True
+        self.painted = False
+        try:
+            for root in self._paint_roots():
+                self._paint_tree(root, dark)
+            self.painted = dark
+        except Exception:
+            self._append_log("Couldn't paint the dark look:\n" + traceback.format_exc(), False)
+            for root in self._paint_roots():
+                try:
+                    self._paint_tree(root, False)
+                except Exception:
+                    pass
+        self._paint_native(self.painted)
+
+    def _paint_roots(self) -> list:
+        """What gets painted: every window's content, and the main window's parts that are held
+        while they don't show (the device list behind the start screen, the options a mode
+        doesn't use, the main content behind the terms of use)."""
+        held = [getattr(self, name, None) for name in ("main_content", "table", "start_screen", "aliases",
+                                                       "discovered", "deep", "listen", "listen_label")]
+        contents = [window.content for window in self.windows if not window.closed]
+        return [widget for widget in [*contents, *held] if widget is not None]
+
+    def _paint_tree(self, widget, dark: bool):
+        kind = type(widget).__name__
+        if kind not in DARK_SKIPPED:
+            if not dark:  # the system's own again (the app sets no colours anywhere else)
+                del widget.style.background_color
+                del widget.style.color
+            else:
+                widget.style.color = DARK["text"]
+                if kind != "Label":  # (a label shows what's behind it)
+                    widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
+                                                     DARK["button"] if kind == "Button" else DARK["window"])
+        if kind == "OptionContainer":
+            inner = [item.content for item in widget.content]
+        elif kind == "SplitContainer":
+            inner = list(widget.content)
+        elif kind == "ScrollContainer":
+            inner = [widget.content]
+        else:
+            inner = list(widget.children)
+        for child in inner:
+            if child is not None:
+                self._paint_tree(child, dark)
+
+    def _paint_native(self, dark: bool):
+        """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
+        mode), the window's own background, the menu bar's colours, and dark scroll bars on lists
+        and text panes (the DarkMode_Explorer theme)."""
+        try:
+            import ctypes
+            from System.Drawing import Color, SystemColors
+        except Exception:
+            return
+        for window in self.windows:
+            try:
+                if window.closed:
+                    continue
+                handle = ctypes.c_void_p(int(window._impl.native.Handle.ToString()))
+                value = ctypes.c_int(1 if dark else 0)
+                for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 2004)
+                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, attribute, ctypes.byref(value),
+                                                                  ctypes.sizeof(value)) == 0:
+                        break
+            except Exception:
+                pass
+            try:  # the window itself, which shows around its content
+                window._impl.native.BackColor = Color.FromArgb(0x20, 0x20, 0x20) if dark else SystemColors.Control
+            except Exception:
+                pass
+            try:
+                strip = window._impl.native.MainMenuStrip
+                if strip is not None:
+                    strip.BackColor = Color.FromArgb(0x20, 0x20, 0x20) if dark else SystemColors.Control
+                    strip.ForeColor = Color.FromArgb(0xF0, 0xF0, 0xF0) if dark else SystemColors.ControlText
+            except Exception:
+                pass
+        for root in self._paint_roots():
+            self._theme_scroll_bars(root, dark, ctypes)
+
+    def _theme_scroll_bars(self, widget, dark: bool, ctypes):
+        kind = type(widget).__name__
+        if kind in ("Table", "Tree", "MultilineTextInput"):
+            try:
+                handle = ctypes.c_void_p(int(widget._impl.native.Handle.ToString()))
+                ctypes.windll.uxtheme.SetWindowTheme(handle, "DarkMode_Explorer" if dark else "Explorer", None)
+            except Exception:
+                pass
+        if kind == "OptionContainer":
+            inner = [item.content for item in widget.content]
+        elif kind == "SplitContainer":
+            inner = list(widget.content)
+        elif kind == "ScrollContainer":
+            inner = [widget.content]
+        else:
+            inner = list(widget.children)
+        for child in inner:
+            if child is not None:
+                self._theme_scroll_bars(child, dark, ctypes)
+
+    def _repaint(self):
+        """Windows: a window or a page made while the dark look is on gets it too."""
+        if self.painted:
+            self._paint(True)
+
+    def _set_tip(self, widget, text):
+        """A widget's hover text, where the platform's widget takes one (Toga has none of its own)."""
+        try:
+            if self.caps["platform"] == "linux":
+                widget._impl.native.set_tooltip_text(text)
+            elif self.caps["platform"] == "macos":
+                widget._impl.native.toolTip = text
+            elif self.caps["platform"] == "windows":
+                if getattr(self, "_tips", None) is None:
+                    from System.Windows.Forms import ToolTip
+                    self._tips = ToolTip()
+                self._tips.SetToolTip(widget._impl.native, text)
+        except Exception:
+            pass
+
+    def on_theme(self, widget, **kwargs):
+        """The bar's light/dark button: the other of what shows now, kept in the settings."""
+        self.settings[mainview.APPEARANCE_KEY] = "light" if self.dark else "dark"
+        self._save_settings()
+        self._apply_appearance()
+
+    # -- the list's columns (View > Columns…) --------------------------------------------
+    def show_columns(self, *args, **kwargs):
+        """View > Columns…: a switch per column, the list changing as they're flipped. Exports
+        carry every column whatever shows here."""
+        if self.close_columns:  # open already: to the front
+            window = getattr(self.close_columns, "window", None)
+            if window is not None and not window.closed:
+                window.show()
+                return
+            self.close_columns()
+        hidden = mainview.hidden_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
+        switches = [toga.Switch(_(heading), value=heading.lower() not in hidden,
+                                on_change=lambda widget, accessor=heading.lower(), **kwargs:
+                                self._column_switched(accessor, widget.value))
+                    for heading in mainview.column_order(COLUMNS) if heading.lower() != mainview.FIXED_COLUMN]
+
+        def closed():
+            self.close_columns = None
+
+        def done(widget, **kwargs):
+            close, self.close_columns = self.close_columns, None
+            if close:
+                close()
+
+        content = toga.Box(style=Pack(direction=COLUMN, flex=1, margin=14, gap=8), children=[
+            toga.Label(self._wrap(_("The columns the device list shows. Name, with the status dot, always "
+                                    "shows. Exports always have every column."))),
+            toga.ScrollContainer(horizontal=False, style=Pack(flex=1), content=toga.Box(
+                style=Pack(direction=COLUMN, gap=6), children=switches)),
+            toga.Box(style=Pack(direction=ROW), children=[toga.Box(style=Pack(flex=1)),
+                                                          toga.Button(_("Done"), on_press=done)])])
+        # (_show_panel fits it to the screen; the switches scroll when it's shorter than they need)
+        self.close_columns = self._show_panel(_("Columns"), content, (420, 480), on_close=closed, resizable=True)
+
+    def _column_switched(self, accessor, shown: bool):
+        hidden = mainview.hidden_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
+        (hidden.discard if shown else hidden.add)(accessor)
+        self.settings[mainview.COLUMNS_KEY] = sorted(hidden)
+        self._save_settings()
+        self._apply_columns()
+
+    def _apply_columns(self):
+        """Make the table's columns the ones switched on, in the list's order; the sorting, its
+        arrow and the widths follow what shows (_shown)."""
+        wanted = [heading.lower() for heading in
+                  mainview.shown_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)]
+        selected = getattr(self.table.selection, "key", None)
+        try:
+            for accessor in [a for a in self._shown() if a not in wanted]:
+                self.table.remove_column(self._shown().index(accessor))
+            for index, accessor in enumerate(wanted):
+                if accessor not in self._shown():
+                    self.table.insert_column(index, AccessorColumn(_(HEADINGS[accessor]), accessor))
+        except Exception:
+            self._append_log("Couldn't change the list's columns:\n" + traceback.format_exc(), False)
+            self.status.text = _("The columns change the next time OpenDisco opens.")
+        if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's gone: the usual order
+            self.settings.pop(records.SORT_KEY, None)
+            self._save_settings()
+            self._show_devices(self._all_devices())
+        self._reselect(selected)  # (Linux makes the rows again with the columns)
+        self._columns_sized = None
+        if self.caps["platform"] == "linux":
+            self._sorting_gtk()
+        self._show_sort_arrow()
+        self._size_columns(first=True)
+
     # -- talking to the worker thread ------------------------------------------
     def _from_worker(self, fn, *args):
         self.loop.call_soon_threadsafe(fn, *args)
@@ -1035,6 +1726,17 @@ class OpenDiscoApp(toga.App):
             self.discovered.enabled = name != "Quick" and "--demo" not in flags
         if self.listen.value in (20, 45):  # a time set by hand stays
             self.listen.value = 45 if name == "Direct to a device" else 20
+        if self.options_row is not None:  # desktops: the row holds the options this mode uses
+            wanted = self._mode_options(self._selected_mode())
+            if wanted != list(self.options_row.children):
+                for child in list(self.options_row.children):
+                    self.options_row.remove(child)
+                self.options_row.add(*wanted)
+            # a mode with no options (Demo network): what it does comes first, not under an empty row
+            first = self.options_holder if wanted else self.mode_help
+            if self.options_area.children[0] is not first:
+                self.options_area.remove(first)
+                self.options_area.insert(0, first)
 
     def _args(self) -> list:
         name, _description, flags, needs = self._selected_mode()
@@ -1129,8 +1831,10 @@ class OpenDiscoApp(toga.App):
             self.starting = False
         self.running, self.result, self.live_inv = True, None, None
         self.shown_packets = None
+        self._show_list()
         self.table.data = []
         self.details.value = self.packets.value = self.wire.value = self.notes.value = ""
+        self.shown_key = None
         self.log.value = f"{time.strftime('%H:%M:%S')}  {self._selected_mode()[0]}: {' '.join(self._args())}\n"
         self.start_button.enabled, self.stop_button.enabled = False, True
         self.export_button.enabled = self.hold_button.enabled = False
@@ -1151,8 +1855,10 @@ class OpenDiscoApp(toga.App):
         if self.demo is None:
             self.demo = demo.Demo(self)
         self.result = self.live_inv = self.shown_packets = None
+        self._show_list()
         self.table.data = []
         self.details.value = self.packets.value = self.wire.value = self.notes.value = ""
+        self.shown_key = None
         self.log.value = f"{time.strftime('%H:%M:%S')}  {_(demo.MODE)}: {demo.note()}\n"
         self._finished(self.demo.scan(), None)
         self.status.text = self.demo.status(self.result)
@@ -1222,30 +1928,48 @@ class OpenDiscoApp(toga.App):
                                                      res.counters if res else None)
 
     def _show_devices(self, devices):
-        """Fill the table, minus hidden devices and those the search leaves out. Rows change in
-        place when the same devices are listed, so the selection stays put while a scan or a rescan
-        updates them."""
+        """Fill the table, minus hidden devices and those the search and, on desktops, the filter
+        picked over the list leave out. Rows change in place when the same devices are listed, so
+        the selection stays put while a scan or a rescan updates them."""
+        if devices:  # (a scan from an address lists devices before any scan)
+            self._show_list()
         self._check_firmware(devices)
         row = self._phone_row if self.caps["mobile"] else (lambda d: dict(zip(ACCESSORS, core.device_row(d))))
         self.device_notes.apply(devices)
         listed = [d for d in devices if d.key not in self.hidden]
         rows = []
         # Found through another device: indented under it, which a search keeps in view
-        tree = records.filter_tree(listed, self.search.value or "")
+        tree = mainview.filter_tree(listed, self.search.value or "", self.filter)
+        counts = self._update_filter_buttons(listed) if self.filter_buttons else {}  # as the devices are now
         if self.sort and not self.caps["mobile"]:  # a column's heading was clicked
             tree = records.sort_tree(tree, *self.sort)
         for d, depth in tree:
             values = row(d)
-            values["ip"] = core.nested_ip(d, depth)
-            if self.caps["mobile"] and health.latency_cell(d):  # "192.168.1.20 · 8 ms"
-                values["ip"] += f" · {health.latency_cell(d)}"
-            if d.note:
-                for attr in ("name", "summary"):
-                    if attr in values:
-                        values[attr] = f"{values[attr]} {records.NOTE_MARK}".lstrip()
+            if self.caps["mobile"]:
+                values["ip"] = core.nested_ip(d, depth)
+                if health.latency_cell(d):  # "192.168.1.20 · 8 ms"
+                    values["ip"] += f" · {health.latency_cell(d)}"
+                if d.note:
+                    for attr in ("name", "summary"):
+                        if attr in values:
+                            values[attr] = f"{values[attr]} {records.NOTE_MARK}".lstrip()
+            else:
+                # the name's column always shows: it says which device this is (its MAC or address
+                # when it has no name) and which it was found through; the newer firmware is said
+                # shortly, the list being beside the device pane
+                values["name"] = mainview.name_text(d, depth)
+                values["firmware"] = mainview.firmware_text(d)
+            if self.dots:  # its status dot, beside the name (and it says what core's exclamation mark does)
+                values["name"] = (self.dots[mainview.dot_level(d)], values["name"])
+                values["status"] = mainview.status_text(values["status"])
             rows.append((d.key, values))
-        self.search_count.text = (tr("{shown} of {count} shown", shown=len(rows), count=len(listed))
-                                  if (self.search.value or "").strip() else "")
+        if not ((self.search.value or "").strip() or self.filter != mainview.ALL):
+            self.search_count.text = ""
+        elif self.caps["mobile"]:
+            self.search_count.text = tr("{shown} of {count} shown", shown=len(rows), count=len(listed))
+        else:  # beside the search box in the bar, which is short of room: the picked filter's own count
+            self.search_count.text = tr("{shown} of {count}", shown=counts.get(self.filter, len(rows)),
+                                        count=len(listed))
         data = self.table.data
         selected = getattr(self.table.selection, "key", None)
         if [key for key, _ in rows] == [getattr(row, "key", None) for row in data]:
@@ -1264,22 +1988,37 @@ class OpenDiscoApp(toga.App):
             phone.keep_selection(self, selected)
 
     def _reselect(self, key):
-        """After the rows were replaced: the device that was selected, selected again (or none).
-        macOS's table keeps the selected row's position, which can be another device by now, while
-        Details still showed the first: the Device menu would have acted on the other one."""
+        """After the rows were replaced: the device that was selected, selected again by its key
+        (or none). macOS's table keeps the selected row's position, which can be another device by
+        now, while Details still showed the first: the Device menu would have acted on the other
+        one. Linux's drops the selection with the rows (every filter click replaces them), and
+        takes it back once GTK is idle (as the right-click menu does: selecting runs the app's
+        handler, and Toga runs GTK's pending events while it does). Selecting it again changes
+        nothing on screen: on_select leaves a device it already shows as it is."""
         if getattr(self.table.selection, "key", None) == key:
             return
         index = next((i for i, row in enumerate(self.table.data) if getattr(row, "key", None) == key), None)
         native = getattr(self.table._impl, "native_table", None)
-        if self.caps["platform"] == "macos" and native is not None:
-            try:
+        try:
+            if self.caps["platform"] == "macos" and native is not None:
                 if index is None:
                     native.deselectAll(None)
                 else:
                     from rubicon.objc import ObjCClass
                     native.selectRowIndexes(ObjCClass("NSIndexSet").indexSetWithIndex(index), byExtendingSelection=False)
-            except Exception:
-                pass
+            elif self.caps["platform"] == "linux" and native is not None and index is not None:
+                from gi.repository import GLib, Gtk
+
+                def select():
+                    at = next((i for i, row in enumerate(self.table.data) if getattr(row, "key", None) == key), None)
+                    if at is not None and getattr(self.table.selection, "key", None) != key:
+                        native.get_selection().select_path(Gtk.TreePath.new_from_indices([at]))
+                    return False
+
+                GLib.idle_add(select)
+                return
+        except Exception:
+            pass
         if getattr(self.table.selection, "key", None) != key:  # where it can't be: Details follows what's selected
             self.on_select(self.table)
 
@@ -1336,7 +2075,7 @@ class OpenDiscoApp(toga.App):
             self.details.value = core.render_details(self.shown_packets[0])
             self._show_packets(self.shown_packets[0], force=True)
         if result.trunks:
-            self.tabs.current_tab = _("On the wire")
+            self._show_tab(_("On the wire"))
         if (self.kept is not None and self.settings.get("keep_addresses", True) and result.mgr
                 and any(self.kept.wanted(d) for d in result.devices if d.key not in self.hidden)):
             self._keep(result, then=self._measure_latency)  # (pinged through them)
@@ -1353,6 +2092,13 @@ class OpenDiscoApp(toga.App):
     def on_select(self, widget, **kwargs):
         d = self._selected_device()
         self._update_find_buttons()
+        if d is not None and not self.caps["mobile"]:
+            # Desktops: the device that shows already, selected again (its row was replaced, by a
+            # filter click or as a scan lists more): Details keeps its place, and the Terminal the
+            # session picked in it. (A phone opens the device's page at every tap.)
+            if d.key == self.shown_key:
+                return
+            self.shown_key = d.key
         if d is not None:
             self.details.value = core.render_details(d)
             self._show_packets(d, force=True)
@@ -1732,7 +2478,7 @@ class OpenDiscoApp(toga.App):
 
     # -- SSH and ping ----------------------------------------------------------------
     def _show_terminal(self, session):
-        self.tabs.current_tab = _("Terminal")
+        self._show_tab(_("Terminal"))
         self.term.show(session)
 
     async def _open_ssh(self, d):
@@ -2216,12 +2962,12 @@ class OpenDiscoApp(toga.App):
         libobjc.object_setClass(native, _TIP_TABLE)
 
     # -- sorting by a column -------------------------------------------------------
-    def _saved_sort(self):
-        """The column the list was last sorted by, from the settings, if it's still a column."""
-        saved = self.settings.get(records.SORT_KEY)
-        if isinstance(saved, list) and len(saved) == 2 and saved[0] in ACCESSORS:
-            return saved[0], bool(saved[1])
-        return None
+    @property
+    def sort(self):
+        """(column, descending) the device list is sorted by, or None: settings.json's own entry,
+        the one place it's kept. A heading's click writes it there; hiding its column, or finding
+        it hidden when the app opens, takes it out, so it can't come back with the column."""
+        return mainview.saved_sort(self.settings.get(records.SORT_KEY), ACCESSORS)
 
     def _sort_by(self, column):
         """A column's heading was clicked: the list sorted by that column, smallest first, or the
@@ -2229,7 +2975,6 @@ class OpenDiscoApp(toga.App):
         if column not in ACCESSORS:
             return
         descending = self.sort is not None and self.sort[0] == column and not self.sort[1]
-        self.sort = (column, descending)
         self.settings[records.SORT_KEY] = [column, descending]
         self._save_settings()
         self._show_devices(self._all_devices())
@@ -2246,7 +2991,9 @@ class OpenDiscoApp(toga.App):
                 view.HeaderStyle = WinForms.ColumnHeaderStyle.Clickable
 
                 def clicked(sender, e):
-                    self._sort_by(ACCESSORS[e.Column])
+                    shown = self._shown()
+                    if 0 <= e.Column < len(shown):
+                        self._sort_by(shown[e.Column])
 
                 view.ColumnClick += clicked
                 self._sort_handler = clicked
@@ -2272,8 +3019,9 @@ class OpenDiscoApp(toga.App):
                 def tableView_didClickTableColumn_(self, table, column) -> None:
                     # By position: newer Toga names its columns after nothing the app knows
                     index = table.columnWithIdentifier(column.identifier)
-                    if 0 <= index < len(ACCESSORS):
-                        app._sort_by(ACCESSORS[index])
+                    shown = app._shown()
+                    if 0 <= index < len(shown):
+                        app._sort_by(shown[index])
 
             _SORT_TABLE = OpenDiscoSortTable
         libobjc.object_setClass(native, _SORT_TABLE)
@@ -2285,7 +3033,7 @@ class OpenDiscoApp(toga.App):
         """Linux: each column's heading clickable, as the columns are made (Toga makes new ones
         whenever the rows are replaced, unclickable)."""
         try:
-            for column, accessor in zip(self.table._impl.native_table.get_columns(), ACCESSORS):
+            for column, accessor in zip(self.table._impl.native_table.get_columns(), self._shown()):
                 if not column.get_clickable():  # new: not yet connected
                     column.set_clickable(True)
                     column.connect("clicked", lambda widget, accessor=accessor: self._sort_by(accessor))
@@ -2303,20 +3051,20 @@ class OpenDiscoApp(toga.App):
                 arrow = ObjCClass("NSImage").imageNamed("NSDescendingSortIndicator" if descending
                                                         else "NSAscendingSortIndicator")
                 shown = None
-                for native, accessor in zip(view.tableColumns, ACCESSORS):
+                for native, accessor in zip(view.tableColumns, self._shown()):
                     view.setIndicatorImage(arrow if accessor == column else None, inTableColumn=native)
                     shown = native if accessor == column else shown
                 view.highlightedTableColumn = shown
             elif self.caps["platform"] == "windows":
                 view = self.table._impl.native
-                for native, heading, accessor in zip(view.Columns, [_(c) for c in COLUMNS], ACCESSORS):
-                    text = heading + (SORT_ARROWS[descending] if accessor == column else "")
+                for native, accessor in zip(view.Columns, self._shown()):
+                    text = _(HEADINGS[accessor]) + (SORT_ARROWS[descending] if accessor == column else "")
                     if native.Text != text:
                         native.Text = text
             elif self.caps["platform"] == "linux":
                 from gi.repository import Gtk
                 order = Gtk.SortType.DESCENDING if descending else Gtk.SortType.ASCENDING
-                for native, accessor in zip(self.table._impl.native_table.get_columns(), ACCESSORS):
+                for native, accessor in zip(self.table._impl.native_table.get_columns(), self._shown()):
                     native.set_sort_indicator(accessor == column)
                     native.set_sort_order(order)
         except Exception:
@@ -2633,7 +3381,7 @@ class OpenDiscoApp(toga.App):
                 self.notes.value = (_("Keeping these addresses for working on the gear (Release addresses removes "
                                       "them):") + "\n" + "\n".join(lines) + "\n\n" + self.notes.value)
             if manual:
-                self.tabs.current_tab = _("Notes")
+                self._show_tab(self.notes_title)
             self._watch_kept()
         if then:
             then()
@@ -2719,6 +3467,13 @@ class OpenDiscoApp(toga.App):
         if not self.caps["mobile"]:  # (phones: in Settings, and over an empty list)
             self.commands.add(toga.Command(self.try_demo, text=_("Try the demo network"), group=toga.Group.HELP,
                                            section=-2 if platform == "macos" else 1))
+        if not self.caps["mobile"]:  # the main window's parts and the list's columns
+            self.commands.add(
+                toga.Command(lambda command, **kwargs: self._toggle_pane("pane"),
+                             text=_("Show or hide the device pane"), group=toga.Group.VIEW, section=0, order=0),
+                toga.Command(lambda command, **kwargs: self._toggle_pane("drawer"),
+                             text=_("Show or hide the drawer"), group=toga.Group.VIEW, section=0, order=1),
+                toga.Command(self.show_columns, text=_("Columns…"), group=toga.Group.VIEW, section=1))
         if not self.phone_ui:
             settings = toga.Command.standard(self, toga.Command.PREFERENCES, text=_("Settings…"))
             self.commands.add(settings or toga.Command(lambda command, **kwargs: self.preferences(),
@@ -2891,6 +3646,24 @@ class OpenDiscoApp(toga.App):
         language.on_change = language_changed
         languages = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
                          toga.Label(_("Language")), language]), language_said]
+        if not self.caps["mobile"]:  # desktops: light or dark, the bar's button, or as the system has it
+            looks = {code: _(name) for code, name in mainview.APPEARANCES.items()}
+
+            def appearance_changed(widget, **kwargs):
+                self.settings[mainview.APPEARANCE_KEY] = next(code for code, name in looks.items()
+                                                              if name == widget.value)
+                self._save_settings()
+                self._apply_appearance()
+
+            look = toga.Selection(items=list(looks.values()), style=Pack(width=160),
+                                  value=looks[mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))])
+            look.on_change = appearance_changed
+            self.look_picker = look  # (the bar's button changes it too: _apply_appearance)
+            if self.caps["aliases"]:  # the wide Settings window: beside Language, taking no height
+                languages[0].add(toga.Label(_("Appearance"), style=Pack(margin_left=16)), look)
+            else:
+                languages.insert(1, toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
+                    toga.Label(_("Appearance")), look]))
 
         switches = [toga.Switch(_(text), value=self.settings.get(key, True),
                                 on_change=lambda widget, key=key, **kwargs: changed(widget, key))
@@ -3379,6 +4152,14 @@ class OpenDiscoApp(toga.App):
         core.release_aliases()  # never leave a temporary address behind, a running scan's included
         if self.multicast_lock is not None:
             self.multicast_lock.release()
+        try:  # last, and never in the way of the clean-up above: where the dividers were left, if they moved
+            if self.body is not None:
+                before = self.settings.get(mainview.LAYOUT_KEY)
+                self._remember_layout()
+                if self.settings.get(mainview.LAYOUT_KEY) != before:
+                    self._save_settings()
+        except Exception:
+            pass
         if self.demo is not None:
             self.demo.end(quitting=True)  # its folder
         return True

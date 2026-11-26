@@ -709,7 +709,7 @@ async def link_flow(app, d):
     app._rediagnose()  # its issues, in the list and Details (at the end of a scan that's running)
     if app._selected_device() is d:
         app.details.value = core.render_details(d)
-        app.tabs.current_tab = _("Details")  # the tab's title, as app.py names it
+        app._show_tab(_("Details"))  # (the tab's title, as app.py names it; the device pane opens if it was hidden)
     found = [f"  [{tag}] {msg}" for _, tag, msg in linkhealth.issues(d)]
     app._append_log("\n".join([linkhealth.summary(d)] + found), status=False)
     app.status.text = linkhealth.summary(d)

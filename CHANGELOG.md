@@ -115,6 +115,40 @@ and known issues.
   port and the other end, and the Site Report gets an Ethernet links section.
 - **A scan notes when this computer's own wired port is at 100 Mb/s, 10 Mb/s or half duplex**: the
   quickest bad-cable check there is.
+- **A new main window on a Mac, Windows and Linux.** Phones are as before.
+  - **One bar at the top**: the mode, the interface, Scan (it was Start) and Stop, the search with
+    its count ("3 of 10"), Export…, Settings, and a button that switches between light and dark.
+  - **Only the options a mode uses** show under it (Quick has no networks to probe, so those
+    switches aren't there), with what the mode does on a line of its own under them. Two of them
+    have shorter names: Probe listed networks and Deep checks.
+  - **Filters over the list**: All, Needs attention, CVE risk, Firmware updates and Factory login,
+    each with its count. A filter works together with the search: the counts are of the devices
+    that match both, and a device found through another still shows under it.
+  - **A coloured dot beside each name**: red for an error or a known CVE, amber for warnings, blue
+    for notices only, green when nothing was found. The Status column still says what it is.
+  - **The device list on the left, the device on the right** (Details and Packets), and a drawer
+    along the bottom with the Terminal, On the wire, Scan notes (it was Notes) and the Log. Drag
+    either divider to resize; View > Show or hide the device pane, and the drawer, hide them. The
+    sizes and what's hidden are remembered.
+  - **A shorter Firmware column**: "8.7.11 ↑ 8.7.25" when a newer release is out (it was
+    "8.7.11 (latest: 8.7.25)"). Details and the exports say it as before. Where the dot shows,
+    the Status column no longer starts with the red exclamation mark for a known CVE.
+  - **A narrow list stays readable**: names keep their width, addresses stay whole, and the list
+    scrolls sideways (on Windows and Linux, where its scroll bar stays in view) before the other
+    columns are cut to nothing.
+  - **Fewer columns to start with**: Name, IP, Model, Firmware, Latency, Ethernet and Status. View >
+    Columns… switches on the others (VLAN, Vendor, MAC, HTTP, HTTPS, SSH, Uptime, Via) and
+    remembers the choice. Every column still sorts by clicking its heading, and exports always
+    have every column. The Name column, which always shows, says a device's MAC (or its address)
+    when it gave no name, and carries the "└" of a device found through another, which the IP
+    column carried before.
+  - **A start screen** before the first scan, with Quick scan, Full scan and Try the demo.
+  - **Light and dark**: the sun-and-moon button, or Settings > Appearance (System, Light, Dark),
+    switches the whole app, the Terminal included. On a Mac and on Linux it starts as the system
+    is set, and the system's own dark look is used. Windows has none for these controls, so there
+    the app paints its own dark colours, only when Dark is picked (System is light there), and a
+    few parts stay light: column headings, the tabs' strip, tick boxes, drop-down arrows and
+    lists, opened menus and the system's dialogs.
 
 ## 1.8.3 (2026-11-18)
 
