@@ -5,13 +5,18 @@ with no login of its own remembered.
 settings.json keeps each set's label and username ("saved_logins") and which is the default
 ("default_login"); the password goes only to the operating system's credential store, through
 credstore, filed under "login:<id>". No widgets here: the GUI calls these, and tests can too.
+
+The settings functions (save, remove) only change the settings dict, on the UI thread; the
+credential-store ones (store_password, forget_password, password) can wait up to a minute for the
+store to be unlocked, so the GUI runs them in a worker thread. credstore is imported only when
+one of those runs: the iOS app has none (packaging leaves credstore.py out), and app.py and demo.py
+import this module on every platform.
 """
 from __future__ import annotations
 
 import re
 import secrets
 
-from opendisco import credstore
 from opendisco.i18n import _
 
 KEY = "saved_logins"  # settings.json: [{"id": ..., "label": ..., "user": ...}, ...]
@@ -20,9 +25,19 @@ LABEL_LIMIT = 60
 ID = re.compile(r"[0-9a-z]{1,32}")  # what an id may be (token_hex makes them): it goes into the store's account name
 
 
-def account(entry: dict) -> str:
-    """Where credstore files the set's password: never a MAC address, so never a device's login."""
-    return f"login:{entry['id']}"
+def _store(store):
+    if store is None:
+        from opendisco import credstore as store  # (not on iOS: see the module's docstring)
+    return store
+
+
+def new_id() -> str:
+    return secrets.token_hex(8)
+
+
+def account(entry_id: str) -> str:
+    """Where credstore files a set's password: never a MAC address, so never a device's login."""
+    return f"login:{entry_id}"
 
 
 def entries(settings: dict) -> list:
@@ -68,22 +83,18 @@ def problem(settings: dict, label: str, user: str, entry_id: str | None = None) 
     return ""
 
 
-def save(settings: dict, label: str, user: str, password: str | None, make_default: bool,
-         entry_id: str | None = None, store=None) -> dict | None:
-    """Add a set (entry_id None) or change one. password None keeps the one stored. Returns the
-    set, or None when the credential store didn't take the password (and nothing was changed). The
-    caller checks problem() first and saves settings.json afterwards. It can wait on the credential
-    store (up to a minute, to be unlocked): call it from a worker thread."""
-    store = store or credstore
-    entry = find(settings, entry_id)
-    new = entry is None
-    if new:
-        entry = {"id": secrets.token_hex(8)}
-    if password is not None and not store.save(account(entry), user.strip(), password):
-        return None
+def save(settings: dict, entry_id: str, label: str, user: str, make_default: bool, new: bool = False) -> dict | None:
+    """Add the set entry_id (new, once its password is stored) or change it. None when it's not
+    new and no longer saved (removed meanwhile): nothing is added then. The caller checks
+    problem() first and saves settings.json afterwards."""
+    entry = None if new else find(settings, entry_id)
+    if entry is None:
+        if not new or not ID.fullmatch(entry_id):
+            return None
+        entry = {"id": entry_id}
+        found = settings.get(KEY)
+        settings[KEY] = (found if isinstance(found, list) else []) + [entry]  # (hand-damaged ones kept as they are)
     entry.update(label=label.strip(), user=user.strip())
-    if new:
-        settings[KEY] = entries(settings) + [entry]
     if make_default:
         settings[DEFAULT_KEY] = entry["id"]
     elif is_default(settings, entry):
@@ -91,20 +102,29 @@ def save(settings: dict, label: str, user: str, password: str | None, make_defau
     return entry
 
 
-def remove(settings: dict, entry_id: str, store=None) -> bool:
-    """Forget a set, its password too. False when there was no such set. (Worker thread, as save.)"""
-    store = store or credstore
+def remove(settings: dict, entry_id: str) -> dict | None:
+    """Take a set off the list (its password: forget_password). The set, or None when there was none."""
     entry = find(settings, entry_id)
     if entry is None:
-        return False
-    store.forget(account(entry))
-    settings[KEY] = [e for e in entries(settings) if e["id"] != entry_id]
-    if settings.get(DEFAULT_KEY) == entry_id:
+        return None
+    found = settings.get(KEY)
+    settings[KEY] = [e for e in found if not (isinstance(e, dict) and e.get("id") == entry_id)]
+    if is_default(settings, entry):
         settings.pop(DEFAULT_KEY, None)
-    return True
+    return entry
+
+
+def store_password(entry_id: str, user: str, password: str, store=None) -> bool:
+    """Put a set's password in the credential store; False when it didn't take it. (Worker thread.)"""
+    return _store(store).save(account(entry_id), user.strip(), password)
+
+
+def forget_password(entry_id: str, store=None) -> bool:
+    """Delete a set's password from the credential store; False when it didn't. (Worker thread.)"""
+    return _store(store).forget(account(entry_id))
 
 
 def password(entry: dict, store=None) -> str | None:
     """The set's password from the credential store; None when it has none (removed there by hand,
-    say). (Worker thread, as save.)"""
-    return (store or credstore).load(account(entry))
+    say). (Worker thread.)"""
+    return _store(store).load(account(entry["id"]))

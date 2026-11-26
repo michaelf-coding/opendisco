@@ -39,7 +39,11 @@ class SavedLogins(unittest.TestCase):
         self.settings, self.store = {}, Store()
 
     def add(self, label, user="admin", password="secret", make_default=False):
-        return savedlogins.save(self.settings, label, user, password, make_default, store=self.store)
+        """As the Add window does it: the password first, then the settings."""
+        entry_id = savedlogins.new_id()
+        if not savedlogins.store_password(entry_id, user, password, self.store):
+            return None
+        return savedlogins.save(self.settings, entry_id, label, user, make_default, new=True)
 
     def test_password_only_in_the_store(self):
         entry = self.add("Office radios", "ubnt", "pa55word")
@@ -51,35 +55,42 @@ class SavedLogins(unittest.TestCase):
 
     def test_accounts_never_look_like_a_device(self):
         entry = self.add("Office radios")
-        self.assertTrue(savedlogins.account(entry).startswith("login:"))
+        self.assertTrue(savedlogins.account(entry["id"]).startswith("login:"))
         self.assertNotEqual(self.add("Towers")["id"], entry["id"])
 
     def test_default(self):
         first = self.add("Office radios", make_default=True)
         second = self.add("Towers")
         self.assertEqual(savedlogins.default(self.settings), first)
-        savedlogins.save(self.settings, "Towers", "admin", None, True, second["id"], store=self.store)
+        savedlogins.save(self.settings, second["id"], "Towers", "admin", True)
         self.assertEqual(savedlogins.default(self.settings)["id"], second["id"])
-        savedlogins.save(self.settings, "Towers", "admin", None, False, second["id"], store=self.store)
+        savedlogins.save(self.settings, second["id"], "Towers", "admin", False)
         self.assertIsNone(savedlogins.default(self.settings))
 
-    def test_edit_keeps_the_password_unless_given(self):
+    def test_edit_changes_only_the_settings(self):
         entry = self.add("Office radios", "ubnt", "old")
-        savedlogins.save(self.settings, "Office", "admin", None, False, entry["id"], store=self.store)
+        savedlogins.save(self.settings, entry["id"], "Office", "admin", False)
         self.assertEqual(savedlogins.password(entry, self.store), "old")
         self.assertEqual(savedlogins.find(self.settings, entry["id"])["user"], "admin")
-        savedlogins.save(self.settings, "Office", "admin", "new", False, entry["id"], store=self.store)
-        self.assertEqual(savedlogins.password(entry, self.store), "new")
         self.assertEqual(len(savedlogins.entries(self.settings)), 1)
 
-    def test_remove_forgets_the_password_and_the_default(self):
+    def test_saving_one_removed_meanwhile_adds_nothing(self):
+        entry = self.add("Office radios")
+        savedlogins.remove(self.settings, entry["id"])
+        self.assertIsNone(savedlogins.save(self.settings, entry["id"], "Office radios", "admin", True))
+        self.assertEqual(savedlogins.entries(self.settings), [])
+        self.assertNotIn(savedlogins.DEFAULT_KEY, self.settings)
+
+    def test_remove_and_forget(self):
         entry = self.add("Office radios", make_default=True)
-        self.assertTrue(savedlogins.remove(self.settings, entry["id"], store=self.store))
+        self.assertTrue(savedlogins.forget_password(entry["id"], self.store))
+        self.assertEqual(savedlogins.remove(self.settings, entry["id"]), entry)
         self.assertEqual(self.store.passwords, {})
         self.assertEqual(savedlogins.entries(self.settings), [])
         self.assertIsNone(savedlogins.default(self.settings))
         self.assertNotIn(savedlogins.DEFAULT_KEY, self.settings)
-        self.assertFalse(savedlogins.remove(self.settings, entry["id"], store=self.store))
+        self.assertIsNone(savedlogins.remove(self.settings, entry["id"]))
+        self.assertFalse(savedlogins.forget_password(entry["id"], self.store))  # the GUI says so
 
     def test_store_refusing_changes_nothing(self):
         self.store.refuse = True
@@ -102,19 +113,35 @@ class SavedLogins(unittest.TestCase):
         self.assertEqual(savedlogins.entries(self.settings), [])
         self.assertIsNone(savedlogins.default(self.settings))
         self.assertEqual(savedlogins.entries({savedlogins.KEY: "nonsense"}), [])
+        self.add("Office radios")  # a new one leaves the damaged ones as they were
+        self.assertEqual(len(self.settings[savedlogins.KEY]), 4)
 
     def test_ids_edited_by_hand_are_left_out(self):
         self.settings = {savedlogins.KEY: [{"id": 'x" ; delete-keychain', "label": "Bad", "user": "a"},
                                            {"id": "ABC", "label": "Upper", "user": "a"},
                                            {"id": "0123abcd", "label": "Good", "user": "a"}]}
         self.assertEqual([e["label"] for e in savedlogins.entries(self.settings)], ["Good"])
+        self.assertIsNone(savedlogins.save(self.settings, "-x", "New", "a", False, new=True))
 
-    def test_credstore_refuses_odd_account_names(self):
+    def test_credstore_takes_only_macs_and_saved_login_ids(self):
         from opendisco import credstore
-        for bad in ('login:x" ; delete-keychain', "login:a\nb", "", "x" * 65):
+        for bad in ('login:x" ; delete-keychain', "login:a\nb", "", "-x", "login:", "x" * 65, "aa:bb:cc:dd:ee"):
             self.assertFalse(credstore.save(bad, "user", "secret"))
             self.assertIsNone(credstore.load(bad))
             self.assertFalse(credstore.forget(bad))
+        self.assertEqual(credstore._account("AA:BB:CC:DD:EE:FF"), "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(credstore._account("login:0123abcd"), "login:0123abcd")
+
+    def test_no_credstore_needed_to_import(self):
+        """The iOS app has no credstore.py: importing savedlogins (app.py and demo.py do) mustn't need it."""
+        import subprocess
+        code = ("import sys; sys.modules['opendisco.credstore'] = None; "
+                "from opendisco import savedlogins; print(savedlogins.KEY)")
+        env_path = str(Path(__file__).resolve().parents[1] / "src")
+        r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {env_path!r}); {code}"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "saved_logins")
 
     def test_title(self):
         self.assertEqual(savedlogins.title({"label": "Office radios", "user": "ubnt"}), "Office radios (ubnt)")

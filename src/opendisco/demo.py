@@ -521,7 +521,7 @@ class Demo:
             from opendisco import devicegui, terminal
             devicegui.sshrun = demossh
             passwords = {mac: k["password"] for mac, k in known.items()}
-            self._set(devicegui, "credstore", Credentials({**passwords, savedlogins.account(saved): "demo"}))
+            self._set(devicegui, "credstore", Credentials({**passwords, savedlogins.account(saved["id"]): "demo"}))
             self._set(devicegui, "ssh_here", lambda: True)  # with or without an ssh program here
             session = terminal.Session
             self._set(terminal, "Session", demossh.session_factory(session))

@@ -155,66 +155,91 @@ def _login(app, d, user: str, password: str, port: int, via: tuple = ()) -> sshr
 
 
 # ---------------------------------------------------------------------------
-# Saved logins (Settings): the login windows' Saved login list and the default
+# Saved logins (Settings): the login windows' Saved login list and what fills a login window
 # ---------------------------------------------------------------------------
 
-async def default_login(app) -> tuple:
-    """(the default saved login, its password) to fill a login window with, or (None, None) when
-    there's none or the credential store has no password for it."""
-    entry = savedlogins.default(app.settings)
-    if entry is None or not await _work(credstore.available):
-        return None, None
-    password = await _work(savedlogins.password, entry, credstore)
-    return (entry, password) if password is not None else (None, None)
+async def login_to_fill(app, d=None, its_password: bool = True) -> tuple:
+    """(username, password, saved login or None) to open a login window with, one rule for them
+    all: a device's own remembered login (its password too when its_password); for a device with
+    none (or none given), the default saved login; else the last username typed. A device with a
+    login of its own never gets the default's, even when its password can't be read. (It asks the
+    credential store from a worker thread, so the windows' sync calls after it don't wait.)"""
+    can_store = await _work(credstore.available)
+    saved = _remembered(app, d) if d is not None else None
+    if saved and saved.get("user"):
+        password = await _work(credstore.load, d.mac) if its_password and can_store else None
+        return saved["user"], password or "", None
+    entry = savedlogins.default(app.settings) if can_store else None
+    if entry is not None:
+        password = await _work(savedlogins.password, entry, credstore)
+        if password is not None:
+            return entry["user"], password, entry
+    return app.settings.get("ssh_user") or "", "", None
 
 
-def saved_login_picker(app, user_box, password_box, chosen: dict | None = None):
-    """A Saved login row to put above a login window's Username: choosing a saved login fills the
-    username and password boxes with it. None when no login is saved (or there's no credential
-    store), so the window shows no empty list. chosen is the saved login the boxes hold already."""
+class SavedLoginPicker:
+    """The Saved login row above a login window's Username (row): choosing a saved login fills the
+    username and password boxes with it, once the credential store answers. While it's filling,
+    busy() is True and the window shouldn't log in yet; close() when the window closes, so a late
+    answer goes nowhere. picked() is the saved login chosen."""
+
+    def __init__(self, app, user_box, password_box, entries, chosen):
+        self.app, self.user_box, self.password_box = app, user_box, password_box
+        self.filling, self.closed = None, False
+        items = [{"title": _("Type it in"), "id": ""}] + [{"title": savedlogins.title(e), "id": e["id"]}
+                                                          for e in entries]
+        self.selection = toga.Selection(items=items, accessor="title", style=Pack(flex=1))
+        if chosen is not None:
+            self.selection.value = next((row for row in self.selection.items if row.id == chosen["id"]),
+                                        self.selection.items[0])
+        self.shown = self.picked()  # what the boxes hold: Type it in clears only what a saved login put there
+        self.selection.on_change = self._changed
+        self.row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
+            toga.Label(_("Saved login"), style=Pack(width=80)), self.selection])
+
+    def picked(self) -> dict | None:
+        row = self.selection.value
+        return savedlogins.find(self.app.settings, getattr(row, "id", "")) if row is not None else None
+
+    def busy(self) -> bool:
+        return self.filling is not None
+
+    def close(self):
+        self.closed = True
+
+    def _changed(self, widget, **kwargs):
+        entry = self.picked()
+        self.filling = None
+        if entry is None:
+            if self.shown is not None:  # back to typing: not the saved login's password
+                self.password_box.value = ""
+                self.shown = None
+                self.user_box.focus()
+            return
+        self.filling = entry["id"]
+        self.app.loop.create_task(self._fill(entry))
+
+    async def _fill(self, entry):
+        password = await _work(savedlogins.password, entry, credstore)
+        if self.closed or self.filling != entry["id"]:  # the window closed, or another was chosen
+            return
+        self.filling, self.shown = None, entry
+        self.user_box.value = entry["user"]
+        self.password_box.value = password or ""
+        if password is None:
+            self.app.status.text = tr("{store} has no password for the saved login {label}: type it, or save it "
+                                      "again in Settings.", store=credstore.store_name(), label=entry["label"])
+        self.password_box.focus()
+
+
+def saved_login_picker(app, user_box, password_box, chosen: dict | None = None) -> SavedLoginPicker | None:
+    """The Saved login list for a login window (its .row goes above Username), or None when no
+    login is saved or there's no credential store, so the window shows no empty list. chosen is the
+    saved login the boxes hold already. Call login_to_fill first: it asks the store from a worker."""
     entries = savedlogins.entries(app.settings)
     if not entries or not credstore.available():
         return None
-    typed = _("Type it in")
-    items = [{"title": typed, "id": ""}] + [{"title": savedlogins.title(e), "id": e["id"]} for e in entries]
-    picker = toga.Selection(items=items, accessor="title", style=Pack(flex=1))
-    if chosen is not None:
-        picker.value = next((row for row in picker.items if row.id == chosen["id"]), picker.items[0])
-    latest = []  # the choice being filled in: an older one that answers late doesn't win
-
-    async def fill(entry):
-        latest[:] = [entry["id"]]
-        password = await _work(savedlogins.password, entry, credstore)
-        if latest != [entry["id"]]:
-            return
-        user_box.value = entry["user"]
-        if password is None:
-            password_box.value = ""
-            app.status.text = tr("{store} has no password for the saved login {label}: type it, or save it again "
-                                 "in Settings.", store=credstore.store_name(), label=entry["label"])
-        else:
-            password_box.value = password
-        password_box.focus()
-
-    def changed(widget, **kwargs):
-        latest.clear()
-        row = widget.value
-        entry = savedlogins.find(app.settings, getattr(row, "id", "")) if row is not None else None
-        if entry is not None:
-            app.loop.create_task(fill(entry))
-
-    picker.on_change = changed
-    return toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-        toga.Label(_("Saved login"), style=Pack(width=80)), picker])
-
-
-def _picked(app, picker) -> dict | None:
-    """The saved login chosen in a saved_login_picker row, to show chosen again if the window
-    comes back (the login failed)."""
-    if picker is None:
-        return None
-    row = picker.children[-1].value
-    return savedlogins.find(app.settings, getattr(row, "id", "")) if row is not None else None
+    return SavedLoginPicker(app, user_box, password_box, entries, chosen)
 
 
 def saved_logins_section(app) -> toga.Box:
@@ -237,12 +262,11 @@ def saved_logins_section(app) -> toga.Box:
         table.data = rows()
         edit.enabled = remove.enabled = False
 
-    def selected() -> dict | None:
-        row = table.selection
+    def entry_of(row) -> dict | None:
         return savedlogins.find(app.settings, getattr(row, "id", None)) if row is not None else None
 
     def select(widget, **kwargs):
-        edit.enabled = remove.enabled = selected() is not None
+        edit.enabled = remove.enabled = entry_of(table.selection) is not None
 
     async def open_form(entry):
         done = await _saved_login_window(app, entry)
@@ -250,25 +274,32 @@ def saved_logins_section(app) -> toga.Box:
             said.text = _fill(done, 60)
             refresh()
 
+    def edit_row(row):
+        entry = entry_of(row)
+        if entry is not None and can_store:
+            app.loop.create_task(open_form(entry))
+
     async def forget(widget, **kwargs):
-        entry = selected()
+        entry = entry_of(table.selection)
         if entry is None:
             return
         if not await app.main_window.dialog(toga.ConfirmDialog(
                 _("Remove saved login"), tr("Remove the saved login {label}? Its password is deleted from {store}.",
                                             label=entry["label"], store=credstore.store_name()))):
             return
-        await _work(savedlogins.remove, app.settings, entry["id"], credstore)
+        deleted = await _work(savedlogins.forget_password, entry["id"], credstore)
+        savedlogins.remove(app.settings, entry["id"])
         app._save_settings()
-        said.text = _fill(tr("Removed {label}.", label=entry["label"]), 60)
+        said.text = _fill(tr("Removed {label}.", label=entry["label"]) if deleted
+                          else tr("Removed {label} from the list, but {store} didn't delete its password: delete "
+                                  "it there by hand.", label=entry["label"], store=credstore.store_name()), 60)
         refresh()
 
     add = toga.Button(_("Add…"), enabled=False, on_press=lambda w, **kw: app.loop.create_task(open_form(None)))
-    edit = toga.Button(_("Edit…"), enabled=False,
-                       on_press=lambda w, **kw: selected() and app.loop.create_task(open_form(selected())))
+    edit = toga.Button(_("Edit…"), enabled=False, on_press=lambda w, **kw: edit_row(table.selection))
     remove = toga.Button(_("Remove"), enabled=False, on_press=forget)
     table.on_select = select
-    table.on_activate = lambda widget, row, **kw: can_store and app.loop.create_task(open_form(selected()))
+    table.on_activate = lambda widget, row, **kw: edit_row(row)
     about = toga.Label(app._wrap(tr("Usernames and passwords the login windows offer in their Saved login list, each "
                                     "under a label. The default fills the login fields of a device with no login of "
                                     "its own remembered. Passwords are kept in {store}, never in a file.",
@@ -292,7 +323,8 @@ def saved_logins_section(app) -> toga.Box:
 
 async def _saved_login_window(app, entry: dict | None) -> str:
     """Add a saved login (entry None) or change one; what was done, for Settings to say, or ""
-    when cancelled."""
+    when cancelled. Only the credential store is asked from a worker thread; the settings change
+    on this one."""
     answer = app.loop.create_future()
     label_box = toga.TextInput(value=entry["label"] if entry else "", placeholder=_("e.g. Office radios"),
                                style=Pack(flex=1))
@@ -316,19 +348,28 @@ async def _saved_login_window(app, entry: dict | None) -> str:
             wrong = _("The two passwords aren't the same.")
         if not wrong and not entry and not first.value:
             wrong = _("A saved login needs a password.")
+        if not wrong and entry and savedlogins.find(app.settings, entry["id"]) is None:
+            wrong = _("This saved login was removed meanwhile: close this window and add it again.")
         if wrong:
             trouble.text = _fill(wrong, 46)
             return
-        working.append(True)
-        trouble.text = tr("Saving in {store}…", store=credstore.store_name())
-        try:
-            kept = await _work(savedlogins.save, app.settings, label, user, first.value or (None if entry else ""),
-                               default.value, entry["id"] if entry else None, credstore)
-        finally:
-            working.clear()
-        if kept is None:
-            trouble.text = _fill(tr("{store} didn't take the password, so nothing was saved.",
-                                    store=credstore.store_name()), 46)
+        entry_id = entry["id"] if entry else savedlogins.new_id()
+        if first.value:
+            working.append(True)
+            cancel_button.enabled = False  # it's saved once the store answers, closed or not
+            trouble.text = tr("Saving in {store}…", store=credstore.store_name())
+            try:
+                stored = await _work(savedlogins.store_password, entry_id, user, first.value, credstore)
+            finally:
+                working.clear()
+                cancel_button.enabled = True
+            if not stored:
+                trouble.text = _fill(tr("{store} didn't take the password, so nothing was saved.",
+                                        store=credstore.store_name()), 46)
+                return
+        kept = savedlogins.save(app.settings, entry_id, label, user, default.value, new=entry is None)
+        if kept is None:  # removed while the store was being asked
+            trouble.text = _fill(_("This saved login was removed meanwhile: close this window and add it again."), 46)
             return
         app._save_settings()
         if not answer.done():
@@ -336,11 +377,15 @@ async def _saved_login_window(app, entry: dict | None) -> str:
         window.close()
 
     def cancel(*args, **kwargs):
+        if working:
+            return
         if not answer.done():
             answer.set_result("")
         window.close()
 
     def closing(widget, **kwargs):
+        if working:  # stays open until the store has answered
+            return False
         if not answer.done():
             answer.set_result("")
         return True
@@ -352,6 +397,7 @@ async def _saved_login_window(app, entry: dict | None) -> str:
     label = Pack(width=110)
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (520, 300)
+    cancel_button = toga.Button(_("Cancel"), on_press=cancel)
     window = toga.Window(title=_("Edit saved login") if entry else _("Add saved login"), size=size, resizable=False,
                          on_close=closing, position=app._over_main(size))
     window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
@@ -362,7 +408,7 @@ async def _saved_login_window(app, entry: dict | None) -> str:
         default,
         toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
             trouble,
-            toga.Button(_("Cancel"), on_press=cancel),
+            cancel_button,
             toga.Button(_("Save"), on_press=lambda w: app.loop.create_task(save()))])])
     app._show_over_main(window)
     label_box.focus()
@@ -406,11 +452,7 @@ async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | Non
     credential store is asked from a worker thread: it can wait up to a minute to be unlocked.)"""
     saved = _remembered(app, d)
     can_remember = await _work(credstore.available)  # (asked once; _login_window reads the answer kept)
-    password = await _work(credstore.load, d.mac) if saved and can_remember else None
-    chosen = None
-    if password is None:  # nothing of its own: the default saved login (Settings), if there is one
-        chosen, password = await default_login(app)
-    user = (chosen or saved or {}).get("user") or app.settings.get("ssh_user") or ""
+    user, password, chosen = await login_to_fill(app, d)
     port = int((saved or {}).get("port") or d.port("ssh"))
     problem, remember = "", bool(saved)
     while True:  # until it works or is cancelled, keeping what was typed and ticked
@@ -473,15 +515,22 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
             if not text.isdigit() or not 0 < int(text) < 65536:
                 trouble.text = _fill(_("The port is a number from 1 to 65535."), 46)
                 return
+            if picker and picker.busy():
+                trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
+                return
             answer.set_result((user_box.value.strip(), password_box.value, int(text), remember.value,
-                               _picked(app, picker)))
+                               picker.picked() if picker else None))
         else:
             answer.set_result(None)
+        if picker:
+            picker.close()
         window.close()
 
     def closing(widget, **kwargs):
         if not answer.done():
             answer.set_result(None)
+        if picker:
+            picker.close()
         return True
 
     password_box.on_confirm = lambda widget: finish(True)
@@ -499,7 +548,7 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
     window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
         toga.Label(_label(d)),
         toga.Label(_fill(purpose, 72)),
-        *([picker] if picker else []),
+        *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
         toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box, trouble]),
@@ -1945,11 +1994,9 @@ async def scan_address(app):
         app.status.text = _("Scan from device needs ssh and scp.")
         return
     ip, port = "", 22
-    user, password, remember, problem = app.settings.get("ssh_user") or "", "", False, ""
+    remember, problem = False, ""
     can_remember = await _work(credstore.available)  # (asked once; _address_window reads the answer kept)
-    chosen, default_password = await default_login(app)
-    if chosen:
-        user, password = chosen["user"], default_password
+    user, password, chosen = await login_to_fill(app)  # no device yet: the default saved login, if any
     while True:
         answer = await _address_window(app, ip, port, user, password, remember, problem, chosen)
         if answer is None:
@@ -2037,15 +2084,22 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
             if not user_box.value.strip():
                 trouble.text = _("Logging in needs a username.")
                 return
+            if picker and picker.busy():
+                trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
+                return
             answer.set_result((address, int(text), user_box.value.strip(), password_box.value, keep.value,
-                               _picked(app, picker)))
+                               picker.picked() if picker else None))
         else:
             answer.set_result(None)
+        if picker:
+            picker.close()
         window.close()
 
     def closing(widget, **kwargs):
         if not answer.done():
             answer.set_result(None)
+        if picker:
+            picker.close()
         return True
 
     password_box.on_confirm = lambda widget: finish(True)
@@ -2062,7 +2116,7 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
                            "under it, and the device tools reach them through it."), 74)),
         toga.Box(style=row, children=[toga.Label(_("Address"), style=label), ip_box]),
         toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box, trouble]),
-        *([picker] if picker else []),
+        *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
         keep,

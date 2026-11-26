@@ -1531,5 +1531,8 @@
  "A saved login needs a label, such as Office radios.": "Um login salvo precisa de um rótulo, como Rádios do escritório.",
  "The label is too long: keep it to a few words.": "O rótulo é longo demais: use poucas palavras.",
  "Another saved login has that label already.": "Outro login salvo já tem esse rótulo.",
- "A saved login needs a username.": "Um login salvo precisa de um nome de usuário."
+ "A saved login needs a username.": "Um login salvo precisa de um nome de usuário.",
+ "Wait a moment: the saved login is still being filled in.": "Aguarde um momento: o login salvo ainda está sendo preenchido.",
+ "This saved login was removed meanwhile: close this window and add it again.": "Este login salvo foi removido nesse meio-tempo: feche esta janela e adicione-o de novo.",
+ "Removed {label} from the list, but {store} didn't delete its password: delete it there by hand.": "{label} foi removido da lista, mas {store} não apagou a senha dele: apague-a lá manualmente."
 }

@@ -1699,10 +1699,11 @@ class OpenDiscoApp(toga.App):
             where += _("; a deep check found no SSH answering.")
         else:
             where = i18n.stop(where)
-        chosen, saved_password = await devicegui.default_login(self)  # the default saved login (Settings)
-        user = toga.TextInput(value=chosen["user"] if chosen else self.settings.get("ssh_user", ""),
-                              placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
-        password = toga.PasswordInput(value=saved_password or "",
+        # The device's own remembered username (not its password: the device tools' login), else
+        # the default saved login (Settings), else the last username typed
+        known_user, known_password, chosen = await devicegui.login_to_fill(self, d, its_password=False)
+        user = toga.TextInput(value=known_user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
+        password = toga.PasswordInput(value=known_password,
                                       placeholder=_("empty: type it in the terminal, or use an SSH key"),
                                       style=Pack(flex=1))
         picker = devicegui.saved_login_picker(self, user, password, chosen)
@@ -1717,14 +1718,21 @@ class OpenDiscoApp(toga.App):
                 if not text.isdigit() or not 0 < int(text) < 65536:
                     problem.text = _("The port is a number from 1 to 65535.")
                     return
+                if picker and picker.busy():
+                    problem.text = _("Wait a moment: the saved login is still being filled in.")
+                    return
                 answer.set_result((user.value.strip(), password.value, int(text)))
             else:
                 answer.set_result(None)
+            if picker:
+                picker.close()
             window.close()
 
         def closing(widget, **kwargs):
             if not answer.done():
                 answer.set_result(None)
+            if picker:
+                picker.close()
             return True
 
         password.on_confirm = lambda widget: finish(True)
@@ -1736,7 +1744,7 @@ class OpenDiscoApp(toga.App):
         window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
             toga.Label(f"{d.ip}  {d.name or d.model or d.mac or ''}".strip()),
             toga.Label(where),
-            *([picker] if picker else []),
+            *([picker.row] if picker else []),
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
                      children=[toga.Label(_("Username"), style=label), user]),
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),

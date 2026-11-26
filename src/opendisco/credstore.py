@@ -100,7 +100,7 @@ def _account(mac: str) -> str:
     """The name the login is filed under: a MAC address, or a saved login's "login:<id>". Nothing
     else gets through, since the macOS path writes it into a security -i command line."""
     account = mac.lower()
-    if not re.fullmatch(r"[0-9a-z:._-]{1,64}", account):
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|login:[0-9a-z]{1,32}", account):
         raise ValueError("not a credential account name")
     return account
 
