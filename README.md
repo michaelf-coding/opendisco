@@ -7,7 +7,8 @@ merges what they find by MAC address, and checks each device for common problems
 ![OpenDisco 1.6.0 on macOS: ten devices with their firmware, latest release and latency, one radio's details below](docs/images/mac-main.png)
 
 *OpenDisco 1.6.0 on macOS. The devices are sample data, a small WISP's tower with made-up
-names and addresses. More pictures under [Screenshots](#screenshots).*
+names and addresses. More pictures under [Screenshots](#screenshots). From 2.0 the main window
+on a Mac, Windows and Linux is laid out differently: see [The app](#the-app).*
 
 OpenDisco is an independent project. It isn't made, endorsed or supported by Ubiquiti Inc.
 Ubiquiti, UniFi, UniFi OS, airMAX, airFiber, LTU, GigaBeam, EdgeMAX, EdgeOS, EdgeRouter,
@@ -30,7 +31,9 @@ It comes two ways:
 ## Screenshots
 
 Every picture shows OpenDisco 1.6.0 (Export and the Site Report: 1.7.0) with the same sample
-data: made-up names and addresses.
+data: made-up names and addresses. The pictures of the main window on a Mac, Windows and Linux
+are from before 2.0, which gave it a new layout ([The app](#the-app) describes it); the menus,
+the other windows and the phones' screens look as they do here.
 
 <table>
 <tr>
@@ -112,6 +115,7 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
 
 | Version | What's new | Released for | Known issues (fixed in) |
 |---|---|---|---|
+| 2.0.0 | A new main window on a Mac, Windows and Linux: one bar, filters with counts, a status dot beside each name, the device beside the list and a drawer under both, light and dark. Product names instead of model codes, Saved logins, Full Export, an Ethernet column, and fixes | macOS, Windows, Linux, Android |  |
 | 1.8.3 | The same app as 1.8.2; only how the installers are built and checked changed | macOS, Windows, Linux, Android |  |
 | 1.8.2 | The Windows installer and uninstaller really close a running OpenDisco (1.8.1's check never found it), and uninstalling no longer leaves files behind. Includes everything in 1.8.1, which was tagged but never released | macOS, Windows, Linux, Android |  |
 | 1.8.1 | Updates check both OpenDisco's update server and GitHub and install the newest signed release. The Windows installer and uninstaller close a running OpenDisco first instead of failing with "Error opening file for writing", and the installer builds on Windows again. Release workflow fixes (CHANGELOG.md) | macOS, Windows, Linux, Android |  |
@@ -155,9 +159,9 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
 
 ## The app
 
-- **Mac:** open `OpenDisco-1.8.3-macos-universal.dmg` (Apple silicon and Intel Macs) and drag
+- **Mac:** open `OpenDisco-2.0.0-macos-universal.dmg` (Apple silicon and Intel Macs) and drag
   the app to Applications.
-- **Windows:** run `OpenDisco-1.8.3-windows-x64-setup.exe` (64-bit; Windows on ARM runs it
+- **Windows:** run `OpenDisco-2.0.0-windows-x64-setup.exe` (64-bit; Windows on ARM runs it
   too). It installs for the current user without administrator rights, with Start menu and
   desktop shortcuts and an uninstaller in Apps.
   - **SmartScreen:** the installer isn't code-signed, so the first time Windows shows
@@ -169,16 +173,16 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
     (`%LOCALAPPDATA%\Programs\OpenDisco`), for example `opendisco.cmd --quick`.
 - **Linux:**
   - **Ubuntu 24.04 LTS, Linux Mint 22, Pop!_OS 24.04:**
-    `sudo apt install ./OpenDisco-1.8.3-ubuntu-24.04-amd64.deb`
-  - **Fedora 44:** `sudo dnf install ./OpenDisco-1.8.3-fedora-44-x86_64.rpm`
+    `sudo apt install ./OpenDisco-2.0.0-ubuntu-24.04-amd64.deb`
+  - **Fedora 44:** `sudo dnf install ./OpenDisco-2.0.0-fedora-44-x86_64.rpm`
   - **Any other distribution** (Debian 13, Arch, newer Ubuntu or Fedora...):
-    - **The AppImage** (x86-64, from 1.6.2): `OpenDisco-1.8.3-linux-x86_64.AppImage`. Make it
+    - **The AppImage** (x86-64, from 1.6.2): `OpenDisco-2.0.0-linux-x86_64.AppImage`. Make it
       executable (`chmod +x`) and run it. It brings its own Python and Toga and uses the
       system's GTK 3 and WebKitGTK 4.1, which most desktops have; if they're missing, it says
       what to install. Given options, it's the command-line tool. It runs on Ubuntu 24.04,
       Debian 13, Fedora 40, Linux Mint 22 and later. Where the system has no `ssh` and `scp`,
       Open SSH… and the device tools use the app's own SSH client (asyncssh, which it brings).
-    - **The portable** `OpenDisco-1.8.3-linux.tar.gz`: extract it and run `./opendisco`; its
+    - **The portable** `OpenDisco-2.0.0-linux.tar.gz`: extract it and run `./opendisco`; its
       `README-LINUX.md` lists the packages to install first. The environment it sets up has the
       app's own SSH client too, for a system without `ssh` and `scp`.
 
@@ -186,7 +190,7 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
   release, and pull in GTK, WebKitGTK, tcpdump, ip, iw and the ssh client. The app is in the
   desktop's app menu, and `opendisco` in a terminal runs it (with options, it's the
   command-line tool).
-- **Android:** `OpenDisco-1.8.3-android.apk`: sideload it with "Install unknown apps"
+- **Android:** `OpenDisco-2.0.0-android.apk`: sideload it with "Install unknown apps"
   allowed, on a phone or a tablet. It installs over 1.4.1 and later, keeping its data. See
   [On phones and tablets](#on-phones-and-tablets). From 1.4.1 the app is signed with
   OpenDisco's own release key, so later versions install over it. 1.4.0 was
@@ -211,26 +215,49 @@ use](TERMS.md) in place of everything else: **I agree** opens the app, **Quit** 
 has I agree only). **Terms of Use…** shows them again: in the OpenDisco menu on a Mac, under
 Help on Windows and Linux, and in Settings on phones and tablets.
 
-**The window:**
-- Pick a mode and an **Interface** (the network adapter to scan from, or "Any interface"),
-  then press Start. 1.5.0 and earlier label this picker **Port**, with "Any port". No gear at
-  hand? The **Demo network** mode lists a made-up tower instead, and its device tools work:
-  see [The demo network](#the-demo-network).
-- Devices fill the table as they're found. Selecting one shows everything it reported and
-  what to check. A device found through another device (Scan from device) is listed under it,
-  indented.
-- **Search** above the table narrows it to the devices whose IP, MAC (in any spelling), model,
+**The window** (a Mac, Windows and Linux, from 2.0; [phones and tablets](#on-phones-and-tablets)
+have screens of their own, and earlier versions had the controls in two rows over one table
+with tabs under it):
+- **One bar at the top:** the mode, the **Interface** (the network adapter to scan from, or
+  "Any interface"), **Scan** and **Stop**, the search, **Export…**, **Settings** and a button
+  that switches between light and dark. Before 2.0 Scan was Start, and 1.5.0 and earlier
+  label the interface picker **Port**, with "Any port". Under the bar are the options the
+  picked mode uses, and under them a line saying what the mode does. Before the first scan,
+  the list's place holds three ways to begin: **Quick scan**, **Full scan** and **Try the
+  demo**. No gear at hand? The **Demo network** lists a made-up tower, and its device tools
+  work: see [The demo network](#the-demo-network).
+- **The device list** fills as devices are found. A coloured dot beside each name says how it
+  is: red for an error or a known CVE, amber for warnings, blue for notices only, green when
+  nothing was found. A device that gave no name shows its MAC, or its address. A device found
+  through another device (Scan from device) is listed under it, its name indented.
+- **Filters over the list:** All, Needs attention, CVE risk, Firmware updates and Factory
+  login, each with its count. A filter works together with the search.
+- **Search** in the bar narrows the list to the devices whose IP, MAC (in any spelling), model,
   name, vendor, firmware, Status, Via or note match every word typed, ignoring case, and says
-  how many it shows ("3 of 25 shown"). A device found through another keeps the devices above
-  it in view.
+  how many match ("3 of 25"). A device found through another keeps the devices above it in
+  view.
+- **Columns:** Name, IP, Model, Firmware, Latency, Ethernet and Status show at first. **View ›
+  Columns…** switches on the others (VLAN, Vendor, MAC, HTTP, HTTPS, SSH, Uptime, Via) and
+  remembers the choice. Clicking a column's heading sorts by it. A list too narrow for its
+  columns keeps names readable and addresses whole, and scrolls sideways (Windows and Linux).
 - **Firmware** shows the version each device runs and, when Ubiquiti's firmware server lists a
-  newer release for its platform, that one too: "8.7.11 (latest: 8.7.25)". **Latency** is
-  measured after every scan: a few pings to each device ("3 ms", "12 ms, 25% loss", "no
-  reply"). See [Firmware versions and latency](#firmware-versions-and-latency).
+  newer release for its platform, that one too: "8.7.11 ↑ 8.7.25" (before 2.0, and in the
+  exports, "8.7.11 (latest: 8.7.25)"). **Latency** is measured after every scan: a few pings
+  to each device ("3 ms", "12 ms, 25% loss", "no reply"). See [Firmware versions and
+  latency](#firmware-versions-and-latency).
 - **Status** names what's wrong in a word or two ("CVE risk", "Factory default", "TFTP
   recovery mode"), or "Multiple issues (3)". Hovering over a device lists its issues;
   double-clicking it (or **Show issues…**) opens the list, with each CVE's NVD page a click
-  away. A device with known CVEs starts with a red ❗.
+  away. A device with known CVEs has a red dot (before 2.0, and on the command line, its
+  Status starts with a red ❗).
+- **The device, beside the list:** selecting a device shows everything it reported and what
+  to check (**Details**) and its packets (**Packets**) in the pane on the right. **A drawer
+  under both** holds the Terminal, what was heard on the wire, the scan's notes and the log.
+  Drag either divider to resize; **View › Show or hide the device pane**, and the drawer, hide
+  them. The sizes and what's hidden are remembered.
+- **Light and dark:** the bar's button, or Settings › Appearance (System, Light, Dark),
+  switches the whole app, the Terminal included. On Windows the dark look is the app's own
+  and shows only when Dark is picked.
 - **Right-click a device** (or use the **Device** menu) to open its web UI, SSH to it, ping
   it or measure its latency, rescan it, back up, edit or upload its config, reboot it, blink
   its LED, copy its IP or MAC, keep a note on it, export it, forget its saved SSH key, or hide
@@ -240,11 +267,12 @@ Help on Windows and Linux, and in Settings on phones and tablets.
   exports.
 - **Packets** shows the packets the selected device sent, decoded field by field with their
   hex dumps, and checked for damage (see [Damaged packets and loss](#damaged-packets-and-loss)).
-- **Terminal** holds the SSH and ping sessions. Selecting a device shows its session.
-- The other tabs show what was heard on the wire, the scan's notes and the log. Settings
-  holds the networks probed through temporary addresses and the subnets every scan also
-  sweeps (see [Settings and updates](#settings-and-updates)); before 1.6.0 the networks file
-  had a tab of its own.
+- **Terminal**, in the drawer, holds the SSH and ping sessions. Selecting a device shows its
+  session.
+- The drawer's other tabs show what was heard on the wire, the scan's notes and the log.
+  Settings holds the networks probed through temporary addresses and the subnets every scan
+  also sweeps (see [Settings and updates](#settings-and-updates)); before 1.6.0 the networks
+  file had a tab of its own.
 - **Hidden devices…** lists hidden devices and brings them back.
 - **Export…** saves the **Site Report**: the scan as one page that opens on any phone or computer
   and prints cleanly, or saves as a PDF from the browser's Print. The site's name, typed above
@@ -353,7 +381,8 @@ tag VLANs, so the app only offers the modes the platform supports:
 
 **Demo network**, the last entry in the mode list, shows the app with made-up gear: the small
 WISP's tower in the pictures above (a router, three sectors, a 60 GHz backhaul, customer
-radios and a spare on the bench). Start lists it at once, and nothing is sent on the network.
+radios and a spare on the bench). Scan (Start on phones) lists it at once, and nothing is sent
+on the network.
 It's there for trying the app without any Ubiquiti gear. **Help › Try the demo network**
 opens it too; on phones and tablets, **Try the demo network** sits over the empty list and in
 Settings. When a real scan finds nothing, the status line suggests it. Every name, MAC and
@@ -380,7 +409,7 @@ address in it is invented.
 - **Kept apart:** the demo's notes, config backups, SSH host keys, remembered logins, hidden
   devices and factory-login flags are its own, in a temporary folder and in memory, deleted
   when the demo ends: when a real scan starts, or the app quits. Nothing it does reaches the
-  app's data folder or its settings. Start in Demo network again lists the made-up devices as
+  app's data folder or its settings. Scanning in Demo network again lists the made-up devices as
   they are now (a firmware update or a new name shows). A firmware update or reboot under way
   has to finish before a real scan can start.
 - **Always labelled:** the window's title says Demo, and every export made from it (the Site
@@ -413,7 +442,8 @@ ticked. The command line's `--all-ports 192.168.1.20` does the same for the addr
 
 **The latest firmware.** While a scan runs, the app asks Ubiquiti's firmware server for the
 latest release of each device's firmware platform; one request covers every platform. When a
-newer release is out, the Firmware column says "8.7.11 (latest: 8.7.25)", Details gives the
+newer release is out, the Firmware column says "8.7.11 ↑ 8.7.25" (before 2.0, "8.7.11 (latest:
+8.7.25)"), Details gives the
 release's date, and the exports carry it (the CSV in a "Latest firmware" column). The list is
 kept in the app's data folder for about a day, so repeat scans don't ask again; when the
 server doesn't answer, an older list is used and Details says how old it is. Settings' **Check
@@ -469,10 +499,13 @@ editor still open over the window.
 ### Settings and updates
 
 **Settings…** (in the app menu on macOS and Linux, and the File menu on Windows; on phones, in
-the title bar) has the language, three switches, all on until turned off, Saved logins
-(desktops) and two lists:
+the title bar) has the language, the look (desktops), three switches, all on until turned off,
+Saved logins (desktops) and two lists:
 - **Language:** System (the default), English, Español, Português (Brasil) or 日本語 (see
   [Languages](#languages)). A change takes effect the next time OpenDisco opens.
+- **Appearance** (macOS, Windows, Linux, from 2.0): System (the default), Light or Dark, the
+  same choice the bar's light-and-dark button makes. On a Mac and on Linux, System follows
+  how the system is set when the app opens; on Windows, System is light.
 - **Check for OpenDisco updates when opening:** asks OpenDisco's update server on the Git Box for
   the latest release, with the update key built into the app, and the GitHub releases too (from
   1.8.1); it takes the newest release whose signature checks out. When there's a newer one, the app says what's
@@ -1179,7 +1212,7 @@ opened.
 | `LOW-CAPACITY` | Link health: under half the capacity airOS expects of the link, or airMAX Capacity under 50% | Its signal, SNR and alignment: a slow link takes airtime from every station on the AP |
 | `LOW-QUALITY` | Link health (airMAX M): airMAX Quality under 80% | Retries, likely interference: another channel |
 | `FACTORY-LOGIN` | A device tool logged in to it with a factory login (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt` or `root`/`ui`) | Give it a new password: **Change login…** on airMAX, its web UI on other gear; adopting a UniFi device gives it its own |
-| `CVE` | Its firmware has known vulnerabilities; Status starts with a red ❗ | Upgrade to the version the message names. See [Known vulnerabilities](#known-vulnerabilities-cves) |
+| `CVE` | Its firmware has known vulnerabilities; Status starts with a red ❗ (in the app's window from 2.0: a red dot beside its name) | Upgrade to the version the message names. See [Known vulnerabilities](#known-vulnerabilities-cves) |
 
 **Notes** at the bottom cover the scan itself: UDP 10001 already in use, broadcasts blocked,
 or other hosts sending discovery probes. More than one controller probing the same network
@@ -1245,7 +1278,8 @@ discovery identifies:
   UNAS), and the UniFi Network version they report
 
 A device with a match gets a `CVE` diagnostic naming each CVE and the version that fixes them,
-and its Status starts with a red ❗. Details lists every match with its CVSS severity, what
+and its Status starts with a red ❗ (in the app's window from 2.0, a red dot beside its name). Details
+lists every match with its CVSS severity, what
 fixes it and a short summary; the Site Report and the JSON export have them too, with links to
 the NVD.
 
