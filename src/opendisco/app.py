@@ -305,7 +305,7 @@ class OpenDiscoApp(toga.App):
         # self.page: that's the phones' own page object, phone.py's.) None on phones, and on a
         # desktop whose web view can't run the page: the device then shows as text (_page_failed).
         self.device_page = self.device_area = None
-        self.page_gave_up = ""  # the Log's line on why the device page gave way to text, when it has
+        self.page_lasting = []  # the device page's Log lines that stay true, kept once it has given way to text
         self.page_error = ""  # what last went wrong showing the device page
         self.close_columns = None  # closes View > Columns… while it's open
         self.options_row = None  # holds the options the picked mode uses (on_mode)
@@ -1669,12 +1669,13 @@ class OpenDiscoApp(toga.App):
         self.loop.call_soon_threadsafe(fn, *args)
 
     def _start_log(self, first: str):
-        """A scan's start empties the Log: its first line, the time and what was started. Where the
-        device page gave way to text (_page_failed), the line that says why follows it, so the
-        reason is still there to read after the next scan."""
+        """A scan's start empties the Log: its first line, the time and what was started. The device
+        page's lines that stay true follow it (devicepage.Pane.lasting: why it gave way to text;
+        on Windows, that navigation couldn't be closed), so they're still there to read after the
+        next scan."""
         self.log.value = f"{time.strftime('%H:%M:%S')}  {first}\n"
-        if self.page_gave_up:
-            self.log.value += self.page_gave_up + "\n"
+        for line in (self.device_page.lasting if self.device_page is not None else self.page_lasting):
+            self.log.value += line + "\n"
 
     def _append_log(self, msg, status=True):
         self.log.value += msg.rstrip("\n") + "\n"
@@ -2200,7 +2201,7 @@ class OpenDiscoApp(toga.App):
                                                "it sent, decoded and checked for damage."), style=mono)
         self.tabs = toga.OptionContainer(content=[(_("Details"), self.details), (_("Packets"), self.packets)],
                                          style=Pack(flex=1))
-        self.page_gave_up = self.device_page.gave_up  # (the Log says it again after each time it's emptied)
+        self.page_lasting = list(self.device_page.lasting)  # (the Log says them again each time it's emptied)
         view, self.device_page = self.device_page.view, None
         try:
             self.device_area.remove(view)
