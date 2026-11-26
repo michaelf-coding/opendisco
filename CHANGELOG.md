@@ -12,9 +12,19 @@ and known issues.
   on the command line that is also an interface's own network was listed twice in the Site
   Report's "Networks" line; it's now listed once. And "Not on your subnet" no longer names
   169.254.0.0/16 among this computer's subnets.
+- **No more "Every discovery broadcast failed to send" note when devices answered.** On a Mac
+  some broadcasts can fail on one interface while devices still answer discovery (from the
+  others, or the one-by-one probes). The note blamed Local Network access anyway; it now only
+  shows when nothing answered.
 - **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
   (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
   Enter starts it again.
+- **Windows fit on small laptop screens.** On a short screen (such as 1920×1080 at 150%
+  scaling), the main window was taller than the screen, so the Terms of Use page's I agree and
+  Quit buttons were under the taskbar and couldn't be clicked. The main window and every other
+  window (Settings, Log in, Config, Config backups and the rest) are now never bigger than the
+  screen leaves free, and open fully on it. Where a window's fields don't fit, they scroll and
+  its buttons stay in view.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
