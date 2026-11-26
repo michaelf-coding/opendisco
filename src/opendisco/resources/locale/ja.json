@@ -1669,5 +1669,14 @@
  "{count} warnings": "警告{count}件",
  "1 notice": "注意1件",
  "{count} notices": "注意{count}件",
- "Show all": "すべて表示"
+ "Show all": "すべて表示",
+ "Download": "ダウンロード",
+ "Copy to the device": "デバイスにコピー",
+ "Check the copy": "コピーを検証",
+ "Restart": "再起動",
+ "Wait for it to come back": "復帰を待つ",
+ "Keep its config as a backup": "コンフィグをバックアップとして保存",
+ "Save or apply": "保存または適用",
+ "Apply and save": "適用して保存",
+ "Log in with the new login": "新しいログイン情報でログイン"
 }
