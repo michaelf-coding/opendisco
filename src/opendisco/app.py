@@ -2967,10 +2967,7 @@ class OpenDiscoApp(toga.App):
         """(column, descending) the device list is sorted by, or None: settings.json's own entry,
         the one place it's kept. A heading's click writes it there; hiding its column, or finding
         it hidden when the app opens, takes it out, so it can't come back with the column."""
-        saved = self.settings.get(records.SORT_KEY)
-        if isinstance(saved, list) and len(saved) == 2 and saved[0] in ACCESSORS:
-            return saved[0], bool(saved[1])
-        return None
+        return mainview.saved_sort(self.settings.get(records.SORT_KEY), ACCESSORS)
 
     def _sort_by(self, column):
         """A column's heading was clicked: the list sorted by that column, smallest first, or the

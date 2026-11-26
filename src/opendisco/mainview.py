@@ -89,6 +89,14 @@ def list_floors(need, least, width, name=None, name_least=0.0, whole=(), other_l
     return floors, sum(floors) >= width
 
 
+def saved_sort(saved, accessors):
+    """(column, descending) from settings.json's "sort" ([column, descending]) when that names one
+    of the list's columns, else None: nothing saved, or anything else a hand edit left there."""
+    if isinstance(saved, list) and len(saved) == 2 and isinstance(saved[0], str) and saved[0] in accessors:
+        return saved[0], bool(saved[1])
+    return None
+
+
 # -- the status dot ----------------------------------------------------------------------
 DOT_LEVELS = ("error", "warn", "note", "ok")  # red, amber, blue, green
 
@@ -198,7 +206,9 @@ APPEARANCES = {"system": N_("System"), "light": N_("Light"), "dark": N_("Dark")}
 
 
 def appearance(saved) -> str:
-    return saved if saved in APPEARANCES else "system"
+    """Settings' Appearance as saved: one of APPEARANCES, or System for anything else (nothing
+    saved, or settings.json edited by hand into a list, a number, another word)."""
+    return saved if isinstance(saved, str) and saved in APPEARANCES else "system"
 
 
 def dark_by_name(theme) -> bool:

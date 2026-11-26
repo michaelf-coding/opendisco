@@ -280,6 +280,56 @@ class Layout(unittest.TestCase):
 
 
 
+WRONG = ([], ["dark"], {}, {"dark": True}, 0, 1, 2.5, True, False, None, "", "nonsense", [[]], [{}], [None, None])
+
+
+class HandEditedSettings(unittest.TestCase):
+    """settings.json can be edited by hand: a value of the wrong kind (a list, a dict, a number,
+    null, a word where a number belongs) falls back to how the app starts, and never stops it."""
+
+    def test_appearance(self):
+        for saved in WRONG:
+            self.assertEqual(mainview.appearance(saved), "system", repr(saved))
+            self.assertIs(mainview.wants_dark(saved, False), False, repr(saved))
+            self.assertIs(mainview.wants_dark(saved, True), True, repr(saved))
+        for saved in mainview.APPEARANCES:
+            self.assertEqual(mainview.appearance(saved), saved)
+
+    def test_hidden_columns(self):
+        first = mainview.hidden_columns(None, COLUMNS)
+        for saved in ({}, {"vlan": True}, 0, 1, 2.5, True, False, None, "", "vlan"):
+            self.assertEqual(mainview.hidden_columns(saved, COLUMNS), first, repr(saved))
+            self.assertEqual(mainview.shown_columns(saved, COLUMNS), mainview.shown_columns(None, COLUMNS), repr(saved))
+        for saved in ([[]], [{}], [None, None], [1, 2.5, True], ["nonsense"], [["vlan"]], [{"vlan": 1}]):
+            self.assertEqual(mainview.hidden_columns(saved, COLUMNS), set(), repr(saved))  # a list, naming no column
+        self.assertEqual(mainview.hidden_columns(["vlan", 7, None, ["mac"], "name"], COLUMNS), {"vlan"})
+
+    def test_layout(self):
+        for saved in WRONG + ("list", 0.5, [0.5, 0.5]):
+            self.assertEqual(mainview.layout(saved), mainview.LAYOUT, repr(saved))
+        for value in WRONG + ("0.5", [0.5], {"share": 0.5}, -1, 0, 1, 7, float("nan"), float("inf")):
+            found = mainview.layout({"list": value, "upper": value, "pane": value, "drawer": value})
+            for key in ("list", "upper"):
+                if isinstance(value, float) and 0 < value < 1:
+                    self.assertTrue(mainview.SHARE_LIMITS[0] <= found[key] <= mainview.SHARE_LIMITS[1], repr(value))
+                else:
+                    self.assertEqual(found[key], mainview.LAYOUT[key], repr(value))
+            for key in ("pane", "drawer"):
+                self.assertIs(found[key], value if isinstance(value, bool) else mainview.LAYOUT[key], repr(value))
+            for first, second in map(mainview.flex, (found["list"], found["upper"])):
+                self.assertTrue(first >= 1 and second >= 1, repr(value))
+
+    def test_sort(self):
+        accessors = [c.lower() for c in COLUMNS]
+        for saved in WRONG + ("name", ["name"], ["name", True, 1], [["name"], True], [{"name": 1}, True], [7, True],
+                              [None, True], ["nonsense", False], {"column": "name"}):
+            self.assertIsNone(mainview.saved_sort(saved, accessors), repr(saved))
+        self.assertEqual(mainview.saved_sort(["name", True], accessors), ("name", True))
+        self.assertEqual(mainview.saved_sort(["ip", 0], accessors), ("ip", False))
+        self.assertEqual(mainview.saved_sort(["ip", "yes"], accessors), ("ip", True))  # (anything for the direction)
+        self.assertEqual(mainview.saved_sort(["ip", None], accessors), ("ip", False))
+
+
 class Appearance(unittest.TestCase):
     def test_dark_and_light_as_chosen(self):
         for system in (False, True):
