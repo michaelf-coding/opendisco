@@ -8,6 +8,10 @@ and known issues.
 
 ## Unreleased
 
+- **Network lists no longer repeat a subnet or name 169.254.x.x.** A subnet given in Settings or
+  on the command line that is also an interface's own network was listed twice in the Site
+  Report's "Networks" line; it's now listed once. And "Not on your subnet" no longer names
+  169.254.0.0/16 among this computer's subnets.
 - **No more "Every discovery broadcast failed to send" note when devices answered.** On a Mac
   some broadcasts can fail on one interface while devices still answer discovery (from the
   others, or the one-by-one probes). The note blamed Local Network access anyway; it now only
