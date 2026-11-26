@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 
-from opendisco import devicepage
+from opendisco import devicepage, i18n
 from opendisco.i18n import N_, _
 
 # -- the header ----------------------------------------------------------------------------
@@ -31,6 +31,14 @@ def header(d) -> tuple:
     model = d.model if d.model != name else ""
     address = d.ip or d.mac or ""
     return name, " · ".join(part for part in (model, address if address != name else "") if part)
+
+
+# -- a column of field labels ------------------------------------------------------------------
+def label_width(texts, least: int = 80) -> int:
+    """The width for the labels before a window's fields (Username, Password, Port), all the same
+    so the fields line up: `least`, or what the longest of them needs to show whole, in whichever
+    language it's in (about 7.5 px a letter, twice that for a Japanese one)."""
+    return max(least, round(7.5 * max((i18n.width(text) for text in texts), default=0)) + 6)
 
 
 # -- named steps -----------------------------------------------------------------------------

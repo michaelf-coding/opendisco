@@ -173,6 +173,16 @@ def _header(app, d=None, title: str = "") -> list:
     return head
 
 
+def _label_width(picker, *texts) -> int:
+    """The width of a login window's field labels, wide enough for the longest in the app's
+    language ("Nombre de usuario" was cut short at the 80 they all had); the Saved login row's
+    label, when the window has that row (picker), is given the same, so the fields line up."""
+    width = toolframe.label_width([*texts, *([_("Saved login")] if picker else [])])
+    if picker:
+        picker.row.children[0].style.width = width
+    return width
+
+
 def _status(text: str = "") -> toga.Label:
     """A footer's status line: muted, taking the room the buttons leave."""
     return toga.Label(text, style=Pack(flex=1, color=MUTED))
@@ -601,7 +611,7 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
 
     password_box.on_confirm = lambda widget: finish(True)
     user_box.on_confirm = lambda widget: password_box.focus()
-    label = Pack(width=80)
+    label = Pack(width=_label_width(picker, _("Username"), _("Password"), _("Port")))
     row = Pack(direction=ROW, align_items="center", gap=8)
     note = i18n.sentences(
         _("The password goes only to the device.") if devicetools.OWN_SSH
@@ -652,7 +662,8 @@ class Progress:
         self.bar = toga.ProgressBar(max=100, value=0, style=Pack(flex=1))
         self.log = toga.MultilineTextInput(readonly=True, style=Pack(flex=1, font_family="monospace", font_size=11))
         self.button = toga.Button(_("Cancel"), on_press=self._pressed)
-        size = (640, 480 if steps else 400)
+        # (room for the steps' lines and the warning over the log; fitted to the screen like every window)
+        size = (640, 400 + (20 * len(steps) + 10 if steps else 0) + (60 if warning else 0))
         self.window = toga.Window(title=title, closable=False, **app._window_frame(size))
         self.window.content = _framed(app, size, _header(app, d, title), [
             *([toga.Label(_fill(what, 84))] if what else []),
@@ -2183,7 +2194,7 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
     password_box.on_confirm = lambda widget: finish(True)
     user_box.on_confirm = lambda widget: password_box.focus()
     ip_box.on_confirm = lambda widget: user_box.focus()
-    label = Pack(width=80)
+    label = Pack(width=_label_width(picker, _("Address"), _("Port"), _("Username"), _("Password")))
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (580, 410 if picker else 370)
     window = toga.Window(title=_("Scan from a device"), on_close=closing,

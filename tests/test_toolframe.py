@@ -195,5 +195,21 @@ class Status(unittest.TestCase):
         self.assertEqual(toolframe.status_text(None), "")
 
 
+class LabelWidth(unittest.TestCase):
+    def test_short_labels_keep_the_width_they_had(self):
+        self.assertEqual(toolframe.label_width(["Username", "Password", "Port"]), 80)
+        self.assertEqual(toolframe.label_width([]), 80)
+        self.assertEqual(toolframe.label_width(["Again"], least=120), 120)
+
+    def test_the_longest_label_is_shown_whole(self):
+        wide = toolframe.label_width(["Puerto", "Nombre de usuario", "Contraseña"])
+        self.assertGreater(wide, 120)  # (17 letters were cut short at 80)
+        self.assertLess(wide, 160)
+        self.assertEqual(wide, toolframe.label_width(["Nombre de usuario"]))
+
+    def test_a_japanese_letter_counts_twice(self):
+        self.assertEqual(toolframe.label_width(["保存したログイン"]), toolframe.label_width(["x" * 16]))
+
+
 if __name__ == "__main__":
     unittest.main()
