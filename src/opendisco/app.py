@@ -4172,9 +4172,6 @@ class OpenDiscoApp(toga.App):
 
     def handle_exit(self, app, **kwargs):
         core.STOP.set()
-        if self.body is not None:  # where the dividers were left, for next time
-            self._remember_layout()
-            self._save_settings()
         if self.update_cancel:
             self.update_cancel.set()
         if self.cancel_password:
@@ -4190,6 +4187,14 @@ class OpenDiscoApp(toga.App):
         core.release_aliases()  # never leave a temporary address behind, a running scan's included
         if self.multicast_lock is not None:
             self.multicast_lock.release()
+        try:  # last, and never in the way of the clean-up above: where the dividers were left, if they moved
+            if self.body is not None:
+                before = self.settings.get(mainview.LAYOUT_KEY)
+                self._remember_layout()
+                if self.settings.get(mainview.LAYOUT_KEY) != before:
+                    self._save_settings()
+        except Exception:
+            pass
         if self.demo is not None:
             self.demo.end(quitting=True)  # its folder
         return True
