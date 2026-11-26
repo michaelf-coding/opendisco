@@ -469,8 +469,10 @@ function make(id) {
   const el = document.createElement('div');
   el.className = 'term';
   document.body.appendChild(el);
+  // linkHandler: a link the device prints (OSC 8) isn't one to follow from here, so a click does nothing
   const t = new Terminal({fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", monospace', fontSize: 12,
-                          cursorBlink: true, scrollback: 10000, theme: {background: '#1e1e1e'}});
+                          cursorBlink: true, scrollback: 10000, theme: {background: '#1e1e1e'},
+                          linkHandler: {activate() {}}});
   const fit = new FitAddon.FitAddon();
   t.loadAddon(fit);
   t.open(el);

@@ -31,6 +31,7 @@ and known issues.
   SSH got in with a key, the password could be typed into the next password prompt on the device,
   such as sudo or an SSH connection from there to another device. Once you've typed anything in a
   session, the app types no password for you until you connect again.
+- **Terminal: links printed by a device can no longer be clicked.**
 - **Windows fit on small laptop screens.** On a short screen (such as 1920×1080 at 150%
   scaling), the main window was taller than the screen, so the Terms of Use page's I agree and
   Quit buttons were under the taskbar and couldn't be clicked. The main window and every other
