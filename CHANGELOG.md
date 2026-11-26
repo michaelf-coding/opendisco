@@ -6,7 +6,7 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
-## Unreleased
+## 2.0.0 (2026-11-26)
 
 - **Product names instead of model codes.** Ubiquiti gear often reports a short code (US24PRO,
   NBE-5AC-Gen2, ER-X, UISP-S-Pro, AFi-R); the Model column, the reports and the search now show the
@@ -106,7 +106,7 @@ and known issues.
 - **New Ethernet column: each device's wired link speed and duplex, with a ⚠ when the link looks
   like a bad cable.** It reads like "1G full" or "100M full ⚠". A device's link speed can't be seen
   from the network by itself, so it's filled in only when something reports it: what the device
-  announces over LLDP or CDP while OpenDisco listens (Probe VLANs, Plug in directly), what Scan from
+  announces over LLDP or CDP while OpenDisco listens (Trunk VLANs, Direct to a device), what Scan from
   device reads on a device you log in to (its ports' speed and duplex, link drops and CRC errors,
   and the LLDP neighbours plugged into it), or this computer's own port when it's wired straight to
   the device. Otherwise it's left blank. New issues flag a port that advertises gigabit but runs
