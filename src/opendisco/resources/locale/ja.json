@@ -1678,5 +1678,8 @@
  "Keep its config as a backup": "コンフィグをバックアップとして保存",
  "Save or apply": "保存または適用",
  "Apply and save": "適用して保存",
- "Log in with the new login": "新しいログイン情報でログイン"
+ "Log in with the new login": "新しいログイン情報でログイン",
+ "General": "一般",
+ "Scanning": "スキャン",
+ "Updates": "アップデート"
 }

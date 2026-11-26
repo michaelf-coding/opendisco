@@ -1678,5 +1678,8 @@
  "Keep its config as a backup": "Guardar a configuração como backup",
  "Save or apply": "Salvar ou aplicar",
  "Apply and save": "Aplicar e salvar",
- "Log in with the new login": "Entrar com o novo login"
+ "Log in with the new login": "Entrar com o novo login",
+ "General": "Geral",
+ "Scanning": "Escaneamento",
+ "Updates": "Atualizações"
 }
