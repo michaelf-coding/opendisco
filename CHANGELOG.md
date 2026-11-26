@@ -6,6 +6,13 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
+  a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
+  device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
+  management Wi-Fi, so that address no longer counts as a conflict between radios.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and
