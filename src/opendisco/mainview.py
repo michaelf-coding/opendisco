@@ -6,6 +6,8 @@ a window, so the tests cover it without one.
 """
 from __future__ import annotations
 
+import re
+
 from opendisco import core, records
 from opendisco.i18n import N_
 
@@ -197,6 +199,12 @@ APPEARANCES = {"system": N_("System"), "light": N_("Light"), "dark": N_("Dark")}
 
 def appearance(saved) -> str:
     return saved if saved in APPEARANCES else "system"
+
+
+def dark_by_name(theme) -> bool:
+    """Whether a GTK theme is a dark one going by its name: "Adwaita:dark" (the dark side GTK_THEME
+    asks for), "Adwaita-dark", "Yaru-dark", "Breeze-Dark"."""
+    return bool(re.search(r"(^|[-_: ])dark($|[-_: ])", str(theme or "").strip().lower()))
 
 
 def wants_dark(saved, system_dark: bool, follows_system: bool = True) -> bool:

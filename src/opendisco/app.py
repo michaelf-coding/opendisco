@@ -331,6 +331,8 @@ class OpenDiscoApp(toga.App):
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
         self.system_dark = False
+        self.theme_look = None  # Linux: the look a theme fixes, dark or light (_theme_look)
+        self.look_picker = None  # Settings' Appearance list, while Settings is open
         self.back_callback = None  # Android: takes Back while a page is open
         self._move_old_data()
         self._private_data()
@@ -413,6 +415,7 @@ class OpenDiscoApp(toga.App):
             if self.caps["platform"] in SHOWS_DOTS:
                 self.dots = {level: toga.Icon(f"resources/dot-{level}") for level in mainview.DOT_LEVELS}
             self.system_dark = self._system_dark()
+            self.theme_look = self._theme_look()
             self.dark = self._wants_dark()
         mono = Pack(flex=1, font_family="monospace", font_size=12 if mobile else 11)
         self.details = toga.MultilineTextInput(readonly=True, placeholder=_("Select a device to see everything "
@@ -1451,6 +1454,24 @@ class OpenDiscoApp(toga.App):
             pass
         return False
 
+    def _theme_look(self):
+        """Linux: True (dark) or False where the theme decides the look whatever the app asks, else
+        None. With GTK_THEME set GTK takes no notice of the app's wish, and a theme that is dark by
+        its name has no light side to turn to: the app then goes by what shows, so the Terminal's
+        page isn't white in a dark window (or dark in a light one)."""
+        if self.caps["platform"] != "linux":
+            return None
+        try:
+            forced = os.environ.get("GTK_THEME")
+            if forced:
+                return mainview.dark_by_name(forced)
+            from gi.repository import Gtk
+            if mainview.dark_by_name(Gtk.Settings.get_default().get_property("gtk-theme-name")):
+                return True
+        except Exception:
+            pass
+        return None
+
     def _wants_dark(self) -> bool:
         """Whether the app is to show dark: Settings' Appearance, or with "System" the system's
         (on Windows light: its dark look is the app's own painting, not tried on a PC yet, so
@@ -1461,6 +1482,8 @@ class OpenDiscoApp(toga.App):
         if self.caps["platform"] in PAINTS_APPEARANCE:  # painted only when asked for by name: System is light there
             return mainview.wants_dark(saved, False, follows_system=False)
         if self.caps["platform"] == "linux":
+            if self.theme_look is not None:  # the theme's own look, which the app can't change
+                return self.theme_look
             return mainview.wants_dark(saved, self.system_dark)
         try:
             return mainview.wants_dark(saved, bool(self.dark_mode))
@@ -1495,6 +1518,10 @@ class OpenDiscoApp(toga.App):
             self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
         if self.term:
             self.term.set_theme(self.dark)
+        if self.close_settings and self.look_picker is not None:  # Settings is open: its list says the same
+            shown = _(mainview.APPEARANCES[choice])
+            if self.look_picker.value != shown:
+                self.look_picker.value = shown
 
     # Windows only (PAINTS_APPEARANCE), and not tried on a Windows PC yet: every step is guarded, and
     # a failure leaves the light look.
@@ -3694,6 +3721,7 @@ class OpenDiscoApp(toga.App):
             look = toga.Selection(items=list(looks.values()), style=Pack(width=160),
                                   value=looks[mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))])
             look.on_change = appearance_changed
+            self.look_picker = look  # (the bar's button changes it too: _apply_appearance)
             if self.caps["aliases"]:  # the wide Settings window: beside Language, taking no height
                 languages[0].add(toga.Label(_("Appearance"), style=Pack(margin_left=16)), look)
             else:

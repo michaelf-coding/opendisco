@@ -293,6 +293,12 @@ class Appearance(unittest.TestCase):
         self.assertTrue(mainview.wants_dark(None, True))  # nothing saved: System
         self.assertTrue(mainview.wants_dark("purple", True))
 
+    def test_a_theme_dark_by_its_name(self):
+        for name in ("Adwaita:dark", "Adwaita-dark", "Yaru-dark", "Breeze-Dark", "Arc-Dark-solid", "dark", "Mint_Dark"):
+            self.assertTrue(mainview.dark_by_name(name), name)
+        for name in ("Adwaita", "Adwaita:light", "HighContrast", "Darkness", "Yaru-bark", "", None):
+            self.assertFalse(mainview.dark_by_name(name), name)
+
     def test_system_is_light_where_the_app_does_not_follow_it(self):
         # Windows: the painted dark look shows only when Dark is picked
         self.assertFalse(mainview.wants_dark("system", True, follows_system=False))
