@@ -851,7 +851,7 @@ class OpenDiscoApp(toga.App):
                 return view.create_pango_layout(text).get_pixel_size()[0]
 
             least = [measure(t) + 16 for t in titles]
-            need = [max(head, max((measure(t) for t in column if t), default=0) + 14)
+            need = [max(head, max((measure(t) for t in column if t), default=0) + 10)
                     for head, column in zip(least, texts)]
             if self.dots and "Name" in names:  # room for the status dot
                 need[names.index("Name")] += 20
@@ -863,8 +863,8 @@ class OpenDiscoApp(toga.App):
                 whole = [i for i, t in enumerate(names) if t in WHOLE]
                 floors, scrolls = mainview.list_floors(
                     need, least, width, names.index("Name") if "Name" in names else None,
-                    measure("0" * NAME_CHARS) + 14 + (20 if self.dots else 0),
-                    [i for i in whole if names[i] != "Name"], measure("0" * OTHER_CHARS) + 14)
+                    measure("0" * NAME_CHARS) + 10 + (20 if self.dots else 0),
+                    [i for i in whole if names[i] != "Name"], measure("0" * OTHER_CHARS) + 10)
                 widths = floors if scrolls else fit_columns(need, floors, width, whole)
             for column, w in zip(columns, widths):
                 column.set_expand(False)

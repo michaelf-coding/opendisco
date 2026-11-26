@@ -149,7 +149,7 @@ def filter_tree(devices, query: str = "", name: str = ALL) -> list:
 
 # -- the panes' sizes --------------------------------------------------------------------
 LAYOUT_KEY = "layout"  # settings.json: {"list": share, "upper": share, "pane": shown, "drawer": shown}
-LAYOUT = {"list": 0.66, "upper": 0.64, "pane": True, "drawer": True}
+LAYOUT = {"list": 0.70, "upper": 0.64, "pane": True, "drawer": True}
 SHARE_LIMITS = (0.15, 0.85)  # a divider never starts so far over that a pane can't be seen
 
 
