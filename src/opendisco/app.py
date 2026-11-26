@@ -101,8 +101,18 @@ HIDES_OPTIONS = ("macos", "windows", "linux")
 # Desktops whose tables show an icon beside a cell's text: the status dot beside the name
 SHOWS_DOTS = ("macos", "windows", "linux")
 # Desktops whose standard controls turn light or dark at the app's word (_apply_appearance).
-# Windows Forms' don't: they keep the system's light colours whatever an app asks for.
 SWITCHES_APPEARANCE = ("macos", "linux")
+# Windows Forms' controls don't: they keep the system's light colours whatever an app asks for.
+# There the app paints its own dark colours on its own widgets (_paint), which leaves some parts
+# light: column headings, the tab strips, tick boxes, drop-down arrows and lists, menus once
+# opened, and the system's dialogs. Not tried on a Windows PC yet.
+PAINTS_APPEARANCE = ("windows",)
+LIGHT_AND_DARK = SWITCHES_APPEARANCE + PAINTS_APPEARANCE  # where the bar has the light/dark button
+DARK = {"window": "#202020", "field": "#2b2b2b", "button": "#3a3a3a", "text": "#f0f0f0"}  # (_paint)
+# The widgets painted as places to type or pick in, and the ones that keep their own background
+DARK_FIELDS = ("TextInput", "PasswordInput", "NumberInput", "MultilineTextInput", "Table", "Tree", "DetailedList",
+               "Selection")
+DARK_SKIPPED = ("WebView", "ActivityIndicator", "ImageView", "Canvas", "ProgressBar")
 # The start screen's choices, before the first scan: (the mode each starts, its button)
 START_CHOICES = (("Quick", N_("Quick scan")), ("Full scan", N_("Full scan")), ("Demo network", N_("Try the demo")))
 COPYRIGHT = N_("© 2026 Michael Froehlke")  # at the end of the desktops' status line
@@ -314,6 +324,7 @@ class OpenDiscoApp(toga.App):
         self.help_lines = None  # the lines the longest mode's description takes there
         self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
+        self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.system_dark = False
         self.back_callback = None  # Android: takes Back while a page is open
         self._move_old_data()
@@ -422,7 +433,7 @@ class OpenDiscoApp(toga.App):
             from opendisco import terminal
             # dark as a terminal usually is, or light with the app where the app can switch
             self.term = terminal.TerminalPane(
-                toga, Pack, dark=self.dark or self.caps["platform"] not in SWITCHES_APPEARANCE)
+                toga, Pack, dark=self.dark or self.caps["platform"] not in LIGHT_AND_DARK)
             lower.append((_("Terminal"), self.term.box))
         if not phone_ui:
             lower.append((_("On the wire"), self.wire))
@@ -537,6 +548,7 @@ class OpenDiscoApp(toga.App):
                 close[0]()
             else:
                 self.main_window.content = self.main_content
+            self._repaint()
             self._opened()
             self.loop.call_later(0.3, self._align_tab_labels)
             self.loop.call_later(0.3, self._fit_safe_area)
@@ -564,6 +576,7 @@ class OpenDiscoApp(toga.App):
             self.loop.call_later(0.1, lambda: close.append(phone.hook(self, "present")(self, page)))
         else:
             self.main_window.content = phone.middle(self, page) if self.phone_ui else page
+            self._repaint()
 
     def _terms_text(self):
         """The terms in the app's language and, where that's a translation, a switch showing the
@@ -965,6 +978,7 @@ class OpenDiscoApp(toga.App):
         return screenfit.fit_position(position, size, self._work_area())
 
     def _show_over_main(self, window):
+        self._repaint()
         window.show()
         position = self._over_main(tuple(window.size))  # its real size, now its content is laid out
         if position:
@@ -1071,7 +1085,7 @@ class OpenDiscoApp(toga.App):
         bar = [toga.Label(_("Mode")), self.mode, toga.Label(_("Interface")), self.port, self.start_button,
                self.stop_button, self.search_count, self.search, self.export_button,
                toga.Button(_("Settings"), on_press=lambda widget, **kwargs: self.preferences())]
-        if self.caps["platform"] in SWITCHES_APPEARANCE:
+        if self.caps["platform"] in LIGHT_AND_DARK:
             self.theme_button = toga.Button("", on_press=self.on_theme)
             bar.append(self.theme_button)
         self.listen_label = toga.Label(_("Listen (s)"))
@@ -1394,7 +1408,7 @@ class OpenDiscoApp(toga.App):
 
     def _wants_dark(self) -> bool:
         """Whether the app is to show dark: Settings' Appearance, or with "System" the system's."""
-        if self.caps["platform"] not in SWITCHES_APPEARANCE:
+        if self.caps["platform"] not in LIGHT_AND_DARK:
             return False
         choice = mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))
         if choice != "system":
@@ -1408,14 +1422,17 @@ class OpenDiscoApp(toga.App):
 
     def _apply_appearance(self):
         """The whole app light or dark, as Settings' Appearance or the bar's button last chose,
-        each platform's own way: macOS's app appearance, GTK's prefer-dark setting. The Terminal's
-        page turns with it."""
+        each platform's own way: macOS's app appearance, GTK's prefer-dark setting; on Windows,
+        whose controls have neither, the app's own colours (_paint). The Terminal's page turns
+        with it."""
         platform = self.caps["platform"]
-        if platform not in SWITCHES_APPEARANCE:
+        if platform not in LIGHT_AND_DARK:
             return
         choice = mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))
         try:
-            if platform == "macos":
+            if platform in PAINTS_APPEARANCE:
+                self._paint(self._wants_dark())
+            elif platform == "macos":
                 from rubicon.objc import ObjCClass
                 name = {"light": "NSAppearanceNameAqua", "dark": "NSAppearanceNameDarkAqua"}.get(choice)
                 ObjCClass("NSApplication").sharedApplication.appearance = (
@@ -1425,12 +1442,126 @@ class OpenDiscoApp(toga.App):
                 Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", self._wants_dark())
         except Exception:
             self._append_log("Couldn't switch between light and dark:\n" + traceback.format_exc(), False)
-        self.dark = self._wants_dark()
+        self.dark = self._wants_dark() if platform in SWITCHES_APPEARANCE else self.painted
         if self.theme_button is not None:  # a sun or a moon: the look it switches to, named when hovered over
             self.theme_button.text = "☀" if self.dark else "☾"
             self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
         if self.term:
             self.term.set_theme(self.dark)
+
+    # Windows only (PAINTS_APPEARANCE), and not tried on a Windows PC yet: every step is guarded, and
+    # a failure leaves the light look.
+    def _paint(self, dark: bool):
+        """Windows: the app's own dark colours (DARK) on its own widgets, through Toga's styles:
+        windows' and boxes' backgrounds, labels, buttons, text boxes, the device list and the
+        Details, Packets and Log panes; and back to the system's. With them, where Windows has a
+        way: a dark title bar, dark scroll bars on the lists and text panes, and the menu bar's
+        colours (_paint_native). If the painting fails part-way, the light look is put back."""
+        self.painted = False
+        try:
+            for root in self._paint_roots():
+                self._paint_tree(root, dark)
+            self.painted = dark
+        except Exception:
+            self._append_log("Couldn't paint the dark look:\n" + traceback.format_exc(), False)
+            for root in self._paint_roots():
+                try:
+                    self._paint_tree(root, False)
+                except Exception:
+                    pass
+        self._paint_native(self.painted)
+
+    def _paint_roots(self) -> list:
+        """What gets painted: every window's content, and the main window's parts that are held
+        while they don't show (the device list behind the start screen, the options a mode
+        doesn't use, the main content behind the terms of use)."""
+        held = [getattr(self, name, None) for name in ("main_content", "table", "start_screen", "aliases",
+                                                       "discovered", "deep", "listen", "listen_label")]
+        contents = [window.content for window in self.windows if not window.closed]
+        return [widget for widget in [*contents, *held] if widget is not None]
+
+    def _paint_tree(self, widget, dark: bool):
+        kind = type(widget).__name__
+        if kind not in DARK_SKIPPED:
+            if not dark:  # the system's own again (the app sets no colours anywhere else)
+                del widget.style.background_color
+                del widget.style.color
+            else:
+                widget.style.color = DARK["text"]
+                if kind != "Label":  # (a label shows what's behind it)
+                    widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
+                                                     DARK["button"] if kind == "Button" else DARK["window"])
+        if kind == "OptionContainer":
+            inner = [item.content for item in widget.content]
+        elif kind == "SplitContainer":
+            inner = list(widget.content)
+        elif kind == "ScrollContainer":
+            inner = [widget.content]
+        else:
+            inner = list(widget.children)
+        for child in inner:
+            if child is not None:
+                self._paint_tree(child, dark)
+
+    def _paint_native(self, dark: bool):
+        """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
+        mode), the window's own background, the menu bar's colours, and dark scroll bars on lists
+        and text panes (the DarkMode_Explorer theme)."""
+        try:
+            import ctypes
+            from System.Drawing import Color, SystemColors
+        except Exception:
+            return
+        for window in self.windows:
+            try:
+                if window.closed:
+                    continue
+                handle = ctypes.c_void_p(int(window._impl.native.Handle.ToString()))
+                value = ctypes.c_int(1 if dark else 0)
+                for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 2004)
+                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, attribute, ctypes.byref(value),
+                                                                  ctypes.sizeof(value)) == 0:
+                        break
+            except Exception:
+                pass
+            try:  # the window itself, which shows around its content
+                window._impl.native.BackColor = Color.FromArgb(0x20, 0x20, 0x20) if dark else SystemColors.Control
+            except Exception:
+                pass
+            try:
+                strip = window._impl.native.MainMenuStrip
+                if strip is not None:
+                    strip.BackColor = Color.FromArgb(0x20, 0x20, 0x20) if dark else SystemColors.Control
+                    strip.ForeColor = Color.FromArgb(0xF0, 0xF0, 0xF0) if dark else SystemColors.ControlText
+            except Exception:
+                pass
+        for root in self._paint_roots():
+            self._theme_scroll_bars(root, dark, ctypes)
+
+    def _theme_scroll_bars(self, widget, dark: bool, ctypes):
+        kind = type(widget).__name__
+        if kind in ("Table", "Tree", "MultilineTextInput"):
+            try:
+                handle = ctypes.c_void_p(int(widget._impl.native.Handle.ToString()))
+                ctypes.windll.uxtheme.SetWindowTheme(handle, "DarkMode_Explorer" if dark else "Explorer", None)
+            except Exception:
+                pass
+        if kind == "OptionContainer":
+            inner = [item.content for item in widget.content]
+        elif kind == "SplitContainer":
+            inner = list(widget.content)
+        elif kind == "ScrollContainer":
+            inner = [widget.content]
+        else:
+            inner = list(widget.children)
+        for child in inner:
+            if child is not None:
+                self._theme_scroll_bars(child, dark, ctypes)
+
+    def _repaint(self):
+        """Windows: a window or a page made while the dark look is on gets it too."""
+        if self.painted:
+            self._paint(True)
 
     def _set_tip(self, widget, text):
         """A widget's hover text, where the platform's widget takes one (Toga has none of its own)."""
@@ -1439,6 +1570,11 @@ class OpenDiscoApp(toga.App):
                 widget._impl.native.set_tooltip_text(text)
             elif self.caps["platform"] == "macos":
                 widget._impl.native.toolTip = text
+            elif self.caps["platform"] == "windows":
+                if getattr(self, "_tips", None) is None:
+                    from System.Windows.Forms import ToolTip
+                    self._tips = ToolTip()
+                self._tips.SetToolTip(widget._impl.native, text)
         except Exception:
             pass
 
@@ -3484,7 +3620,7 @@ class OpenDiscoApp(toga.App):
         language.on_change = language_changed
         languages = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
                          toga.Label(_("Language")), language]), language_said]
-        if self.caps["platform"] in SWITCHES_APPEARANCE:  # light or dark: the bar's button, or as the system has it
+        if self.caps["platform"] in LIGHT_AND_DARK:  # light or dark: the bar's button, or as the system has it
             looks = {code: _(name) for code, name in mainview.APPEARANCES.items()}
 
             def appearance_changed(widget, **kwargs):

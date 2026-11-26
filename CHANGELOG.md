@@ -140,9 +140,11 @@ and known issues.
     remembers the choice. Every column still sorts by clicking its heading, and exports always
     have every column.
   - **A start screen** before the first scan, with Quick scan, Full scan and Try the demo.
-  - **Light and dark**: the button, or Settings > Appearance (System, Light, Dark), switches the
-    whole app, the Terminal included, on a Mac and on Linux. It starts as the system is set.
-    Windows keeps its own look: its standard controls can't be switched by an app.
+  - **Light and dark**: the sun-and-moon button, or Settings > Appearance (System, Light, Dark),
+    switches the whole app, the Terminal included. It starts as the system is set. On a Mac and
+    on Linux the system's own dark look is used. Windows has none for these controls, so there
+    the app paints its own dark colours, and a few parts stay light: column headings, the tabs'
+    strip, tick boxes, drop-down arrows and lists, opened menus and the system's dialogs.
 
 ## 1.8.3 (2026-11-18)
 
