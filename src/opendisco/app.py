@@ -1496,7 +1496,8 @@ class OpenDiscoApp(toga.App):
 
     def _paint_tree(self, widget, dark: bool):
         kind = type(widget).__name__
-        if kind not in DARK_SKIPPED:
+        # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
+        if kind not in DARK_SKIPPED and not getattr(widget, "own_colours", False):
             if not dark:  # the system's own again (the app sets no colours anywhere else)
                 del widget.style.background_color
                 del widget.style.color

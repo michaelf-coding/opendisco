@@ -149,6 +149,14 @@ MUTED = "#808080"  # a grey that reads on a light window and on a dark one
 WARNING = {False: ("#fff4e0", "#4a3200"), True: ("#3a2d12", "#f3e3c3")}  # a callout's band and text, light and dark
 
 
+def _own(widget):
+    """A widget whose colours are the frame's own (the grey lines, the warning band): Windows'
+    painted dark look, which gives every label and box its colours, leaves these as they are
+    (app._paint_tree)."""
+    widget.own_colours = True
+    return widget
+
+
 def _header(app, d=None, title: str = "") -> list:
     """The top of a tool window, as widgets: for a device, its status dot and name in bold and,
     under it, its model and address; for a window about no device yet, its title."""
@@ -167,7 +175,7 @@ def _header(app, d=None, title: str = "") -> list:
         pass  # (the name says which device it is)
     head = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=6), children=top)]
     if line:
-        under = toga.Label(line, style=Pack(color=MUTED))
+        under = _own(toga.Label(line, style=Pack(color=MUTED)))
         app._let_shrink(under)
         head.append(under)
     return head
@@ -185,7 +193,7 @@ def _label_width(picker, *texts) -> int:
 
 def _status(text: str = "") -> toga.Label:
     """A footer's status line: muted, taking the room the buttons leave."""
-    return toga.Label(text, style=Pack(flex=1, color=MUTED))
+    return _own(toga.Label(text, style=Pack(flex=1, color=MUTED)))
 
 
 def _footer(status, buttons) -> toga.Box:
@@ -198,10 +206,10 @@ def _footer(status, buttons) -> toga.Box:
 def _callout(app, text: str, width: int) -> toga.Box:
     """A warning set apart from the rest: on a band of its own, behind a warning sign."""
     band, ink = WARNING[bool(getattr(app, "dark", False))]
-    return toga.Box(style=Pack(direction=COLUMN, background_color=band), children=[
-        toga.Box(style=Pack(direction=ROW, margin=8, gap=8), children=[
-            toga.Label("\u26a0", style=Pack(color=ink, font_weight="bold")),
-            toga.Label(_fill(text, width), style=Pack(flex=1, color=ink))])])
+    return _own(toga.Box(style=Pack(direction=COLUMN, background_color=band), children=[
+        _own(toga.Box(style=Pack(direction=ROW, margin=8, gap=8), children=[
+            _own(toga.Label("\u26a0", style=Pack(color=ink, font_weight="bold"))),
+            _own(toga.Label(_fill(text, width), style=Pack(flex=1, color=ink)))]))]))
 
 
 def _framed(app, size, head: list, body: list, footer: toga.Box, fields: bool = True):
