@@ -20,7 +20,7 @@ import toga
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, devicetools, i18n, linkhealth, phone, phonessh, terms
+from opendisco import core, devicetools, fullexport, i18n, linkhealth, phone, phonessh, terms
 from opendisco.i18n import N_, _, tr
 
 
@@ -94,6 +94,9 @@ def _reporter(app):
     def show(text, percent):
         if text and text.split("…")[0] != shown["step"].split("…")[0]:
             phone.say(app, text.rstrip(" 0123456789s"))
+            job = app.device_job  # kept by device for the Full Export
+            if job:
+                fullexport.keep_activity(app, job["key"], job["name"], text.rstrip(" 0123456789s"))
         shown["step"] = text or shown["step"]
         app.status.text = shown["step"] + (f"  {percent:.0f}%" if percent is not None else "")
 
@@ -985,6 +988,8 @@ async def upload(app, d, backup=None, path=None):
             app._from_worker(_say, app, tr("Kept its current config as a backup ({date}).", date=kept.date))
             outcome["said"] = devicetools.push_config(login, kind, text, choice == "apply",
                                                       report=lambda m: app._from_worker(_say, app, m))
+            if backup is None:  # a file (a backup restored is kept already)
+                devicetools.keep_uploaded(d, text, kind)
         except (devicetools.ToolError, phonessh.SSHError, OSError) as e:
             outcome["error"] = str(e)
 

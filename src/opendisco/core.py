@@ -52,7 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from opendisco import __version__  # one version for the app, the CLI and the installers
-from opendisco import datafolder, i18n, terms, vulns
+from opendisco import datafolder, i18n, models, terms, vulns
 from opendisco.i18n import _, N_, tr
 from opendisco import health  # the latest firmware and latency (it imports core back)
 from opendisco import linkhealth  # airMAX link health, read over SSH (it imports core back)
@@ -715,6 +715,14 @@ class Device:
 
     @property
     def model(self) -> str:
+        """The model to show: the product name for a short code Ubiquiti gear reports ("Switch Pro
+        24 PoE" for US24PRO, "NanoBeam 5AC" for NBE-5AC-Gen2), else what it reports (model_code)."""
+        code = self.model_code
+        return models.product_name(code) or code
+
+    @property
+    def model_code(self) -> str:
+        """The model as the device reports it (US24PRO, AFi-R, NanoBeam 5AC): compare against this."""
         i = self.info
         hw = self.system.get("hardware")
         hw = hw if isinstance(hw, dict) else {}
@@ -784,7 +792,9 @@ class Device:
         # 0x03 is the device firmware ("BZ.qca956x.v6.5.28..." or plain "5.2.10" on UniFi OS);
         # on consoles 0x16 is the Network application version, so it's only a fallback.
         fw = self.info.get("firmware") or ""
-        m = re.search(r"\.v(\d+(?:\.\d+){1,3})", fw)
+        # AmpliFi sends "AFi-R.4.0.0.0-g<commit>": the version is what follows the model
+        m = (re.search(r"\.v(\d+(?:\.\d+){1,3})", fw)
+             or re.match(r"AFi-[A-Za-z0-9-]+\.(\d+(?:\.\d+){1,3})(?![.\d])", fw))
         return m.group(1) if m else (fw or self.info.get("version") or "")
 
     @property
@@ -2778,7 +2788,10 @@ class Scanner:
                 progress(told - start, duration)
 
     def finish_notes(self) -> None:
-        if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0:
+        # Replies prove discovery works (some broadcasts can fail on one interface while others, or the
+        # unicast sweep, still get answers), so the note would only mislead then.
+        answered = any(d.ubnt_packets for d in self.inv.devices.values())
+        if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0 and not answered:
             reason = "; ".join(sorted(set(self.bcast_errors.values())))
             msg = tr("Every discovery broadcast failed to send ({reason}).", reason=reason)
             if platform_name() == "ios":
@@ -3483,15 +3496,16 @@ def render_direct(trunks, inv: Inventory) -> str:
     return "\n".join(lines)
 
 
-def direct_to_dict(tr: Trunk, inv: Inventory) -> dict:
+def direct_to_dict(tr: Trunk, inv: Inventory, every: bool = False) -> dict:
+    """every: list every talker, also the unrecognised ones on a shared network (the Full Export)."""
     return {"interface": tr.link.name, "media": link_media(tr.link.name) or None, "seconds": tr.seconds,
-            "error": tr.error or None, "shared_network": tr.shared,  # then only recognised gear is listed
+            "error": tr.error or None, "shared_network": tr.shared,  # then only recognised gear is listed, unless every
             "talkers": [{"mac": nb.mac, "vendor": nb.vendor or None, "frames": nb.frames, "lldp": nb.lldp or None,
                          "vlans": {_vlan_name(v): {"ips": sorted(s["ips"]), "looking_for": sorted(s["wants"]),
                                                    "kinds": sorted(s["kinds"]), "dhcp": s["dhcp"] or None}
                                    for v, s in sorted(nb.vlans.items())},
                          "verdict": neighbor_verdict(nb, inv.find(mac=nb.mac))}
-                        for nb in talkers(tr) if nb.vendor or not tr.shared]}
+                        for nb in talkers(tr) if nb.vendor or not tr.shared or every]}
 
 
 def trunk_to_dict(tr: Trunk) -> dict:
@@ -4891,7 +4905,9 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
         elif (heard_ubnt and d.ips and local_nets and not any(_in_any(ip, reached_nets) for ip in d.ips)
                 and not any(_in_any(ip, scan_nets) for ip in d.ips)):
             # Not a fault: it's set up for another subnet. Only how to reach it is worth saying.
-            nets = ", ".join(str(n) for n in local_nets)
+            # a self-assigned 169.254/16 (every adapter without a lease has one) isn't a subnet to name
+            shown = [n for n in local_nets if not n.is_link_local] or local_nets
+            nets = ", ".join(str(n) for n in shown)
             if mobile:  # a phone can't add an address: it can be given one by hand
                 issues.append(("note", "OFF-SUBNET", i18n.sentences(
                     tr("Answered discovery, but its address is in another subnet than this phone's ({networks}), "
@@ -5457,10 +5473,12 @@ def render_issues(devs) -> str:
     return "\n".join(lines)
 
 
-def device_to_dict(d: Device) -> dict:
+def device_to_dict(d: Device, full: bool = False) -> dict:
+    """full: every packet kept (PACKETS_KEPT), not only the last 10 (the Full Export)."""
     return {
         "mac": d.mac, "ip": d.ip, "ips": d.ips, "other_macs": sorted(d.other_macs),
-        "model": d.model, "name": d.name, "firmware": d.firmware, "console": d.console, "note": d.note or None,
+        "model": d.model, "model_code": d.model_code, "name": d.name, "firmware": d.firmware, "console": d.console,
+        "note": d.note or None,
         "via": [v for v in VIA_ORDER if v in d.via], "ubnt_protocols": sorted(d.protocols),
         "vendor": d.vendor or None, "ubiquiti_oui": is_ubnt_mac(d.mac), "ubnt": d.info, "unknown_tlvs": d.unknown_tlvs,
         "mdns": d.mdns, "ssdp": d.ssdp, "console_api": d.api, "open_ports": d.ports,
@@ -5481,7 +5499,7 @@ def device_to_dict(d: Device) -> dict:
         **ethlink.to_dict(d),
         "last_packet_hex": d.last_packet.hex() if d.last_packet else None,
         "packets_received": d.ubnt_packets,
-        "packets": [packet_to_dict(r) for r in list(d.packets)[-10:]],
+        "packets": [packet_to_dict(r) for r in (list(d.packets) if full else list(d.packets)[-10:])],
         "found_from": [packet_to_dict(r) for r in d.samples],
     }
 
@@ -5618,7 +5636,7 @@ def parse_args(argv=None):
     o.add_argument("--json", action="store_true", help="JSON output")
     o.add_argument("--export", action="append", default=[], metavar="FILE",
                    help="also save a report: .html the Site Report (opens on any phone, prints to PDF), .csv or "
-                        ".json the scan's data (repeatable)")
+                        ".json the scan's data, .zip a Full Export: everything, packets as pcapng (repeatable)")
     o.add_argument("--site", default="", metavar="NAME", help="the site the Site Report is for, in its heading")
     o.add_argument("--raw", action="store_true", help="decode and hex-dump UBNT packets as they arrive; with -v, each device's packets "
                         "checked for damage")
@@ -5851,7 +5869,8 @@ class ScanResult:
         return render_direct(self.trunks, self.inv) if self.opts.direct else render_trunks(self.trunks, verbose)
 
 
-def result_to_dict(res: ScanResult) -> dict:
+def result_to_dict(res: ScanResult, full: bool = False) -> dict:
+    """full: every packet kept and every talker heard on a direct wire (the Full Export)."""
     return {
         "tool": "opendisco", "version": __version__,
         "scanned_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "duration_s": round(res.elapsed, 2),
@@ -5860,8 +5879,8 @@ def result_to_dict(res: ScanResult) -> dict:
                          for l in res.links],
         "alias_networks": [str(t.network) for t in res.base_targets],
         "trunks": [] if res.opts.direct else [trunk_to_dict(tr) for tr in res.trunks],
-        "direct": [direct_to_dict(tr, res.inv) for tr in res.trunks] if res.opts.direct else [],
-        "devices": [device_to_dict(d) for d in res.devices],
+        "direct": [direct_to_dict(tr, res.inv, full) for tr in res.trunks] if res.opts.direct else [],
+        "devices": [device_to_dict(d, full) for d in res.devices],
         "discovery_requesters": {ip: sorted(p) for ip, p in res.inv.requesters.items()},
         "unreadable_packets": {ip: [packet_to_dict(r) for r in recs] for ip, recs in res.inv.garbled.items()},
         "error_counters": res.counters or None,
@@ -5931,8 +5950,13 @@ def export_text(res: ScanResult, ext: str, site: str = "", demo: bool = False) -
 
 
 def write_export(res: ScanResult, path: str, site: str = "", demo: bool = False) -> None:
-    """Write a report; the format follows the file extension (.json, .csv, otherwise HTML)."""
+    """Write a report; the format follows the file extension (.json, .csv, .zip a Full Export
+    (fullexport.py), otherwise HTML)."""
     ext = os.path.splitext(path)[1].lower()
+    if ext == ".zip":
+        from opendisco import fullexport
+        fullexport.write_full_export(path, res, site=site, demo=demo)
+        return
     text = export_text(res, ext, site, demo)
     # A byte order mark, or Excel reads the CSV in the PC's legacy code page and garbles ✓ and ✗.
     with open(path, "w", encoding="utf-8-sig" if ext == ".csv" else "utf-8", newline="") as f:

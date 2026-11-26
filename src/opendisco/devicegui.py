@@ -27,7 +27,7 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, credstore, devicetools, i18n, linkhealth, savedlogins, terminal, terms
+from opendisco import core, credstore, devicetools, fullexport, i18n, linkhealth, savedlogins, terminal, terms
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
@@ -398,9 +398,9 @@ async def _saved_login_window(app, entry: dict | None) -> str:
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (520, 300)
     cancel_button = toga.Button(_("Cancel"), on_press=cancel)
-    window = toga.Window(title=_("Edit saved login") if entry else _("Add saved login"), size=size, resizable=False,
-                         on_close=closing, position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=_("Edit saved login") if entry else _("Add saved login"), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Box(style=row, children=[toga.Label(_("Label"), style=label), label_box]),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), first]),
@@ -543,9 +543,9 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
         tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()) if can_remember
         else _("This computer has no credential store the app can use, so it isn't remembered."))
     size = (560, 340 if picker else 300)
-    window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), size=size, resizable=False, on_close=closing,
-                         position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Label(_label(d)),
         toga.Label(_fill(purpose, 72)),
         *([picker.row] if picker else []),
@@ -572,10 +572,11 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
 # ---------------------------------------------------------------------------
 
 class Progress:
-    """A window showing what a long job is doing, with a bar and a log; Cancel while it may."""
+    """A window showing what a long job is doing, with a bar and a log; Cancel while it may. The
+    log's lines are also kept by device (d) for the Full Export (fullexport.keep_activity)."""
 
-    def __init__(self, app, title: str, heading: str):
-        self.app = app
+    def __init__(self, app, title: str, heading: str, d=None):
+        self.app, self.d, self.title = app, d, title
         self.stop = threading.Event()
         self.closed = False
         self.said = ""  # the step as it was said, before it was broken into lines
@@ -585,7 +586,7 @@ class Progress:
         self.log = toga.MultilineTextInput(readonly=True, style=Pack(flex=1, font_family="monospace", font_size=11))
         self.button = toga.Button(_("Cancel"), on_press=self._pressed)
         size = (640, 360)
-        self.window = toga.Window(title=title, size=size, closable=False, position=app._over_main(size))
+        self.window = toga.Window(title=title, closable=False, **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
             self.heading, self.step, self.bar, self.log,
             toga.Box(style=Pack(direction=ROW, gap=8), children=[toga.Box(style=Pack(flex=1)), self.button])])
@@ -608,6 +609,7 @@ class Progress:
         if text:
             if text.split("…")[0] != self.said.split("…")[0]:
                 self.log.value += time.strftime("%H:%M:%S  ") + text.rstrip(" 0123456789s") + "\n"
+                fullexport.keep_activity(self.app, self.d, self.title, text.rstrip(" 0123456789s"))
                 self.log.scroll_to_bottom()
             self.said, self.step.text = text, _fill(text, 84)
         if percent is not None:
@@ -991,7 +993,8 @@ async def update_flow(app, d, check=None):
 
 
 async def _install(app, d, check, login):
-    progress = Progress(app, tr("Firmware update: {ip}", ip=d.ip), f"{_label(d)}: {check.current} → {check.latest}")
+    progress = Progress(app, tr("Firmware update: {ip}", ip=d.ip), f"{_label(d)}: {check.current} → {check.latest}",
+                        d)
     folder = Path(app.paths.cache) / "firmware"
     outcome = {}
 
@@ -1105,8 +1108,8 @@ class ConfigEditor:
             about = i18n.sentences(about, _("Before writing, the app keeps the config it read as a backup (Config "
                                             "backups…)."))
         size = (900, 680)
-        self.window = toga.Window(title=tr("Config: {device}", device=_label(d)), size=size, on_close=self.closing,
-                                  position=app._over_main(size))
+        self.window = toga.Window(title=tr("Config: {device}", device=_label(d)), on_close=self.closing,
+                                  **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_fill(about, 118)), self.box,
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
@@ -1261,7 +1264,7 @@ async def login_flow(app, d):
             return
         new = sshrun.Login(login.ip, login.port, new_user, new_password, login.alias, login.known_hosts,
                            login.via, login.nested)
-        progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{_label(d)}: {login.user} → {new_user}")
+        progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{_label(d)}: {login.user} → {new_user}", d)
         progress.no_cancel()
         outcome = {}
 
@@ -1335,9 +1338,9 @@ async def _new_login_window(app, d, login, text):
     label = Pack(width=120)
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (600, 300)
-    window = toga.Window(title=tr("New login: {ip}", ip=d.ip), size=size, resizable=False, on_close=closing,
-                         position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=tr("New login: {ip}", ip=d.ip), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Label(_label(d)),
         toga.Label(_fill(devicetools.new_login_note(d), 76)),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
@@ -1508,8 +1511,8 @@ class BackupsWindow:
                    file=devicetools.CONFIG_FILES.get(kind, _("its config")), mac=d.mac,
                    folder=devicetools.backup_folder(d.mac))
         size = (860, 620)
-        self.window = toga.Window(title=tr("Config backups: {device}", device=_label(d)), size=size,
-                                  on_close=self.closing, position=app._over_main(size))
+        self.window = toga.Window(title=tr("Config backups: {device}", device=_label(d)),
+                                  on_close=self.closing, **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_fill(about, 112)), self.table, self.text,
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
@@ -1686,8 +1689,8 @@ class BackupAllWindow:
         self.summary = toga.Label("", style=Pack(flex=1))
         self.stop_button = toga.Button(_("Stop"), on_press=self.stopping, enabled=False)
         size = (860, 560)
-        self.window = toga.Window(title=_("Back up all configs"), size=size, on_close=self.closing,
-                                  position=app._over_main(size))
+        self.window = toga.Window(title=_("Back up all configs"), on_close=self.closing,
+                                  **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_fill(about, 112)),
             toga.ScrollContainer(horizontal=False, style=Pack(flex=1), content=toga.Box(
@@ -1835,7 +1838,7 @@ async def upload_flow(app, d, backup=None):
         if not choice:
             return
         apply = choice == "apply"
-        progress = Progress(app, tr("Uploading a config: {ip}", ip=d.ip), f"{_label(d)}: {source}")
+        progress = Progress(app, tr("Uploading a config: {ip}", ip=d.ip), f"{_label(d)}: {source}", d)
         progress.no_cancel()
         outcome = {}
 
@@ -1845,6 +1848,8 @@ async def upload_flow(app, d, backup=None):
                 app._from_worker(_refresh_backups, d)
                 progress.show(tr("Kept its current config as a backup ({date}).", date=kept.date))
                 outcome["said"] = devicetools.push_config(login, kind, text, apply, report=progress.show)
+                if backup is None and devicetools.keep_uploaded(d, text, kind):  # (a backup restored is kept already)
+                    app._from_worker(_refresh_backups, d)
             except (devicetools.ToolError, sshrun.SSHError, OSError) as e:
                 outcome["error"] = str(e)
 
@@ -1897,7 +1902,7 @@ async def _diff_view(app, title, heading, diff, note, buttons):
     view = toga.MultilineTextInput(readonly=True, value=diff or _("(no differences)"),
                                    style=Pack(flex=1, font_family="monospace", font_size=11))
     size = (900, 640)
-    window = toga.Window(title=title, size=size, on_close=closing, position=app._over_main(size))
+    window = toga.Window(title=title, on_close=closing, **app._window_frame(size))
     window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
         toga.Label(_fill(heading, 118)), view, toga.Label(_fill(note, 118)),
         toga.Box(style=Pack(direction=ROW, gap=8), children=[
@@ -1932,7 +1937,7 @@ async def reboot_flow(app, d):
         return
     _busy[d.key] = N_("rebooting")
     try:
-        progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), _label(d))
+        progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), _label(d), d)
         outcome = {}
 
         def work():
@@ -2108,9 +2113,9 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
     label = Pack(width=80)
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (580, 380 if picker else 340)
-    window = toga.Window(title=_("Scan from a device"), size=size, resizable=False, on_close=closing,
-                         position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=_("Scan from a device"), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Label(_fill(_("Log in to a device by its address, one the scan didn't find (over a VPN, say), to list "
                            "what it sees: its ARP table, LLDP neighbours and, on airOS, its stations. They're listed "
                            "under it, and the device tools reach them through it."), 74)),

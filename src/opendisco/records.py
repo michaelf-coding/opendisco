@@ -11,6 +11,7 @@ does. Standard library only.
     Notes(folder)                   .text(d) .set(d, text) .apply(devices) .entries()
     write_device_export(path, d, res, backups)   a device's report (.html), or a .zip with backups
     write_site_export(kind, path, ...)            SITE_EXPORTS' extras
+    FULL_EXPORT                                   Export's last choice; fullexport.py writes it
     site_report(res, site, demo)    the Site Report (core.write_export writes it to a .html)
     parse_sweep_list(text)          Settings' "Also sweep these subnets": (targets, problems)
 """
@@ -54,6 +55,9 @@ SITE_EXPORTS = [
     ("notes", N_("Notes…"), N_("Every device's note, seen in this scan or not"), ["html", "csv", "json"]),
     ("log", N_("Log…"), N_("The Log"), ["txt"]),
 ]
+# Last in Export's list: everything in one .zip (fullexport.py); its line adds fullexport.PRIVATE
+FULL_EXPORT = ("full", N_("Full Export…"), N_("Everything from this scan: every device, its packets (pcapng for "
+                                              "Wireshark), reports, logs, notes, backups and firmware"), ["zip"])
 FORMAT_NAMES = {"html": "HTML", "csv": "CSV", "json": "JSON", "zip": N_("a .zip"), "txt": N_("a text file")}
 
 
@@ -75,7 +79,7 @@ def search_text(d) -> str:
     """Everything the search looks through for a device, in lower case: its addresses, MACs,
     model, name, vendor, firmware, Status text (and the name of each finding, in English too), Via and note."""
     macs = [m for m in (d.mac, *sorted(d.other_macs)) if m]
-    fields = [*d.ips, *macs, *(m.replace(":", "") for m in macs), d.model, d.name, d.vendor, d.firmware,
+    fields = [*d.ips, *macs, *(m.replace(":", "") for m in macs), d.model, d.model_code, d.name, d.vendor, d.firmware,
               d.info.get("firmware") or "", core.status_cell(d)[0],
               *(core.status_label(tag) for _, tag, _ in d.issues),
               *(core.STATUS_LABELS.get(tag, "") for _, tag, _ in d.issues),
@@ -898,13 +902,23 @@ def scan_mode(opts) -> str:
     return tr("{mode}, with {extras}", mode=name, extras=joined)
 
 
+def _target_network(target):
+    """The subnet a listed target names ("192.0.2.0/24", or a bare address as a /32), or None."""
+    try:
+        return ipaddress.ip_network(str(target).strip(), strict=False)
+    except ValueError:
+        return None
+
+
 def scanned_networks(res) -> list:
     """What the scan covered, a phrase each: each interface's subnet ("10.60.12.0/24 on en0
     (Ethernet)"), the subnets and addresses it was given (Settings' list, the command line's), the
     networks reached through temporary addresses and the VLANs probed."""
+    listed = [i for i in res.ifaces if i.prefix < 32 and not i.ip.startswith("169.254.")]
     out = [tr("{network} on {interface}", network=i.network, interface=i.name) + (f" ({i.label})" if i.label else "")
-           for i in res.ifaces if i.prefix < 32 and not i.ip.startswith("169.254.")]
-    out += list(res.opts.targets or ())
+           for i in listed]
+    own = {i.network for i in listed}
+    out += [t for t in (res.opts.targets or ()) if _target_network(t) not in own]  # not "X on en0, X" again
     out += [tr("{network} (temporary address)", network=net) for net in res.probed]
     vlans = set(getattr(res.opts, "vlan_ids", None) or ())
     if not res.opts.direct:
@@ -925,6 +939,27 @@ def family_name(d) -> str:
         return FAMILY_NAMES["unifi-os"]
     if re.match(r"(?i)ltu", d.fw_platform or d.info.get("platform") or ""):
         return "LTU"
+    return _family_by_model(d.model, d.model_code)
+
+
+# airMAX product names, for gear known only by its model (seen through LLDP, say: no firmware to go by)
+_AIRMAX_NAME = re.compile(r"(?i)\b(?:PowerBeam|NanoBeam|NanoStation|LiteBeam|Rocket|Iso ?Station|PrismStation|airGrid|"
+                          r"Bullet|LiteAP|NanoBridge|PicoStation|LiteStation|PowerBridge)\b")
+_AC_TOKEN = re.compile(r"\b\d*AC\b|\bGen ?2\b")  # 5AC, "LiteAP AC", Gen2
+_M_TOKEN = re.compile(r"\bM(?:2|3|5|365|900)\b|\bloco M")  # NanoStation M5, Bullet M2, loco M900
+
+
+def _family_by_model(model: str, code: str = "") -> str:
+    """The family a model name shows ("AmpliFi", "airMAX AC", "airMAX M"), or "". Only for the
+    summary: CVE matching (vulns.device_family) stays with what the device reports."""
+    model, code = model or "", code or ""
+    if model.startswith("AmpliFi") or code.startswith("AFi-"):
+        return "AmpliFi"
+    if _AIRMAX_NAME.search(model):
+        if _AC_TOKEN.search(model):
+            return FAMILY_NAMES["airmax-ac"]
+        if _M_TOKEN.search(model):
+            return FAMILY_NAMES["airmax-m"]
     return ""
 
 

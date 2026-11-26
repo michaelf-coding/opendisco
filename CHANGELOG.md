@@ -8,9 +8,35 @@ and known issues.
 
 ## Unreleased
 
+- **Product names instead of model codes.** Ubiquiti gear often reports a short code (US24PRO,
+  NBE-5AC-Gen2, ER-X, UISP-S-Pro, AFi-R); the Model column, the reports and the search now show the
+  product name from Ubiquiti's device list ("Switch Pro 24 PoE", "AmpliFi HD Router"), and the
+  search finds the code too. That covers every product line in the list: UniFi, AmpliFi, UISP,
+  airMAX, LTU, airFiber, EdgeMAX, UFiber, airCube and more. AmpliFi firmware shows as its version
+  ("4.0.0.0") rather than the whole build string. And the Site Report's summary counts AmpliFi
+  gear, and airMAX radios known only by their model (seen through LLDP, say), under their family
+  instead of "not known".
+- **Network lists no longer repeat a subnet or name 169.254.x.x.** A subnet given in Settings or
+  on the command line that is also an interface's own network was listed twice in the Site
+  Report's "Networks" line; it's now listed once. And "Not on your subnet" no longer names
+  169.254.0.0/16 among this computer's subnets.
+- **No more "Every discovery broadcast failed to send" note when devices answered.** On a Mac
+  some broadcasts can fail on one interface while devices still answer discovery (from the
+  others, or the one-by-one probes). The note blamed Local Network access anyway; it now only
+  shows when nothing answered.
 - **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
   (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
   Enter starts it again.
+- **Windows fit on small laptop screens.** On a short screen (such as 1920×1080 at 150%
+  scaling), the main window was taller than the screen, so the Terms of Use page's I agree and
+  Quit buttons were under the taskbar and couldn't be clicked. The main window and every other
+  window (Settings, Log in, Config, Config backups and the rest) are now never bigger than the
+  screen leaves free, and open fully on it. Where a window's fields don't fit, they scroll and
+  its buttons stay in view.
+- **Export > Full Export… saves everything from a scan in one .zip**: every device (hidden ones too)
+  with its report, data, decoded packets and a pcapng file for Wireshark, plus the site and security
+  reports, notes, the Log, config backups, downloaded firmware and what each device tool did.
+  index.html links it all; it holds the config backups, so keep it private.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in

@@ -24,7 +24,8 @@ from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 from travertino.size import at_least
 
-from opendisco import FULL_NAME, __version__, core, datafolder, health, i18n, phone, records, savedlogins, terms, updatekey, vulns
+from opendisco import (FULL_NAME, __version__, core, datafolder, fullexport, health, i18n, phone, records,
+                       savedlogins, screenfit, terms, updatekey, vulns)
 from opendisco.i18n import _, N_, tr
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
@@ -505,6 +506,10 @@ class OpenDiscoApp(toga.App):
             buttons = [agree, leave] if self.caps["platform"] == "windows" else [leave, agree]
         buttons.insert(0, toga.Box(style=Pack(flex=1)))
         width = 46 if self.caps["mobile"] else 110
+        try:  # a narrow window (a small screen at 150%): lines that fit it, so it can't be pushed wider
+            width = max(46, min(width, (int(self.main_window.size[0]) - 60) // 8))
+        except Exception:
+            pass
         page = toga.Box(style=Pack(direction=COLUMN, flex=1, margin=14, gap=10), children=[
             toga.Label(_(terms.TITLE), style=Pack(font_weight="bold", font_size=18)),
             *reading,
@@ -655,23 +660,22 @@ class OpenDiscoApp(toga.App):
     def _first_frame(self) -> dict:
         """The main window's size, 1250×780: on Windows and Linux wider when the screen has room
         (up to 1500, centred), since 1250 cut a scan's names, firmware and statuses short there.
-        On a screen too small for 1250 (Windows at 150% on a 1512×949 one), at its top left: placed
-        where the system puts new windows, its right edge, with I agree and the close button, was
-        off the screen."""
-        frame = {"size": (1250, 780)}
+        Never bigger than the screen leaves free (_fit_size): on a short laptop screen (1920×1080
+        at 150%) 780 put the bottom, and the Terms of Use page's I agree, under the taskbar. On
+        Windows and Linux placed in the free area, since where the system puts a new window, a
+        big one's edge (and I agree) could be off the screen."""
+        area = self._work_area()
         if self.caps["platform"] not in ("windows", "linux"):
-            return frame
-        try:
-            screen = self.screens[0].size  # the primary screen, in CSS pixels
-        except Exception:
-            return frame
-        width = min(1500, screen.width - 80)
-        if width > 1250:
-            frame = {"size": (width, 780),
-                     "position": ((screen.width - width) // 2, max(40, (screen.height - 780) // 3))}
-        else:
-            frame["position"] = (max(0, (screen.width - 1250) // 2), max(0, (screen.height - 780) // 3))
-        return frame
+            return {"size": screenfit.fit_size((1250, 780), area, self.MAIN_MARGIN)}
+        if area is None:
+            try:
+                screen = self.screens[0].size  # the primary screen, in CSS pixels
+            except Exception:
+                return {"size": (1250, 780)}
+            area = (0, 0, screen.width, screen.height)
+        width = max(1250, min(1500, area[2] - 80))
+        size = screenfit.fit_size((width, 780), area, self.MAIN_MARGIN)
+        return {"size": size, "position": screenfit.centred(size, area, self.MAIN_MARGIN)}
 
     def _column_texts(self, titles) -> list:
         """Each column's few longest texts in the list (they stand for the rest), by English heading."""
@@ -875,18 +879,95 @@ class OpenDiscoApp(toga.App):
 
     def _over_main(self, size):
         """Where a window of this size sits centred over the main window, on whatever screen
-        that's on (a new window otherwise opens on the primary screen)."""
+        that's on (a new window otherwise opens on the primary screen), moved as far as it takes
+        to be all on that screen (_work_area)."""
         try:
             (x, y), (width, height) = self.main_window.position, self.main_window.size
         except Exception:
             return None
-        return int(x + (width - size[0]) / 2), int(y + max(40, (height - size[1]) / 3))
+        position = int(x + (width - size[0]) / 2), int(y + max(40, (height - size[1]) / 3))
+        return screenfit.fit_position(position, size, self._work_area())
 
     def _show_over_main(self, window):
         window.show()
         position = self._over_main(tuple(window.size))  # its real size, now its content is laid out
         if position:
             window.position = position
+
+    # -- keeping windows on the screen ---------------------------------------------------
+    MAIN_MARGIN = 12  # the main window may come closer to the screen's edges than the rest
+
+    def _work_area(self):
+        """(x, y, width, height) of what the main window's screen (before there's a main window,
+        the primary screen's) leaves free for windows, the taskbar, menu bar and Dock taken off,
+        in the units window sizes and positions are in; None on phones, or when it can't be told,
+        and then windows are sized and placed as asked. Windows: the screen's working area, in
+        pixels, over its scale (its place over the primary screen's, as toga places windows);
+        Linux: the monitor's work area; macOS: the screen's visible frame, turned top-down."""
+        if self.caps["mobile"]:
+            return None
+        try:
+            window = getattr(self, "main_window", None)
+            screen = window._impl.get_current_screen() if window is not None else self.screens[0]._impl
+        except Exception:
+            try:
+                screen = self.screens[0]._impl
+            except Exception:
+                return None
+        try:
+            platform = self.caps["platform"]
+            if platform == "windows":
+                area, primary = screen.native.WorkingArea, self.screens[0]._impl.dpi_scale
+                return (area.X / primary, area.Y / primary, area.Width / screen.dpi_scale,
+                        area.Height / screen.dpi_scale)
+            if platform == "linux":
+                area = screen.native.get_workarea()
+                return area.x, area.y, area.width, area.height
+            if platform == "macos":
+                from rubicon.objc import ObjCClass
+                screens = ObjCClass("NSScreen")
+                top = screens.screens[0].frame.size.height
+                area = (screen.native or screens.mainScreen).visibleFrame  # (no screen yet: the main one)
+                return (area.origin.x, top - (area.origin.y + area.size.height), area.size.width,
+                        area.size.height)
+        except Exception:
+            pass
+        try:  # the whole screen, then
+            origin, size = screen.interface.origin, screen.interface.size
+            return origin.x, origin.y, size.width, size.height
+        except Exception:
+            return None
+
+    def _fit_size(self, size):
+        """size, made no bigger than the main window's screen leaves room for (screenfit.fit_size).
+        Every new desktop window's size goes through this, mostly by way of _window_frame."""
+        return screenfit.fit_size(size, self._work_area())
+
+    def _window_frame(self, size, resizable=True) -> dict:
+        """toga.Window's size, position and resizable for a window that would be this size: fitted
+        to the screen (_fit_size), centred over the main window and all on its screen
+        (_over_main), and resizable when it had to be made smaller, so what's cut off can be
+        reached. Every new desktop window goes through this (toga.Window(title=…,
+        **self._window_frame(size))), or through _show_panel, which does; one that's a column of
+        fixed fields lays them out with _fit_content."""
+        fitted = self._fit_size(size)
+        return {"size": fitted, "position": self._over_main(fitted),
+                "resizable": bool(resizable) or fitted != tuple(size)}
+
+    def _fit_content(self, size, children, margin=14, gap=8):
+        """A window's content, for a window that would be this size: children in a column, the last
+        of them its row of buttons. When the screen is too short for that size (_fit_size), the
+        rest scroll and the buttons stay in view under them. (Toga makes a window at least as big
+        as its content needs, so a fixed column would otherwise push the buttons off the screen.)
+        Not for content with a text area or table that already takes up the room left (flex)."""
+        if self._fit_size(size)[1] >= size[1]:
+            return toga.Box(style=Pack(direction=COLUMN, flex=1, margin=margin, gap=gap), children=children)
+        *body, buttons = children
+        buttons.style.margin = (gap, margin, margin, margin)
+        return toga.Box(style=Pack(direction=COLUMN, flex=1), children=[
+            toga.ScrollContainer(horizontal=False, style=Pack(flex=1), content=toga.Box(
+                style=Pack(direction=COLUMN, margin=(margin, margin, 0, margin), gap=gap), children=body)),
+            buttons])
 
     # -- talking to the worker thread ------------------------------------------
     def _from_worker(self, fn, *args):
@@ -914,16 +995,16 @@ class OpenDiscoApp(toga.App):
                 done.set()
 
             box.on_confirm = lambda widget: finish(box.value)
-            window = toga.Window(title=_("Administrator password"), size=(460, 170), resizable=False, closable=False,
-                                 position=self._over_main((460, 170)))
-            window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=10), children=[
+            window = toga.Window(title=_("Administrator password"), closable=False,
+                                 **self._window_frame((460, 170), resizable=False))
+            window.content = self._fit_content((460, 170), [
                 toga.Label(reason),
                 toga.Label(_("It's passed straight to sudo and not stored.")),
                 box,
                 toga.Box(style=Pack(direction=ROW, gap=8), children=[
                     toga.Box(style=Pack(flex=1)),
                     toga.Button(_("Cancel"), on_press=lambda w: finish(None)),
-                    toga.Button(_("OK"), on_press=lambda w: finish(box.value))])])
+                    toga.Button(_("OK"), on_press=lambda w: finish(box.value))])], gap=10)
             self._show_over_main(window)
             box.focus()
             self.cancel_password = lambda: finish(None)  # quitting must not leave the scan waiting
@@ -1740,9 +1821,9 @@ class OpenDiscoApp(toga.App):
         user.on_confirm = lambda widget: password.focus()
         label = Pack(width=80)
         size = (520, 290 if picker else 250)
-        window = toga.Window(title=tr("SSH to {ip}", ip=d.ip), size=size, resizable=False, on_close=closing,
-                             position=self._over_main(size))
-        window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+        window = toga.Window(title=tr("SSH to {ip}", ip=d.ip), on_close=closing,
+                             **self._window_frame(size, resizable=False))
+        window.content = self._fit_content(size, [
             toga.Label(f"{d.ip}  {d.name or d.model or d.mac or ''}".strip()),
             toga.Label(where),
             *([picker.row] if picker else []),
@@ -1922,15 +2003,15 @@ class OpenDiscoApp(toga.App):
                 answer.set_result(False)
             return True
 
-        window = toga.Window(title=tr("Port search on {ip}", ip=d.ip), size=(540, 240), resizable=False,
-                             on_close=closing, position=self._over_main((540, 240)))
-        window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=10), children=[
+        window = toga.Window(title=tr("Port search on {ip}", ip=d.ip), on_close=closing,
+                             **self._window_frame((540, 240), resizable=False))
+        window.content = self._fit_content((540, 240), [
             toga.Label(i18n.fill(text, 78)),
             quiet,
             toga.Box(style=Pack(direction=ROW, gap=8), children=[
                 toga.Box(style=Pack(flex=1)),
                 toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
-                toga.Button(_("Search ports"), on_press=lambda w: finish(True))])])
+                toga.Button(_("Search ports"), on_press=lambda w: finish(True))])], gap=10)
         self._show_over_main(window)
         self.cancel_port_warning = lambda: finish(False)
         try:
@@ -2062,8 +2143,7 @@ class OpenDiscoApp(toga.App):
             rows[:0] = [toga.Label(_("Read about")), pick,
                         toga.Button(_("Open"), on_press=lambda w: webbrowser.open(dict(links)[pick.value]))]
         title = f"{d.ip or d.mac}  {d.name or d.model or ''}".strip()
-        window = toga.Window(title=tr("Issues: {device}", device=title), size=(720, 360),
-                             position=self._over_main((720, 360)))
+        window = toga.Window(title=tr("Issues: {device}", device=title), **self._window_frame((720, 360)))
         window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             text, toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=rows)])
         self._show_over_main(window)
@@ -2287,7 +2367,7 @@ class OpenDiscoApp(toga.App):
             self._show_devices(self._all_devices())
             table.data = rows()
 
-        window = toga.Window(title=_("Hidden devices"), size=(700, 380), position=self._over_main((700, 380)))
+        window = toga.Window(title=_("Hidden devices"), **self._window_frame((700, 380)))
         window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_("These are left out of the table, by MAC address, in every scan until unhidden. "
                          "Exports still include them.")),
@@ -2318,38 +2398,52 @@ class OpenDiscoApp(toga.App):
         state = {"backups": (bool(backups), tr("{files} file(s) from {devices} device(s)",
                                                files=sum(len(p) for _, p in backups), devices=len(backups))
                              if backups else _("none saved yet")),
-                 "notes": (bool(notes), tr("{count} note(s)", count=notes) if notes else _("none written yet"))}
+                 "notes": (bool(notes), tr("{count} note(s)", count=notes) if notes else _("none written yet")),
+                 "full": (True, fullexport.chooser_extra(self._all_devices(), self.paths.cache))}
         choices = []
-        for kind, button, text, types in [records.SCAN_EXPORT, records.DATA_EXPORT, *records.SITE_EXPORTS]:
+        for kind, button, text, types in [records.SCAN_EXPORT, records.DATA_EXPORT, *records.SITE_EXPORTS,
+                                          records.FULL_EXPORT]:
             enabled, extra = state.get(kind, (True, ""))
             saved = types[:1] if self.caps["mobile"] else types  # phones save the first type only
-            choices.append((kind, _(button), records.choice_text(_(text), saved, extra), enabled))
+            text = records.choice_text(_(text), saved, extra)
+            if kind == "full":  # (it holds the config backups)
+                text = i18n.sentences(text, _(fullexport.PRIVATE))
+            choices.append((kind, _(button), text, enabled))
+        firmware = toga.Switch(_("With the downloaded firmware"), value=True)
         site = toga.TextInput(value=self.settings.get(records.SITE_KEY, ""), placeholder=_(SITE_EXAMPLE),
                               style=Pack(flex=1))
 
         def pick(kind):
             if kind == "scan":  # before closing: Windows empties a window's text boxes as it closes it
                 self._remember_site(site.value)
+            with_firmware = firmware.value
             close()
-            asyncio.create_task(self._export(kind))
+            asyncio.create_task(self._export(kind, with_firmware))
 
         rows = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=10), children=[
                     toga.Button(button, enabled=enabled, on_press=lambda w, kind=kind, **kw: pick(kind),
                                 style=Pack(width=170)),
                     toga.Label(i18n.fill(text, 58), style=Pack(flex=1))])
                 for kind, button, text, enabled in choices]
+        if fullexport.firmware_files(self.paths.cache):  # under the Full Export's line
+            rows.append(toga.Box(style=Pack(direction=ROW, gap=10),
+                                 children=[toga.Box(style=Pack(width=170)), firmware]))
         content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=10), children=[
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=10), children=[
                 toga.Label(_("Site name:"), style=Pack(width=170, text_align="right")), site]),
             *rows, toga.Box(style=Pack(direction=ROW), children=[
                 toga.Box(style=Pack(flex=1)), toga.Button(_("Close"), on_press=lambda w, **kw: close())])])
-        close = self._show_panel(_("Export"), content, (640, 380))
+        close = self._show_panel(_("Export"), content, (640, 460))
 
-    async def _export(self, kind: str):
-        """Save the Site Report ("scan"), the scan's data ("data") or one of records.SITE_EXPORTS,
-        named for now. On phones the Site Report asks for the site's name first."""
+    async def _export(self, kind: str, firmware: bool = True):
+        """Save the Site Report ("scan"), the scan's data ("data"), one of records.SITE_EXPORTS or the
+        Full Export ("full", with the downloaded firmware or without), named for now. On phones the
+        Site Report asks for the site's name first."""
         stamp = time.strftime("%Y%m%d-%H%M")
         devices = self._all_devices()
+        if kind == "full":
+            await self._full_export(devices, firmware)
+            return
         if kind == "scan":
             if self.caps["mobile"]:  # (desktops ask in Export's choices)
                 self._ask_site_name()
@@ -2368,6 +2462,20 @@ class OpenDiscoApp(toga.App):
         await self._save_export(f"opendisco-{names[kind]}-{stamp}.{types[0]}",
                                 tr("Export: {what}", what=_(button).rstrip("…")), types,
                                 lambda path: records.write_site_export(kind, path, devices, self.device_notes, log))
+
+    async def _full_export(self, devices, firmware: bool):
+        """Save the Full Export (fullexport.py), written in a worker thread: with firmware it can be
+        hundreds of MB."""
+        res, site, log = self.result, self.settings.get(records.SITE_KEY, ""), self.log.value
+        extras = {"devices": devices, "hidden": set(self.hidden), "activity": fullexport.activity(self),
+                  "settings": dict(self.settings), "data": self.paths.data, "cache": self.paths.cache,
+                  "firmware": firmware}
+        say = lambda text: self._from_worker(setattr, self.status, "text", text)  # noqa: E731
+        title = tr("Export: {what}", what=_(records.FULL_EXPORT[1]).rstrip("…"))
+        await self._save_export(fullexport.file_name(site), title, records.FULL_EXPORT[3],
+                                lambda path: fullexport.write_full_export(path, res, self.device_notes, log, site,
+                                                                          extras, self.demo is not None, say),
+                                slow=True)
 
     async def _save_site_report(self):
         """Save the Site Report (records.site_report) for the site last named."""
@@ -2402,21 +2510,27 @@ class OpenDiscoApp(toga.App):
         close = self._show_panel(_("Site Report"), content, (440, 170))
         site.focus()
 
-    async def _save_export(self, name: str, title: str, file_types: list, write):
+    async def _save_export(self, name: str, title: str, file_types: list, write, slow: bool = False):
         """Save an export where this platform keeps files: a save dialog on desktops; on phones, the
         share sheet (iOS) or Downloads (Android). write(path) writes it in the format its
-        extension names."""
+        extension names; slow: in a worker thread (the Full Export)."""
         if self.demo is not None:  # named and stamped as the demo's
             from opendisco import demo
             name, made = demo.file_name(name), write
             write = lambda path: (made(path), demo.stamp_file(path))  # noqa: E731
+
+        async def written(path):
+            if slow:
+                await asyncio.get_running_loop().run_in_executor(None, write, path)
+            else:
+                write(path)
         try:
             if self.caps["mobile"]:  # Toga has no save dialog there
                 folder = Path(self.paths.cache) / "exports"  # in place of the last one: shared already, or not wanted
                 shutil.rmtree(folder, ignore_errors=True)
                 folder.mkdir(parents=True)
                 path = folder / name
-                write(str(path))
+                await written(str(path))
                 share = getattr(phone.native(self), "share", None) if self.phone_ui else None
                 if share is not None:  # iOS: Files, Mail, AirDrop…
                     share(self, path)
@@ -2429,7 +2543,7 @@ class OpenDiscoApp(toga.App):
             path = await self.main_window.dialog(toga.SaveFileDialog(title, name, file_types=file_types))
             if not path:
                 return
-            write(str(path))
+            await written(str(path))
         except Exception as e:  # a read-only folder, a full disk, Android refusing...
             self.status.text = tr("Couldn't save the export: {error}", error=getattr(e, "strerror", None) or e)
             return
@@ -2633,8 +2747,7 @@ class OpenDiscoApp(toga.App):
                 closed.append(True)
                 window.close()
 
-        window = toga.Window(title=title, size=size, resizable=resizable, on_close=closing,
-                             position=self._over_main(size))
+        window = toga.Window(title=title, on_close=closing, **self._window_frame(size, resizable))
         window.content = content
         self._show_over_main(window)
         self._fit_window(window)
@@ -2690,18 +2803,6 @@ class OpenDiscoApp(toga.App):
                 native.setContentSize(NSSize(width, height))
         except Exception:
             pass  # cosmetic
-
-    def _screen_height(self) -> int:
-        """Windows: the height the main window's screen leaves free for windows (the taskbar
-        taken off), in the units window sizes are in; 0 elsewhere, or when it can't be told."""
-        if self.caps["platform"] != "windows":
-            return 0
-        try:
-            from System.Windows.Forms import Screen
-            window = self.main_window._impl
-            return int(Screen.FromControl(window.native).WorkingArea.Height / window.dpi_scale)  # pixels to units
-        except Exception:
-            return 0
 
     def _wrap(self, text: str) -> str:
         """Labels don't wrap by themselves: a long line would run past the window's edge."""
@@ -2860,18 +2961,8 @@ class OpenDiscoApp(toga.App):
         size = (760, 790) if self.caps["aliases"] else (560, 530)
         if not self.caps["mobile"]:  # room for Saved logins
             size = (size[0], size[1] + 230)
-        room = self._screen_height()
-        scrolls = bool(room) and room < size[1] + 40
-        if scrolls:
-            # A short screen (or one at 150%) can't show it all: the options scroll, Done stays in view.
-            size = (size[0], room - 40)
-            finish.style.margin = (8, 14, 14, 14)
-            content = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[
-                toga.ScrollContainer(horizontal=False, style=Pack(flex=1), content=toga.Box(
-                    style=Pack(direction=COLUMN, margin=(14, 14, 0, 14), gap=8), children=options)),
-                finish])
-        else:
-            content = toga.Box(style=Pack(direction=COLUMN, flex=1, margin=14, gap=8), children=[*options, finish])
+        # A short screen (or one at 150%) can't show it all: the options scroll, Done stays in view.
+        content = self._fit_content(size, [*options, finish])
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
 
     def _offers_setting(self, key) -> bool:

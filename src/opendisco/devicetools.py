@@ -223,7 +223,7 @@ def config_kind(d) -> str:
     if fam:
         return ""
     if d.fw_platform.upper() in ISP_PLATFORMS or re.match(
-            r"(?i)ltu", d.fw_platform or d.info.get("platform") or d.model or ""):
+            r"(?i)ltu", d.fw_platform or d.info.get("platform") or d.model_code or ""):
         return "isp"
     return ""
 
@@ -1289,7 +1289,7 @@ def save_backup(d, text: str, kind: str, reason: str = "backup", root=None) -> B
     while path.exists():
         path, n = folder / f"{stamp}-{n}_{name}", n + 1
     data = text.encode("utf-8")
-    meta = {"mac": d.mac, "ip": d.ip, "name": d.name, "model": d.model,
+    meta = {"mac": d.mac, "ip": d.ip, "name": d.name, "model": d.model_code,
             "platform": d.fw_platform or d.info.get("platform") or "",
             "firmware": d.info.get("firmware") or d.firmware or "", "kind": kind, "file": CONFIG_FILES[kind],
             "reason": reason, "saved": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(when)),
@@ -1299,6 +1299,19 @@ def save_backup(d, text: str, kind: str, reason: str = "backup", root=None) -> B
         part.write_bytes(content)
         os.replace(part, target)
     return Backup(path, when, meta)
+
+
+UPLOADED = N_("uploaded")  # a backup's reason: the config that was uploaded to the device (kept in English)
+
+
+def keep_uploaded(d, text: str, kind: str) -> Backup | None:
+    """Keep a copy of a config just uploaded to d with its backups, beside the "before upload" one
+    (its reason UPLOADED), so its backups and the Full Export show what went on. None when it
+    couldn't be kept: the upload itself went through."""
+    try:
+        return save_backup(d, text, kind, UPLOADED)
+    except (ToolError, OSError):
+        return None
 
 
 def _meta_path(path: Path) -> Path:
@@ -1368,7 +1381,7 @@ def read_config_file(path) -> tuple:
 def same_model(d, meta: dict) -> bool | None:
     """Whether a backup's device is the same model as d: None when the backup doesn't say."""
     theirs = [str(meta.get(k) or "").strip().lower() for k in ("platform", "model")]
-    ours = [(d.fw_platform or d.info.get("platform") or "").strip().lower(), (d.model or "").strip().lower()]
+    ours = [(d.fw_platform or d.info.get("platform") or "").strip().lower(), (d.model_code or "").strip().lower()]
     pairs = [(a, b) for a, b in zip(theirs, ours) if a and b]
     return all(a == b for a, b in pairs) if pairs else None
 
@@ -1395,7 +1408,8 @@ def upload_check(d, kind: str, text: str, meta: dict) -> tuple:
     match = same_model(d, meta)
     if match is False:
         return (tr("It's from model {theirs}, and this device is model {model}: a config goes back only to the same "
-                   "model.", theirs=meta.get('model') or meta.get('platform'), model=model), "")
+                   "model.", theirs=core.models.product_name(meta.get('model')) or meta.get('model') or meta.get('platform'),
+                   model=model), "")
     warn = []
     if match is None:
         warn.append(tr("The file doesn't say which model it's from. Upload only a config from another {model}: "
