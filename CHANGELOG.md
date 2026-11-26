@@ -40,6 +40,9 @@ and known issues.
   no DHCP) is probed there too. airMAX's 192.168.172.x wireless management address, the extra
   169.254 address radios with a lease report, public addresses and the subnets you scan as
   targets are left out.
+- **Trunk VLANs probes a tagged native VLAN.** When the switch reports VLAN 1 (say) as the port's
+  native VLAN but frames also arrive tagged with VLAN 1, a second network is sharing that VLAN id.
+  Trunk VLANs used to skip it; it now probes it through a tagged interface like any other VLAN.
 
 ## 1.8.3 (2026-11-18)
 
