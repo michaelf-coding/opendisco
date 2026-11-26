@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from opendisco import core, records
+from opendisco import core, health, records
 from opendisco.i18n import N_
 
 # -- columns -----------------------------------------------------------------------------
@@ -61,10 +61,8 @@ def firmware_text(d) -> str:
     """The list's Firmware cell: "8.7.11 ↑ 8.7.25" when a newer release is out, short enough to
     show whole beside the device pane; else the version, as health.firmware_cell has it. (Details,
     the exports, the search and the sorting keep their own longer forms.)"""
-    fw = d.health.get("firmware") or {}
-    if fw.get("newer") and fw.get("latest"):
-        return f"{fw.get('current') or d.firmware} ↑ {fw['latest']}"
-    return d.firmware
+    newer = health.newer_firmware(d)  # (the same question health.firmware_cell asks)
+    return f"{newer[0]} ↑ {newer[1]}" if newer else d.firmware
 
 
 def cell_changed(old, new) -> bool:

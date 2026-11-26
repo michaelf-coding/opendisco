@@ -147,6 +147,21 @@ class Cells(unittest.TestCase):
         self.assertEqual(mainview.firmware_text(d), "8.7.25")
         self.assertEqual(mainview.firmware_text(device("c")), device("c").firmware)
 
+    def test_the_list_and_the_exports_tell_a_newer_release_by_one_rule(self):
+        from opendisco import health
+        d = device("a", newer=True, firmware="XC.v8.7.11.46972")
+        d.health["firmware"]["current"] = "8.7.11"
+        self.assertEqual(health.newer_firmware(d), ("8.7.11", "9.9.9"))
+        self.assertEqual(health.firmware_cell(d, english=True), "8.7.11 (latest: 9.9.9)")
+        self.assertEqual(mainview.firmware_text(d), "8.7.11 ↑ 9.9.9")
+        for same in (device("b", firmware="8.7.25"), device("c")):
+            self.assertIsNone(health.newer_firmware(same))
+            self.assertEqual(health.firmware_cell(same, english=True), same.firmware)
+            self.assertEqual(mainview.firmware_text(same), same.firmware)
+        d.health["firmware"] = {"newer": True}  # (left half filled, by other code or a test: no latest known)
+        self.assertIsNone(health.newer_firmware(d))
+        self.assertEqual(mainview.firmware_text(d), d.firmware)
+
     def test_status_without_the_exclamation_mark(self):
         d = device("a", issues=[("warn", "CVE", "CVE-2020-0000")], cves=[CVE])
         text = core.status_cell(d)[0]
