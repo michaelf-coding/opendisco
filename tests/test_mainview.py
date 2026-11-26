@@ -256,5 +256,25 @@ class Layout(unittest.TestCase):
         self.assertEqual(mainview.appearance("purple"), "system")
 
 
+
+class Appearance(unittest.TestCase):
+    def test_dark_and_light_as_chosen(self):
+        for system in (False, True):
+            for follows in (False, True):
+                self.assertTrue(mainview.wants_dark("dark", system, follows))
+                self.assertFalse(mainview.wants_dark("light", system, follows))
+
+    def test_system_follows_the_system(self):
+        self.assertTrue(mainview.wants_dark("system", True))
+        self.assertFalse(mainview.wants_dark("system", False))
+        self.assertTrue(mainview.wants_dark(None, True))  # nothing saved: System
+        self.assertTrue(mainview.wants_dark("purple", True))
+
+    def test_system_is_light_where_the_app_does_not_follow_it(self):
+        # Windows: the painted dark look shows only when Dark is picked
+        self.assertFalse(mainview.wants_dark("system", True, follows_system=False))
+        self.assertFalse(mainview.wants_dark(None, True, follows_system=False))
+
+
 if __name__ == "__main__":
     unittest.main()

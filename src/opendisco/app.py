@@ -329,6 +329,7 @@ class OpenDiscoApp(toga.App):
         self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
+        self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
         self.system_dark = False
         self.back_callback = None  # Android: takes Back while a page is open
         self._move_old_data()
@@ -1449,18 +1450,20 @@ class OpenDiscoApp(toga.App):
         return False
 
     def _wants_dark(self) -> bool:
-        """Whether the app is to show dark: Settings' Appearance, or with "System" the system's."""
+        """Whether the app is to show dark: Settings' Appearance, or with "System" the system's
+        (on Windows light: its dark look is the app's own painting, not tried on a PC yet, so
+        nobody gets it without picking Dark)."""
         if self.caps["platform"] not in LIGHT_AND_DARK:
             return False
-        choice = mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))
-        if choice != "system":
-            return choice == "dark"
+        saved = self.settings.get(mainview.APPEARANCE_KEY)
+        if self.caps["platform"] in PAINTS_APPEARANCE:  # painted only when asked for by name: System is light there
+            return mainview.wants_dark(saved, False, follows_system=False)
         if self.caps["platform"] == "linux":
-            return self.system_dark
+            return mainview.wants_dark(saved, self.system_dark)
         try:
-            return bool(self.dark_mode)
+            return mainview.wants_dark(saved, bool(self.dark_mode))
         except Exception:
-            return False
+            return mainview.wants_dark(saved, False)
 
     def _apply_appearance(self):
         """The whole app light or dark, as Settings' Appearance or the bar's button last chose,
@@ -1498,7 +1501,12 @@ class OpenDiscoApp(toga.App):
         windows' and boxes' backgrounds, labels, buttons, text boxes, the device list and the
         Details, Packets and Log panes; and back to the system's. With them, where Windows has a
         way: a dark title bar, dark scroll bars on the lists and text panes, and the menu bar's
-        colours (_paint_native). If the painting fails part-way, the light look is put back."""
+        colours (_paint_native). If the painting fails part-way, the light look is put back.
+        Until dark is first painted nothing is touched, natively either: the light look is the
+        one Windows gives, as before there was a dark one."""
+        if not dark and not self.ever_painted:
+            return
+        self.ever_painted = True
         self.painted = False
         try:
             for root in self._paint_roots():

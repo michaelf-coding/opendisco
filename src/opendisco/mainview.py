@@ -193,3 +193,13 @@ APPEARANCES = {"system": N_("System"), "light": N_("Light"), "dark": N_("Dark")}
 
 def appearance(saved) -> str:
     return saved if saved in APPEARANCES else "system"
+
+
+def wants_dark(saved, system_dark: bool, follows_system: bool = True) -> bool:
+    """Whether the app is to show dark: Dark or Light as chosen; with System, as the system is
+    where the app follows it, and light where it doesn't (follows_system: Windows, whose dark
+    look the app paints itself, shows it only when Dark is picked)."""
+    choice = appearance(saved)
+    if choice == "system":
+        return bool(system_dark) and follows_system
+    return choice == "dark"
