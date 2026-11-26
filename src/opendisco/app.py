@@ -86,7 +86,7 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # "deep_checks" is iOS's Deep checks switch (in Settings there), "sweep_subnets" Settings' list
 # of subnets every scan also sweeps (records.SWEEP_KEY) and "site_name" the last Site Report's site.
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins", *SETTINGS, "update",
-                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, i18n.SETTING)
+                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, records.SORT_KEY, i18n.SETTING)
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
@@ -187,6 +187,10 @@ def _menu_target_class():
 
         _MENU_TARGET = OpenDiscoDeviceMenuTarget
     return _MENU_TARGET
+
+
+_SORT_TABLE = None  # macOS: the device table's class, with header clicks passed on (_sorting_macos)
+SORT_ARROWS = {False: " ▲", True: " ▼"}  # Windows: after the heading of the column the list is sorted by
 
 
 def _headed(headings, accessors=None) -> list:
@@ -305,6 +309,7 @@ class OpenDiscoApp(toga.App):
         i18n.set_language(i18n.choose(self.settings.get(i18n.SETTING)))
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
+        self.sort = self._saved_sort()  # (column, descending) the device list is sorted by, or None
         core.FACTORY_LOGINS_FOUND = self.settings.setdefault("factory_logins", {})  # kept with the settings
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
@@ -445,6 +450,7 @@ class OpenDiscoApp(toga.App):
         if not mobile:
             self._install_context_menu()
             self._install_status_tips()
+            self._install_sorting()
         # macOS re-centres the tab labels whenever it re-tiles the tab view (window resizes,
         # dragging the divider, tab changes, moving to another display), so snap a moment later.
         self.main_window.on_resize = lambda *args, **kwargs: (self.loop.call_later(0.05, self._align_tab_labels),
@@ -734,8 +740,7 @@ class OpenDiscoApp(toga.App):
                 spare = width - sum(need)
                 sizes = [n + spare * w / sum(weights) for n, w in zip(need, weights)]
             else:
-                whole = [_(title) for title in WHOLE]  # as headed
-                sizes = fit_columns(need, least, width, [i for i, c in enumerate(view.Columns) if c.Text in whole])
+                sizes = fit_columns(need, least, width, [i for i, title in enumerate(COLUMNS) if title in WHOLE])
             for column, size in zip(view.Columns, sizes):
                 column.Width = int(size)
         except Exception:
@@ -1145,7 +1150,10 @@ class OpenDiscoApp(toga.App):
         listed = [d for d in devices if d.key not in self.hidden]
         rows = []
         # Found through another device: indented under it, which a search keeps in view
-        for d, depth in records.filter_tree(listed, self.search.value or ""):
+        tree = records.filter_tree(listed, self.search.value or "")
+        if self.sort and not self.caps["mobile"]:  # a column's heading was clicked
+            tree = records.sort_tree(tree, *self.sort)
+        for d, depth in tree:
             values = row(d)
             values["ip"] = core.nested_ip(d, depth)
             if self.caps["mobile"] and health.latency_cell(d):  # "192.168.1.20 · 8 ms"
@@ -2113,6 +2121,113 @@ class OpenDiscoApp(toga.App):
 
             _TIP_TABLE = OpenDiscoTipTable
         libobjc.object_setClass(native, _TIP_TABLE)
+
+    # -- sorting by a column -------------------------------------------------------
+    def _saved_sort(self):
+        """The column the list was last sorted by, from the settings, if it's still a column."""
+        saved = self.settings.get(records.SORT_KEY)
+        if isinstance(saved, list) and len(saved) == 2 and saved[0] in ACCESSORS:
+            return saved[0], bool(saved[1])
+        return None
+
+    def _sort_by(self, column):
+        """A column's heading was clicked: the list sorted by that column, smallest first, or the
+        other way round when it already was. Devices found through another stay under it."""
+        if column not in ACCESSORS:
+            return
+        descending = self.sort is not None and self.sort[0] == column and not self.sort[1]
+        self.sort = (column, descending)
+        self.settings[records.SORT_KEY] = [column, descending]
+        self._save_settings()
+        self._show_devices(self._all_devices())
+        self._show_sort_arrow()
+
+    def _install_sorting(self):
+        """Clicking a column's heading sorts the list by it (Toga's tables don't sort)."""
+        try:
+            if self.caps["platform"] == "macos":
+                self._sorting_macos()
+            elif self.caps["platform"] == "windows":
+                import System.Windows.Forms as WinForms
+                view = self.table._impl.native
+                view.HeaderStyle = WinForms.ColumnHeaderStyle.Clickable
+
+                def clicked(sender, e):
+                    self._sort_by(ACCESSORS[e.Column])
+
+                view.ColumnClick += clicked
+                self._sort_handler = clicked
+            elif self.caps["platform"] == "linux":
+                # Toga makes the columns again whenever the rows are replaced
+                self.table._impl.native_table.connect("columns-changed", lambda view: self._sorting_gtk())
+                self._sorting_gtk()
+            self._show_sort_arrow()
+        except Exception:  # the list keeps its usual order
+            self._append_log("Couldn't make the columns sortable:\n" + traceback.format_exc())
+
+    def _sorting_macos(self):
+        """macOS: the table tells its delegate (itself) about clicks on a heading."""
+        from rubicon.objc import objc_method
+        from rubicon.objc.runtime import libobjc
+        native = self.table._impl.native_table
+        app = self
+
+        global _SORT_TABLE
+        if _SORT_TABLE is None:
+            class OpenDiscoSortTable(native.objc_class):
+                @objc_method
+                def tableView_didClickTableColumn_(self, table, column) -> None:
+                    # By position: newer Toga names its columns after nothing the app knows
+                    index = table.columnWithIdentifier(column.identifier)
+                    if 0 <= index < len(ACCESSORS):
+                        app._sort_by(ACCESSORS[index])
+
+            _SORT_TABLE = OpenDiscoSortTable
+        libobjc.object_setClass(native, _SORT_TABLE)
+        native.allowsColumnSelection = False  # a click on a heading sorts; it doesn't select the column
+        native.delegate = None  # the table asks its delegate what it answers to only when it's set
+        native.delegate = native
+
+    def _sorting_gtk(self):
+        """Linux: each column's heading clickable, as the columns are made (Toga makes new ones
+        whenever the rows are replaced, unclickable)."""
+        try:
+            for column, accessor in zip(self.table._impl.native_table.get_columns(), ACCESSORS):
+                if not column.get_clickable():  # new: not yet connected
+                    column.set_clickable(True)
+                    column.connect("clicked", lambda widget, accessor=accessor: self._sort_by(accessor))
+            self._show_sort_arrow()
+        except Exception:
+            pass
+
+    def _show_sort_arrow(self):
+        """The arrow on the heading of the column the list is sorted by (▲ smallest first)."""
+        column, descending = self.sort or (None, False)
+        try:
+            if self.caps["platform"] == "macos":
+                from rubicon.objc import ObjCClass
+                view = self.table._impl.native_table
+                arrow = ObjCClass("NSImage").imageNamed("NSDescendingSortIndicator" if descending
+                                                        else "NSAscendingSortIndicator")
+                shown = None
+                for native, accessor in zip(view.tableColumns, ACCESSORS):
+                    view.setIndicatorImage(arrow if accessor == column else None, inTableColumn=native)
+                    shown = native if accessor == column else shown
+                view.highlightedTableColumn = shown
+            elif self.caps["platform"] == "windows":
+                view = self.table._impl.native
+                for native, heading, accessor in zip(view.Columns, [_(c) for c in COLUMNS], ACCESSORS):
+                    text = heading + (SORT_ARROWS[descending] if accessor == column else "")
+                    if native.Text != text:
+                        native.Text = text
+            elif self.caps["platform"] == "linux":
+                from gi.repository import Gtk
+                order = Gtk.SortType.DESCENDING if descending else Gtk.SortType.ASCENDING
+                for native, accessor in zip(self.table._impl.native_table.get_columns(), ACCESSORS):
+                    native.set_sort_indicator(accessor == column)
+                    native.set_sort_order(order)
+        except Exception:
+            pass  # cosmetic
 
     # -- clipboard and hidden devices -----------------------------------------------
     def _copy(self, text, what):

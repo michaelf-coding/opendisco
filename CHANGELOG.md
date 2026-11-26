@@ -6,6 +6,15 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Sort the device list by any column.** Click a column's heading (IP, MAC, Name, Model,
+  Firmware, Status and the rest) to sort by it, and click it again for the other way round. IPs
+  and MACs sort as addresses (10.0.0.9 before 10.0.0.10), firmware versions and ports by their
+  numbers, latency and uptime by time, and Status by how serious it is. Devices found through
+  another one stay listed under it. Empty cells go last, and the list remembers the column you
+  picked. On a Mac, Windows and Linux.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and
