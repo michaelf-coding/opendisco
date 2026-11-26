@@ -24,8 +24,8 @@ from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 from travertino.size import at_least
 
-from opendisco import (FULL_NAME, __version__, core, datafolder, health, i18n, phone, records, screenfit, terms,
-                       updatekey, vulns)
+from opendisco import (FULL_NAME, __version__, core, datafolder, fullexport, health, i18n, phone, records,
+                       screenfit, terms, updatekey, vulns)
 from opendisco.i18n import _, N_, tr
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
@@ -2383,38 +2383,52 @@ class OpenDiscoApp(toga.App):
         state = {"backups": (bool(backups), tr("{files} file(s) from {devices} device(s)",
                                                files=sum(len(p) for _, p in backups), devices=len(backups))
                              if backups else _("none saved yet")),
-                 "notes": (bool(notes), tr("{count} note(s)", count=notes) if notes else _("none written yet"))}
+                 "notes": (bool(notes), tr("{count} note(s)", count=notes) if notes else _("none written yet")),
+                 "full": (True, fullexport.chooser_extra(self._all_devices(), self.paths.cache))}
         choices = []
-        for kind, button, text, types in [records.SCAN_EXPORT, records.DATA_EXPORT, *records.SITE_EXPORTS]:
+        for kind, button, text, types in [records.SCAN_EXPORT, records.DATA_EXPORT, *records.SITE_EXPORTS,
+                                          records.FULL_EXPORT]:
             enabled, extra = state.get(kind, (True, ""))
             saved = types[:1] if self.caps["mobile"] else types  # phones save the first type only
-            choices.append((kind, _(button), records.choice_text(_(text), saved, extra), enabled))
+            text = records.choice_text(_(text), saved, extra)
+            if kind == "full":  # (it holds the config backups)
+                text = i18n.sentences(text, _(fullexport.PRIVATE))
+            choices.append((kind, _(button), text, enabled))
+        firmware = toga.Switch(_("With the downloaded firmware"), value=True)
         site = toga.TextInput(value=self.settings.get(records.SITE_KEY, ""), placeholder=_(SITE_EXAMPLE),
                               style=Pack(flex=1))
 
         def pick(kind):
             if kind == "scan":  # before closing: Windows empties a window's text boxes as it closes it
                 self._remember_site(site.value)
+            with_firmware = firmware.value
             close()
-            asyncio.create_task(self._export(kind))
+            asyncio.create_task(self._export(kind, with_firmware))
 
         rows = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=10), children=[
                     toga.Button(button, enabled=enabled, on_press=lambda w, kind=kind, **kw: pick(kind),
                                 style=Pack(width=170)),
                     toga.Label(i18n.fill(text, 58), style=Pack(flex=1))])
                 for kind, button, text, enabled in choices]
+        if fullexport.firmware_files(self.paths.cache):  # under the Full Export's line
+            rows.append(toga.Box(style=Pack(direction=ROW, gap=10),
+                                 children=[toga.Box(style=Pack(width=170)), firmware]))
         content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=10), children=[
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=10), children=[
                 toga.Label(_("Site name:"), style=Pack(width=170, text_align="right")), site]),
             *rows, toga.Box(style=Pack(direction=ROW), children=[
                 toga.Box(style=Pack(flex=1)), toga.Button(_("Close"), on_press=lambda w, **kw: close())])])
-        close = self._show_panel(_("Export"), content, (640, 380))
+        close = self._show_panel(_("Export"), content, (640, 460))
 
-    async def _export(self, kind: str):
-        """Save the Site Report ("scan"), the scan's data ("data") or one of records.SITE_EXPORTS,
-        named for now. On phones the Site Report asks for the site's name first."""
+    async def _export(self, kind: str, firmware: bool = True):
+        """Save the Site Report ("scan"), the scan's data ("data"), one of records.SITE_EXPORTS or the
+        Full Export ("full", with the downloaded firmware or without), named for now. On phones the
+        Site Report asks for the site's name first."""
         stamp = time.strftime("%Y%m%d-%H%M")
         devices = self._all_devices()
+        if kind == "full":
+            await self._full_export(devices, firmware)
+            return
         if kind == "scan":
             if self.caps["mobile"]:  # (desktops ask in Export's choices)
                 self._ask_site_name()
@@ -2433,6 +2447,20 @@ class OpenDiscoApp(toga.App):
         await self._save_export(f"opendisco-{names[kind]}-{stamp}.{types[0]}",
                                 tr("Export: {what}", what=_(button).rstrip("…")), types,
                                 lambda path: records.write_site_export(kind, path, devices, self.device_notes, log))
+
+    async def _full_export(self, devices, firmware: bool):
+        """Save the Full Export (fullexport.py), written in a worker thread: with firmware it can be
+        hundreds of MB."""
+        res, site, log = self.result, self.settings.get(records.SITE_KEY, ""), self.log.value
+        extras = {"devices": devices, "hidden": set(self.hidden), "activity": fullexport.activity(self),
+                  "settings": dict(self.settings), "data": self.paths.data, "cache": self.paths.cache,
+                  "firmware": firmware}
+        say = lambda text: self._from_worker(setattr, self.status, "text", text)  # noqa: E731
+        title = tr("Export: {what}", what=_(records.FULL_EXPORT[1]).rstrip("…"))
+        await self._save_export(fullexport.file_name(site), title, records.FULL_EXPORT[3],
+                                lambda path: fullexport.write_full_export(path, res, self.device_notes, log, site,
+                                                                          extras, self.demo is not None, say),
+                                slow=True)
 
     async def _save_site_report(self):
         """Save the Site Report (records.site_report) for the site last named."""
@@ -2467,21 +2495,27 @@ class OpenDiscoApp(toga.App):
         close = self._show_panel(_("Site Report"), content, (440, 170))
         site.focus()
 
-    async def _save_export(self, name: str, title: str, file_types: list, write):
+    async def _save_export(self, name: str, title: str, file_types: list, write, slow: bool = False):
         """Save an export where this platform keeps files: a save dialog on desktops; on phones, the
         share sheet (iOS) or Downloads (Android). write(path) writes it in the format its
-        extension names."""
+        extension names; slow: in a worker thread (the Full Export)."""
         if self.demo is not None:  # named and stamped as the demo's
             from opendisco import demo
             name, made = demo.file_name(name), write
             write = lambda path: (made(path), demo.stamp_file(path))  # noqa: E731
+
+        async def written(path):
+            if slow:
+                await asyncio.get_running_loop().run_in_executor(None, write, path)
+            else:
+                write(path)
         try:
             if self.caps["mobile"]:  # Toga has no save dialog there
                 folder = Path(self.paths.cache) / "exports"  # in place of the last one: shared already, or not wanted
                 shutil.rmtree(folder, ignore_errors=True)
                 folder.mkdir(parents=True)
                 path = folder / name
-                write(str(path))
+                await written(str(path))
                 share = getattr(phone.native(self), "share", None) if self.phone_ui else None
                 if share is not None:  # iOS: Files, Mail, AirDrop…
                     share(self, path)
@@ -2494,7 +2528,7 @@ class OpenDiscoApp(toga.App):
             path = await self.main_window.dialog(toga.SaveFileDialog(title, name, file_types=file_types))
             if not path:
                 return
-            write(str(path))
+            await written(str(path))
         except Exception as e:  # a read-only folder, a full disk, Android refusing...
             self.status.text = tr("Couldn't save the export: {error}", error=getattr(e, "strerror", None) or e)
             return

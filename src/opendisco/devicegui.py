@@ -27,7 +27,7 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, credstore, devicetools, i18n, linkhealth, terminal, terms
+from opendisco import core, credstore, devicetools, fullexport, i18n, linkhealth, terminal, terms
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
@@ -302,10 +302,11 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
 # ---------------------------------------------------------------------------
 
 class Progress:
-    """A window showing what a long job is doing, with a bar and a log; Cancel while it may."""
+    """A window showing what a long job is doing, with a bar and a log; Cancel while it may. The
+    log's lines are also kept by device (d) for the Full Export (fullexport.keep_activity)."""
 
-    def __init__(self, app, title: str, heading: str):
-        self.app = app
+    def __init__(self, app, title: str, heading: str, d=None):
+        self.app, self.d, self.title = app, d, title
         self.stop = threading.Event()
         self.closed = False
         self.said = ""  # the step as it was said, before it was broken into lines
@@ -338,6 +339,7 @@ class Progress:
         if text:
             if text.split("…")[0] != self.said.split("…")[0]:
                 self.log.value += time.strftime("%H:%M:%S  ") + text.rstrip(" 0123456789s") + "\n"
+                fullexport.keep_activity(self.app, self.d, self.title, text.rstrip(" 0123456789s"))
                 self.log.scroll_to_bottom()
             self.said, self.step.text = text, _fill(text, 84)
         if percent is not None:
@@ -721,7 +723,8 @@ async def update_flow(app, d, check=None):
 
 
 async def _install(app, d, check, login):
-    progress = Progress(app, tr("Firmware update: {ip}", ip=d.ip), f"{_label(d)}: {check.current} → {check.latest}")
+    progress = Progress(app, tr("Firmware update: {ip}", ip=d.ip), f"{_label(d)}: {check.current} → {check.latest}",
+                        d)
     folder = Path(app.paths.cache) / "firmware"
     outcome = {}
 
@@ -991,7 +994,7 @@ async def login_flow(app, d):
             return
         new = sshrun.Login(login.ip, login.port, new_user, new_password, login.alias, login.known_hosts,
                            login.via, login.nested)
-        progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{_label(d)}: {login.user} → {new_user}")
+        progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{_label(d)}: {login.user} → {new_user}", d)
         progress.no_cancel()
         outcome = {}
 
@@ -1565,7 +1568,7 @@ async def upload_flow(app, d, backup=None):
         if not choice:
             return
         apply = choice == "apply"
-        progress = Progress(app, tr("Uploading a config: {ip}", ip=d.ip), f"{_label(d)}: {source}")
+        progress = Progress(app, tr("Uploading a config: {ip}", ip=d.ip), f"{_label(d)}: {source}", d)
         progress.no_cancel()
         outcome = {}
 
@@ -1575,6 +1578,8 @@ async def upload_flow(app, d, backup=None):
                 app._from_worker(_refresh_backups, d)
                 progress.show(tr("Kept its current config as a backup ({date}).", date=kept.date))
                 outcome["said"] = devicetools.push_config(login, kind, text, apply, report=progress.show)
+                if backup is None and devicetools.keep_uploaded(d, text, kind):  # (a backup restored is kept already)
+                    app._from_worker(_refresh_backups, d)
             except (devicetools.ToolError, sshrun.SSHError, OSError) as e:
                 outcome["error"] = str(e)
 
@@ -1662,7 +1667,7 @@ async def reboot_flow(app, d):
         return
     _busy[d.key] = N_("rebooting")
     try:
-        progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), _label(d))
+        progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), _label(d), d)
         outcome = {}
 
         def work():

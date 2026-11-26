@@ -655,6 +655,8 @@ def stamp_file(path) -> None:
         path.write_bytes(stamp_bytes(path.name, path.read_bytes()))
         return
     with zipfile.ZipFile(path) as z:
+        if "DEMO.txt" in z.namelist():  # stamped as it was made (a Full Export: its manifest hashes what's in it)
+            return
         members = [(info, z.read(info)) for info in z.infolist()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("DEMO.txt", f"{STAMP}. Nothing in this archive is real.\n")

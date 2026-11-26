@@ -331,8 +331,8 @@ def fit_panel(app, box):
 
 def export_choices(app) -> list:
     """What Export offers on a phone: the Site Report, the scan's data, then the other reports
-    (records.SITE_EXPORTS), as (kind, title, detail, enabled)."""
-    from opendisco import records
+    (records.SITE_EXPORTS) and the Full Export, as (kind, title, detail, enabled)."""
+    from opendisco import fullexport, records
     backups = records.all_backups()
     notes = len(app.device_notes.items)
     details = {"scan": _("Devices, firmware, CVEs and every issue, to print: HTML"),
@@ -342,11 +342,14 @@ def export_choices(app) -> list:
                              files=sum(len(paths) for _mac, paths in backups), devices=len(backups))
                           if backups else _("None saved yet"),
                "notes": tr("{count} note(s): HTML", count=notes) if notes else _("None written yet"),
-               "log": _("The Log, as text")}
+               "log": _("The Log, as text"),
+               "full": i18n.sentences(_("Everything from this scan, packets, backups and firmware too: .zip"),
+                                      _(fullexport.PRIVATE))}
     enabled = {"scan": bool(app.result), "data": bool(app.result), "security": bool(app.result),
-               "backups": bool(backups), "notes": bool(notes)}
+               "backups": bool(backups), "notes": bool(notes), "full": bool(app.result)}
     return [(kind, _(button).rstrip("…"), details.get(kind, ""), enabled.get(kind, True))
-            for kind, button, _text, _types in [records.SCAN_EXPORT, records.DATA_EXPORT, *records.SITE_EXPORTS]]
+            for kind, button, _text, _types in [records.SCAN_EXPORT, records.DATA_EXPORT, *records.SITE_EXPORTS,
+                                                records.FULL_EXPORT]]
 
 
 # -- the device page ------------------------------------------------------------------
