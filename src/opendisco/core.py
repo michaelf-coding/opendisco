@@ -52,7 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from opendisco import __version__  # one version for the app, the CLI and the installers
-from opendisco import i18n, terms, vulns
+from opendisco import datafolder, i18n, terms, vulns
 from opendisco.i18n import _, N_, tr
 from opendisco import health  # the latest firmware and latency (it imports core back)
 from opendisco import linkhealth  # airMAX link health, read over SSH (it imports core back)
@@ -6377,10 +6377,11 @@ def main(argv=None) -> int:
     if opts.terms:
         print(terms.text())
         return 0
-    if not terms.cli_gate(vulns.default_data_dir(), opts.accept_terms):  # the app's record: accepted once for both
+    data = datafolder.move_old_data(vulns.default_data_dir())  # (an earlier folder, if bringing it over didn't finish)
+    if not terms.cli_gate(data, opts.accept_terms):  # the app's record: accepted once for both
         return 2
-    terms.private(vulns.default_data_dir())  # (made by the command line, it was readable by everyone)
-    vulns.CACHE_DIR = vulns.CACHE_DIR or vulns.default_data_dir()  # the app's data folder: one list for both
+    terms.private(data)  # (made by the command line, it was readable by everyone)
+    vulns.CACHE_DIR = vulns.CACHE_DIR or data  # the app's data folder: one list for both
     if opts.update_cves:
         log("Downloading the CVE list from the NVD...")
         return 0 if vulns.refresh(vulns.CACHE_DIR, log, timeout=90.0) else 1

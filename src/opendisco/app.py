@@ -24,7 +24,7 @@ from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 from travertino.size import at_least
 
-from opendisco import FULL_NAME, __version__, core, health, i18n, phone, records, terms, updatekey, vulns
+from opendisco import FULL_NAME, __version__, core, datafolder, health, i18n, phone, records, terms, updatekey, vulns
 from opendisco.i18n import _, N_, tr
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
@@ -87,7 +87,7 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # "deep_checks" is iOS's Deep checks switch (in Settings there), "sweep_subnets" Settings' list
 # of subnets every scan also sweeps (records.SWEEP_KEY) and "site_name" the last Site Report's site.
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins", *SETTINGS, "update",
-                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, i18n.SETTING)
+                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, records.SORT_KEY, i18n.SETTING)
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
@@ -95,18 +95,6 @@ TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Ot
               N_("Undo"), N_("Redo"), N_("Cut"), N_("Copy"), N_("Paste"), N_("Paste and Match Style"),
               N_("Delete"), N_("Select All"), N_("Minimize"), N_("File"), N_("Edit"), N_("View"), N_("Commands"),
               N_("Window"), N_("Help"), N_("Settings"), N_("OK"), N_("Cancel"), N_("Yes"), N_("No"), N_("Retry"))
-# Where earlier versions kept their data, by the parts of the data folder's path that changed:
-# folder name now -> patterns for its earlier names. macOS names the folder after the app ID
-# (earlier IDs ended .opendisco or .ubnt-discover); Windows after the publisher (until 1.4.1,
-# "Unknown") and the app's name; Linux after the app's name.
-LEGACY_FOLDERS = {"com.michaelfroehlke.opendisco": ("*.opendisco", "*.ubnt-discover"),
-                  "Nekobyte-Coding": ("Unknown",),
-                  "OpenDisco": ("UBNT Discovery Reloaded", "UBNT Discover"),
-                  "opendisco": ("ubnt-discover", "ubnt_discover")}
-
-# Windows keeps an app's files in %LOCALAPPDATA%\<publisher>\<app>; Toga would use the author's
-# name as the publisher.
-WINDOWS_PUBLISHER = "Nekobyte-Coding"
 
 _MENU_TARGET = None
 _TIP_TABLE = None
@@ -190,6 +178,10 @@ def _menu_target_class():
     return _MENU_TARGET
 
 
+_SORT_TABLE = None  # macOS: the device table's class, with header clicks passed on (_sorting_macos)
+SORT_ARROWS = {False: " ▲", True: " ▼"}  # Windows: after the heading of the column the list is sorted by
+
+
 def _headed(headings, accessors=None) -> list:
     """A table's columns, headed in the app's language and read by their English accessors."""
     return [AccessorColumn(_(heading), accessor)
@@ -244,10 +236,11 @@ def _fix_gtk_text_flush():
 class OpenDiscoApp(toga.App):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Windows: %LOCALAPPDATA%\<datafolder.WINDOWS_PUBLISHER>\OpenDisco, not the author's name
         paths = getattr(self.paths, "_impl", None)
         if core.IS_WINDOWS and hasattr(paths, "platformdirs_args"):
             toga_args = paths.platformdirs_args
-            paths.platformdirs_args = lambda: {**toga_args(), "appauthor": WINDOWS_PUBLISHER}
+            paths.platformdirs_args = lambda: {**toga_args(), "appauthor": datafolder.WINDOWS_PUBLISHER}
             paths.__dict__.pop("_dirs", None)  # in case the folders were looked up already
 
     def startup(self):
@@ -306,6 +299,7 @@ class OpenDiscoApp(toga.App):
         i18n.set_language(i18n.choose(self.settings.get(i18n.SETTING)))
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
+        self.sort = self._saved_sort()  # (column, descending) the device list is sorted by, or None
         core.FACTORY_LOGINS_FOUND = self.settings.setdefault("factory_logins", {})  # kept with the settings
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
@@ -448,6 +442,7 @@ class OpenDiscoApp(toga.App):
         if not mobile:
             self._install_context_menu()
             self._install_status_tips()
+            self._install_sorting()
         # macOS re-centres the tab labels whenever it re-tiles the tab view (window resizes,
         # dragging the divider, tab changes, moving to another display), so snap a moment later.
         self.main_window.on_resize = lambda *args, **kwargs: (self.loop.call_later(0.05, self._align_tab_labels),
@@ -591,23 +586,14 @@ class OpenDiscoApp(toga.App):
             terms.private(self.paths.data)
 
     def _move_old_data(self):
-        """Earlier versions kept the networks file, hidden devices and SSH keys in a folder named
-        after the app's earlier names or app ID (and on Windows, no author): bring them over once.
-        The portable Linux version keeps its Python environment in the folder too: not data."""
+        """Earlier versions kept their data in a folder named after the app's earlier names, app ID
+        or publisher: bring it over once (datafolder.move_old_data). If that didn't finish, this
+        opening uses the earlier folder, and the next one tries again."""
         new = Path(self.paths.data)
-        try:
-            if new.is_dir() and any(p.name != "python" for p in new.iterdir()):
-                return
-            # Every earlier spelling of the path, current names first, so the newest data wins.
-            found = [Path(new.anchor)]
-            for part in new.parts[1:]:
-                found = [match for folder in found for pattern in (part, *LEGACY_FOLDERS.get(part, ()))
-                         for match in ([folder / part] if pattern == part else sorted(folder.glob(pattern)))]
-            old = next((p for p in found if p != new and p.is_dir() and any(p.iterdir())), None)
-            if old:
-                shutil.copytree(old, new, dirs_exist_ok=True, ignore=shutil.ignore_patterns("python"))
-        except OSError:
-            pass
+        use = datafolder.move_old_data(new)
+        paths = getattr(self.paths, "_impl", None)
+        if use != new and hasattr(paths, "get_data_path"):
+            paths.get_data_path = lambda: use
 
     def _networks_file(self) -> Path:
         """The editable networks file lives in the app's data folder (the bundle is read-only)."""
@@ -737,8 +723,7 @@ class OpenDiscoApp(toga.App):
                 spare = width - sum(need)
                 sizes = [n + spare * w / sum(weights) for n, w in zip(need, weights)]
             else:
-                whole = [_(title) for title in WHOLE]  # as headed
-                sizes = fit_columns(need, least, width, [i for i, c in enumerate(view.Columns) if c.Text in whole])
+                sizes = fit_columns(need, least, width, [i for i, title in enumerate(COLUMNS) if title in WHOLE])
             for column, size in zip(view.Columns, sizes):
                 column.Width = int(size)
         except Exception:
@@ -1162,7 +1147,10 @@ class OpenDiscoApp(toga.App):
         listed = [d for d in devices if d.key not in self.hidden]
         rows = []
         # Found through another device: indented under it, which a search keeps in view
-        for d, depth in records.filter_tree(listed, self.search.value or ""):
+        tree = records.filter_tree(listed, self.search.value or "")
+        if self.sort and not self.caps["mobile"]:  # a column's heading was clicked
+            tree = records.sort_tree(tree, *self.sort)
+        for d, depth in tree:
             values = row(d)
             values["ip"] = core.nested_ip(d, depth)
             if self.caps["mobile"] and health.latency_cell(d):  # "192.168.1.20 · 8 ms"
@@ -2130,6 +2118,113 @@ class OpenDiscoApp(toga.App):
 
             _TIP_TABLE = OpenDiscoTipTable
         libobjc.object_setClass(native, _TIP_TABLE)
+
+    # -- sorting by a column -------------------------------------------------------
+    def _saved_sort(self):
+        """The column the list was last sorted by, from the settings, if it's still a column."""
+        saved = self.settings.get(records.SORT_KEY)
+        if isinstance(saved, list) and len(saved) == 2 and saved[0] in ACCESSORS:
+            return saved[0], bool(saved[1])
+        return None
+
+    def _sort_by(self, column):
+        """A column's heading was clicked: the list sorted by that column, smallest first, or the
+        other way round when it already was. Devices found through another stay under it."""
+        if column not in ACCESSORS:
+            return
+        descending = self.sort is not None and self.sort[0] == column and not self.sort[1]
+        self.sort = (column, descending)
+        self.settings[records.SORT_KEY] = [column, descending]
+        self._save_settings()
+        self._show_devices(self._all_devices())
+        self._show_sort_arrow()
+
+    def _install_sorting(self):
+        """Clicking a column's heading sorts the list by it (Toga's tables don't sort)."""
+        try:
+            if self.caps["platform"] == "macos":
+                self._sorting_macos()
+            elif self.caps["platform"] == "windows":
+                import System.Windows.Forms as WinForms
+                view = self.table._impl.native
+                view.HeaderStyle = WinForms.ColumnHeaderStyle.Clickable
+
+                def clicked(sender, e):
+                    self._sort_by(ACCESSORS[e.Column])
+
+                view.ColumnClick += clicked
+                self._sort_handler = clicked
+            elif self.caps["platform"] == "linux":
+                # Toga makes the columns again whenever the rows are replaced
+                self.table._impl.native_table.connect("columns-changed", lambda view: self._sorting_gtk())
+                self._sorting_gtk()
+            self._show_sort_arrow()
+        except Exception:  # the list keeps its usual order
+            self._append_log("Couldn't make the columns sortable:\n" + traceback.format_exc())
+
+    def _sorting_macos(self):
+        """macOS: the table tells its delegate (itself) about clicks on a heading."""
+        from rubicon.objc import objc_method
+        from rubicon.objc.runtime import libobjc
+        native = self.table._impl.native_table
+        app = self
+
+        global _SORT_TABLE
+        if _SORT_TABLE is None:
+            class OpenDiscoSortTable(native.objc_class):
+                @objc_method
+                def tableView_didClickTableColumn_(self, table, column) -> None:
+                    # By position: newer Toga names its columns after nothing the app knows
+                    index = table.columnWithIdentifier(column.identifier)
+                    if 0 <= index < len(ACCESSORS):
+                        app._sort_by(ACCESSORS[index])
+
+            _SORT_TABLE = OpenDiscoSortTable
+        libobjc.object_setClass(native, _SORT_TABLE)
+        native.allowsColumnSelection = False  # a click on a heading sorts; it doesn't select the column
+        native.delegate = None  # the table asks its delegate what it answers to only when it's set
+        native.delegate = native
+
+    def _sorting_gtk(self):
+        """Linux: each column's heading clickable, as the columns are made (Toga makes new ones
+        whenever the rows are replaced, unclickable)."""
+        try:
+            for column, accessor in zip(self.table._impl.native_table.get_columns(), ACCESSORS):
+                if not column.get_clickable():  # new: not yet connected
+                    column.set_clickable(True)
+                    column.connect("clicked", lambda widget, accessor=accessor: self._sort_by(accessor))
+            self._show_sort_arrow()
+        except Exception:
+            pass
+
+    def _show_sort_arrow(self):
+        """The arrow on the heading of the column the list is sorted by (▲ smallest first)."""
+        column, descending = self.sort or (None, False)
+        try:
+            if self.caps["platform"] == "macos":
+                from rubicon.objc import ObjCClass
+                view = self.table._impl.native_table
+                arrow = ObjCClass("NSImage").imageNamed("NSDescendingSortIndicator" if descending
+                                                        else "NSAscendingSortIndicator")
+                shown = None
+                for native, accessor in zip(view.tableColumns, ACCESSORS):
+                    view.setIndicatorImage(arrow if accessor == column else None, inTableColumn=native)
+                    shown = native if accessor == column else shown
+                view.highlightedTableColumn = shown
+            elif self.caps["platform"] == "windows":
+                view = self.table._impl.native
+                for native, heading, accessor in zip(view.Columns, [_(c) for c in COLUMNS], ACCESSORS):
+                    text = heading + (SORT_ARROWS[descending] if accessor == column else "")
+                    if native.Text != text:
+                        native.Text = text
+            elif self.caps["platform"] == "linux":
+                from gi.repository import Gtk
+                order = Gtk.SortType.DESCENDING if descending else Gtk.SortType.ASCENDING
+                for native, accessor in zip(self.table._impl.native_table.get_columns(), ACCESSORS):
+                    native.set_sort_indicator(accessor == column)
+                    native.set_sort_order(order)
+        except Exception:
+            pass  # cosmetic
 
     # -- clipboard and hidden devices -----------------------------------------------
     def _copy(self, text, what):

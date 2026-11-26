@@ -43,6 +43,18 @@ and known issues.
 - **Trunk VLANs probes a tagged native VLAN.** When the switch reports VLAN 1 (say) as the port's
   native VLAN but frames also arrive tagged with VLAN 1, a second network is sharing that VLAN id.
   Trunk VLANs used to skip it; it now probes it through a tagged interface like any other VLAN.
+- **Sort the device list by any column.** Click a column's heading (IP, MAC, Name, Model,
+  Firmware, Status and the rest) to sort by it, and click it again for the other way round. IPs
+  and MACs sort as addresses (10.0.0.9 before 10.0.0.10), firmware versions and ports by their
+  numbers, latency and uptime by time, and Status by how serious it is. Devices found through
+  another one stay listed under it. Empty cells go last, and the list remembers the column you
+  picked. On a Mac, Windows and Linux.
+- **Windows: the app's data folder is now `%LOCALAPPDATA%\Michael-Froehlke\OpenDisco`** (it was
+  `%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco`). The first time the new version opens, it copies
+  everything over (settings, the networks file, hidden devices, notes, config backups, SSH host
+  keys) and checks the copy before using it. If the copy can't finish, the app keeps using the old
+  folder and tries again the next time it opens. The old folder is left as it was. Saved logins
+  are in Windows Credential Manager and aren't affected.
 - **Probe discovered networks uses the right VLAN.** With Trunk VLANs or Direct, a discovered
   subnet is probed on the VLAN its device was heard on (a switch heard on VLAN 30 is probed
   through VLAN 30).
