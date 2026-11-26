@@ -96,18 +96,12 @@ SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "f
                   records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # The desktop main window's own: light or dark, the columns switched off, and the panes' sizes
 SAVED_SETTINGS += (mainview.APPEARANCE_KEY, mainview.COLUMNS_KEY, mainview.LAYOUT_KEY)
-# Desktops where the options a mode doesn't use leave the options row; elsewhere they're greyed out
-HIDES_OPTIONS = ("macos", "windows", "linux")
-# Desktops whose tables show an icon beside a cell's text: the status dot beside the name
-SHOWS_DOTS = ("macos", "windows", "linux")
-# Desktops whose standard controls turn light or dark at the app's word (_apply_appearance).
-SWITCHES_APPEARANCE = ("macos", "linux")
-# Windows Forms' controls don't: they keep the system's light colours whatever an app asks for.
-# There the app paints its own dark colours on its own widgets (_paint), which leaves some parts
-# light: column headings, the tab strips, tick boxes, drop-down arrows and lists, menus once
-# opened, and the system's dialogs. Not tried on a Windows PC yet.
+# Light and dark, on every desktop: macOS's and Linux's standard controls turn at the app's word
+# (_apply_appearance). Windows Forms' controls don't: they keep the system's light colours
+# whatever an app asks for. There the app paints its own dark colours on its own widgets (_paint),
+# which leaves some parts light: column headings, the tab strips, tick boxes, drop-down arrows and
+# lists, menus once opened, and the system's dialogs. Not tried on a Windows PC yet.
 PAINTS_APPEARANCE = ("windows",)
-LIGHT_AND_DARK = SWITCHES_APPEARANCE + PAINTS_APPEARANCE  # where the bar has the light/dark button
 DARK = {"window": "#202020", "field": "#2b2b2b", "button": "#3a3a3a", "text": "#f0f0f0"}  # (_paint)
 # The widgets painted as places to type or pick in, and the ones that keep their own background
 DARK_FIELDS = ("TextInput", "PasswordInput", "NumberInput", "MultilineTextInput", "Table", "Tree", "DetailedList",
@@ -409,8 +403,7 @@ class OpenDiscoApp(toga.App):
                                     on_activate=self.on_activate, style=Pack(flex=1))
             if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's off now: not sorted
                 self.settings.pop(records.SORT_KEY, None)
-            if self.caps["platform"] in SHOWS_DOTS:
-                self.dots = {level: toga.Icon(f"resources/dot-{level}") for level in mainview.DOT_LEVELS}
+            self.dots = {level: toga.Icon(f"resources/dot-{level}") for level in mainview.DOT_LEVELS}
             self.system_dark = self._system_dark()
             self.theme_look = self._theme_look()
             self.dark = self._wants_dark()
@@ -435,9 +428,7 @@ class OpenDiscoApp(toga.App):
             tabs.append((_("Tools"), phone.tools(self)))
         elif not mobile:  # SSH and ping sessions to devices
             from opendisco import terminal
-            # dark as a terminal usually is, or light with the app where the app can switch
-            self.term = terminal.TerminalPane(
-                toga, Pack, dark=self.dark or self.caps["platform"] not in LIGHT_AND_DARK)
+            self.term = terminal.TerminalPane(toga, Pack, dark=self.dark)  # light or dark with the app
             lower.append((_("Terminal"), self.term.box))
         if not phone_ui:
             lower.append((_("On the wire"), self.wire))
@@ -1089,9 +1080,8 @@ class OpenDiscoApp(toga.App):
         bar = [toga.Label(_("Mode")), self.mode, toga.Label(_("Interface")), self.port, self.start_button,
                self.stop_button, self.search_count, self.search, self.export_button,
                toga.Button(_("Settings"), on_press=lambda widget, **kwargs: self.preferences())]
-        if self.caps["platform"] in LIGHT_AND_DARK:
-            self.theme_button = toga.Button("", on_press=self.on_theme)
-            bar.append(self.theme_button)
+        self.theme_button = toga.Button("", on_press=self.on_theme)
+        bar.append(self.theme_button)
         self.listen_label = toga.Label(_("Listen (s)"))
         # The options the picked mode uses (on_mode fills the row), and under them, on a line of
         # its own, what the mode does: the same in every language, at every width. The row is as
@@ -1200,19 +1190,15 @@ class OpenDiscoApp(toga.App):
             self.loop.call_later(wait, lambda: self._size_columns(first=True))
 
     def _mode_options(self, mode) -> list:
-        """Desktops: the options a mode uses, as the options row holds them. The others leave the
-        row; where that isn't relied on (HIDES_OPTIONS) they stay, greyed out by on_mode as before.
-        Trunk VLANs and Direct keep Probe listed networks in view, switched on: they always probe
-        through temporary addresses."""
+        """Desktops: the options a mode uses, as the options row holds them; the others leave the
+        row. Trunk VLANs and Direct keep Probe listed networks in view, switched on: they always
+        probe through temporary addresses."""
         name, _description, flags, needs = mode
-        hides = self.caps["platform"] in HIDES_OPTIONS
-        demo = "--demo" in flags
-        wanted = []
-        if not hides or (self.caps["aliases"] and name != "Quick" and not demo):
-            wanted += [self.aliases, self.discovered]
-        if not (hides and demo):  # (the demo network is the same either way)
-            wanted.append(self.deep)
-        if self.offers_listening and (not hides or needs in ("listen", "vlans")):
+        if "--demo" in flags:  # (the demo network is the same whatever is switched on)
+            return []
+        wanted = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
+        wanted.append(self.deep)
+        if self.offers_listening and needs in ("listen", "vlans"):
             wanted += [self.listen_label, self.listen]
         return wanted
 
@@ -1424,8 +1410,6 @@ class OpenDiscoApp(toga.App):
         """Whether the app is to show dark: Settings' Appearance, or with "System" the system's
         (on Windows light: its dark look is the app's own painting, not tried on a PC yet, so
         nobody gets it without picking Dark)."""
-        if self.caps["platform"] not in LIGHT_AND_DARK:
-            return False
         saved = self.settings.get(mainview.APPEARANCE_KEY)
         if self.caps["platform"] in PAINTS_APPEARANCE:  # painted only when asked for by name: System is light there
             return mainview.wants_dark(saved, False, follows_system=False)
@@ -1444,8 +1428,6 @@ class OpenDiscoApp(toga.App):
         whose controls have neither, the app's own colours (_paint). The Terminal's page turns
         with it."""
         platform = self.caps["platform"]
-        if platform not in LIGHT_AND_DARK:
-            return
         choice = mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))
         try:
             if platform in PAINTS_APPEARANCE:
@@ -1460,10 +1442,10 @@ class OpenDiscoApp(toga.App):
                 Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", self._wants_dark())
         except Exception:
             self._append_log("Couldn't switch between light and dark:\n" + traceback.format_exc(), False)
-        self.dark = self._wants_dark() if platform in SWITCHES_APPEARANCE else self.painted
-        if self.theme_button is not None:  # a sun or a moon: the look it switches to, named when hovered over
-            self.theme_button.text = "☀" if self.dark else "☾"
-            self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
+        self.dark = self.painted if platform in PAINTS_APPEARANCE else self._wants_dark()
+        # the bar's button, a sun or a moon: the look it switches to, named when hovered over
+        self.theme_button.text = "☀" if self.dark else "☾"
+        self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
         if self.term:
             self.term.set_theme(self.dark)
         if self.close_settings and self.look_picker is not None:  # Settings is open: its list says the same
@@ -3667,7 +3649,7 @@ class OpenDiscoApp(toga.App):
         language.on_change = language_changed
         languages = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
                          toga.Label(_("Language")), language]), language_said]
-        if self.caps["platform"] in LIGHT_AND_DARK:  # light or dark: the bar's button, or as the system has it
+        if not self.caps["mobile"]:  # desktops: light or dark, the bar's button, or as the system has it
             looks = {code: _(name) for code, name in mainview.APPEARANCES.items()}
 
             def appearance_changed(widget, **kwargs):
