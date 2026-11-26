@@ -321,11 +321,8 @@ class OpenDiscoApp(toga.App):
         self.start_screen = None  # in the list's place until the first scan
         self.drawer = self.body = self.upper = self.theme_button = None
         self.close_columns = None  # closes View > Columns… while it's open
-        self.options_row = None  # holds the options the picked mode uses (_fit_options)
-        self.help_lines = None  # the lines the longest mode's description takes there
-        self.help_under = False  # that description has its own line under the options (_fit_options)
-        self.options_area = None  # the options row, and that line when it's used
-        self.options_strut = None  # nothing to see: as high as the options row stays (_fit_options)
+        self.options_row = None  # holds the options the picked mode uses (on_mode)
+        self.options_area = self.options_holder = None  # the row (in its holder) over the line that says what the mode does
         self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
@@ -524,7 +521,6 @@ class OpenDiscoApp(toga.App):
         """Once this version's terms of use are agreed to: the columns' first sizes, and the
         checks made when opening."""
         self.loop.call_later(0.5, lambda: self._size_columns(first=True))
-        self.loop.call_later(0.5, self._fit_options)  # (the options row's height, if the terms of use came first)
         self.loop.call_later(1.0, self._launch_checks)
 
     # -- terms of use -------------------------------------------------------
@@ -1087,7 +1083,7 @@ class OpenDiscoApp(toga.App):
             self.search.style.width = 170
         for label in (self.search_count, self.status):
             self._let_shrink(label)
-        self._let_shrink(self.mode_help, lines=True)
+        self._let_shrink(self.mode_help)
         for button in (self.start_button, self.stop_button):  # as wide as their words: the bar is short of room
             del button.style.width
         bar = [toga.Label(_("Mode")), self.mode, toga.Label(_("Interface")), self.port, self.start_button,
@@ -1097,15 +1093,19 @@ class OpenDiscoApp(toga.App):
             self.theme_button = toga.Button("", on_press=self.on_theme)
             bar.append(self.theme_button)
         self.listen_label = toga.Label(_("Listen (s)"))
-        self.mode_help.style.text_align = "right"
-        self.options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1),
-                                    children=[self.aliases, self.discovered, self.deep, self.mode_help])
-        # The row's one height is the strut's, beside it: a row with a height of its own puts what
-        # it holds at its top, where this one centres it (Demo network's one line, or the switches
-        # of a mode without the taller listening time).
-        self.options_strut = toga.Box(style=Pack(width=0, height=0))
-        self.options_area = toga.Box(style=Pack(direction=COLUMN, gap=4), children=[
-            toga.Box(style=Pack(direction=ROW, align_items="center"), children=[self.options_strut, self.options_row])])
+        # The options the picked mode uses (on_mode fills the row), and under them, on a line of
+        # its own, what the mode does: the same in every language, at every width. The row is as
+        # high as its tallest option whichever it holds (a box of that height beside it: a row
+        # given a height of its own would put what it holds at its top), so the list under it
+        # stays put as the mode changes.
+        del self.mode_help.style.flex
+        self.mode_help.style.margin_left = 0
+        self.options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
+        tallest = toga.Box(style=Pack(width=0, height=self._tallest(self.deep, self.listen)))
+        self.options_holder = toga.Box(style=Pack(direction=ROW, align_items="center"),
+                                       children=[tallest, self.options_row])
+        self.options_area = toga.Box(style=Pack(direction=COLUMN, gap=4),
+                                     children=[self.options_holder, self.mode_help])
         self.filter_buttons = {
             name: toga.Button("", on_press=lambda widget, name=name, **kwargs: self._pick_filter(name))
             for name, _title in mainview.FILTERS}
@@ -1217,68 +1217,17 @@ class OpenDiscoApp(toga.App):
         return wanted
 
     @staticmethod
-    def _text_width(text) -> float:
-        """About how wide a line of the window's text is, in points: 7 a letter, 13 a Japanese
-        character (measured on GTK's default font; a guess elsewhere)."""
-        wide = i18n.width(text) - len(text)
-        return (len(text) - wide) * 7 + wide * 13
-
-    def _mode_help_lines(self, mode, under=False) -> list:
-        """What a mode does, in lines that fit beside its options (or, under: on a line of its own
-        under them): the room is what the options' words leave of the window's first width (a
-        guess, on the narrow side; the label gives way if it's still too long)."""
-        used = 0
-        if not under:
-            for widget in self._mode_options(mode):
-                used += 118 if widget is self.listen else self._text_width(widget.text) + (
-                    8 if widget is self.listen_label else 60)
-        try:
-            width = int(self.main_window.size.width)
-        except Exception:
-            width = 1250
-        room = max(30, min(200 if under else 110, int((width - 60 - used) / 7)))  # (a Japanese character: 2)
-        return i18n.fill(_(mode[1]), room).split("\n")
-
-    def _fit_options(self):
-        """Desktops: the options row holds the options the picked mode uses (_mode_options), then
-        what the mode does. The row keeps one height (the strut's, beside it), so the list under it
-        stays put when the mode changes: as high as the longest mode's text needs, and what the row
-        holds is centred in it. Where that text would take more than two lines beside the options
-        (Spanish at 1250 points, say), it has a line of its own under them instead, as many lines
-        as the longest mode's there."""
-        if self.options_row is None:
-            return
-        if self.help_lines is None:
-            self.help_lines = max(len(self._mode_help_lines(m)) for m in self.modes)
-            if self.help_lines > 2:
-                self.help_under = True
-                self.help_lines = max(len(self._mode_help_lines(m, under=True)) for m in self.modes)
-                self.mode_help.style.update(text_align="left", margin_left=0)
-                self.options_row.remove(self.mode_help)
-                self.options_area.add(self.mode_help)
-        fixed = self.options_strut.style.height > 0
-        if not fixed:  # once laid out: as high as a switch, or the text if higher
-            height = max((widget.layout.content_height for widget in self.options_row.children), default=0)
-            if height > 0 and self.deep in self.options_row.children:
-                if self.offers_listening:  # and the listening time's box, if a mode shows it
-                    try:
-                        self.listen._impl.rehint()
-                        height = max(height, getattr(self.listen.intrinsic.height, "value",
-                                                     self.listen.intrinsic.height))
-                    except Exception:
-                        pass
-                self.options_strut.style.height = height
-                fixed = True
-        mode = self._selected_mode()
-        lines = self._mode_help_lines(mode, self.help_under)
-        if self.help_under or not fixed:  # (until the row's height is set, the text sets it)
-            lines += [""] * max(0, self.help_lines - len(lines))
-        self.mode_help.text = "\n".join(lines)
-        wanted = self._mode_options(mode) + ([] if self.help_under else [self.mode_help])
-        if wanted != list(self.options_row.children):
-            for child in list(self.options_row.children):
-                self.options_row.remove(child)
-            self.options_row.add(*wanted)
+    def _tallest(*widgets) -> float:
+        """The height of the tallest of some widgets, as each says it needs before any window has
+        laid it out; 0 if none can say."""
+        heights = []
+        for widget in widgets:
+            try:
+                widget._impl.rehint()
+                heights.append(float(getattr(widget.intrinsic.height, "value", widget.intrinsic.height)))
+            except Exception:
+                pass
+        return max(heights, default=0)
 
     def _fit_desktop(self):
         """Once the main window is up: Scan as the button to press, the dots drawn smoothly, and
@@ -1296,7 +1245,6 @@ class OpenDiscoApp(toga.App):
                 self.table._impl.native.SmallImageList.ColorDepth = ColorDepth.Depth32Bit
         except Exception:
             pass  # cosmetic
-        self.loop.call_later(0.2, self._fit_options)  # once laid out: the options row's height set
         for which in ("pane", "drawer"):
             if not self.panes[which]:  # after the first layout has placed the dividers
                 self.loop.call_later(0.3, self._set_collapsed, which, True)
@@ -1796,7 +1744,17 @@ class OpenDiscoApp(toga.App):
             self.discovered.enabled = name != "Quick" and "--demo" not in flags
         if self.listen.value in (20, 45):  # a time set by hand stays
             self.listen.value = 45 if name == "Direct to a device" else 20
-        self._fit_options()
+        if self.options_row is not None:  # desktops: the row holds the options this mode uses
+            wanted = self._mode_options(self._selected_mode())
+            if wanted != list(self.options_row.children):
+                for child in list(self.options_row.children):
+                    self.options_row.remove(child)
+                self.options_row.add(*wanted)
+            # a mode with no options (Demo network): what it does comes first, not under an empty row
+            first = self.options_holder if wanted else self.mode_help
+            if self.options_area.children[0] is not first:
+                self.options_area.remove(first)
+                self.options_area.insert(0, first)
 
     def _args(self) -> list:
         name, _description, flags, needs = self._selected_mode()
