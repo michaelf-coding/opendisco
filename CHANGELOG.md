@@ -8,6 +8,9 @@ and known issues.
 
 ## Unreleased
 
+- **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
+  (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
+  Enter starts it again.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
@@ -68,6 +71,18 @@ and known issues.
   has no login of its own remembered. Passwords are kept encrypted in the macOS Keychain, Windows
   Credential Manager or the desktop keyring, never in a file; settings.json keeps only the labels and
   usernames.
+- **New Ethernet column: each device's wired link speed and duplex, with a ⚠ when the link looks
+  like a bad cable.** It reads like "1G full" or "100M full ⚠". A device's link speed can't be seen
+  from the network by itself, so it's filled in only when something reports it: what the device
+  announces over LLDP or CDP while OpenDisco listens (Probe VLANs, Plug in directly), what Scan from
+  device reads on a device you log in to (its ports' speed and duplex, link drops and CRC errors,
+  and the LLDP neighbours plugged into it), or this computer's own port when it's wired straight to
+  the device. Otherwise it's left blank. New issues flag a port that advertises gigabit but runs
+  at 100 Mb/s (usually a broken pair), 10 Mb/s links, half duplex, a duplex mismatch between the
+  two ends, auto-negotiation turned off, repeated link drops and CRC errors. Details shows each
+  port and the other end, and the Site Report gets an Ethernet links section.
+- **A scan notes when this computer's own wired port is at 100 Mb/s, 10 Mb/s or half duplex**: the
+  quickest bad-cable check there is.
 
 ## 1.8.3 (2026-11-18)
 
