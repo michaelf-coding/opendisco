@@ -296,6 +296,7 @@ class OpenDiscoApp(toga.App):
                 except (NotImplementedError, RuntimeError, ValueError):
                     pass
         self.result = None  # the last finished scan
+        self.shown_key = None  # desktops: the device Details shows (on_select)
         self.demo = None  # demo.Demo while the demo network shows
         self.live_inv = None  # the inventory of the scan that's running
         self.running = False
@@ -1693,22 +1694,6 @@ class OpenDiscoApp(toga.App):
         self._show_sort_arrow()
         self._size_columns(first=True)
 
-    def _reselect_gtk(self, key):
-        """Linux: select the device's row again, once GTK is idle (as the right-click menu does:
-        selecting refreshes Details, and Toga runs GTK's pending events while it does)."""
-        try:
-            from gi.repository import GLib, Gtk
-
-            def select():
-                index = next((i for i, row in enumerate(self.table.data) if getattr(row, "key", None) == key), None)
-                if index is not None and getattr(self.table.selection, "key", None) != key:
-                    self.table._impl.native_table.get_selection().select_path(Gtk.TreePath.new_from_indices([index]))
-                return False
-
-            GLib.idle_add(select)
-        except Exception:
-            pass  # Details still shows the device
-
     # -- talking to the worker thread ------------------------------------------
     def _from_worker(self, fn, *args):
         self.loop.call_soon_threadsafe(fn, *args)
@@ -1873,6 +1858,7 @@ class OpenDiscoApp(toga.App):
         self._show_list()
         self.table.data = []
         self.details.value = self.packets.value = self.wire.value = self.notes.value = ""
+        self.shown_key = None
         self.log.value = f"{time.strftime('%H:%M:%S')}  {self._selected_mode()[0]}: {' '.join(self._args())}\n"
         self.start_button.enabled, self.stop_button.enabled = False, True
         self.export_button.enabled = self.hold_button.enabled = False
@@ -1896,6 +1882,7 @@ class OpenDiscoApp(toga.App):
         self._show_list()
         self.table.data = []
         self.details.value = self.packets.value = self.wire.value = self.notes.value = ""
+        self.shown_key = None
         self.log.value = f"{time.strftime('%H:%M:%S')}  {_(demo.MODE)}: {demo.note()}\n"
         self._finished(self.demo.scan(), None)
         self.status.text = self.demo.status(self.result)
@@ -2025,26 +2012,37 @@ class OpenDiscoApp(toga.App):
             phone.keep_selection(self, selected)
 
     def _reselect(self, key):
-        """After the rows were replaced: the device that was selected, selected again (or none).
-        macOS's table keeps the selected row's position, which can be another device by now, while
-        Details still showed the first: the Device menu would have acted on the other one. Linux's
-        drops the selection with the rows (every filter click replaces them): put back once idle."""
+        """After the rows were replaced: the device that was selected, selected again by its key
+        (or none). macOS's table keeps the selected row's position, which can be another device by
+        now, while Details still showed the first: the Device menu would have acted on the other
+        one. Linux's drops the selection with the rows (every filter click replaces them), and
+        takes it back once GTK is idle (as the right-click menu does: selecting runs the app's
+        handler, and Toga runs GTK's pending events while it does). Selecting it again changes
+        nothing on screen: on_select leaves a device it already shows as it is."""
         if getattr(self.table.selection, "key", None) == key:
             return
         index = next((i for i, row in enumerate(self.table.data) if getattr(row, "key", None) == key), None)
         native = getattr(self.table._impl, "native_table", None)
-        if self.caps["platform"] == "macos" and native is not None:
-            try:
+        try:
+            if self.caps["platform"] == "macos" and native is not None:
                 if index is None:
                     native.deselectAll(None)
                 else:
                     from rubicon.objc import ObjCClass
                     native.selectRowIndexes(ObjCClass("NSIndexSet").indexSetWithIndex(index), byExtendingSelection=False)
-            except Exception:
-                pass
-        elif self.caps["platform"] == "linux" and index is not None:  # (GTK drops the selection with the rows)
-            self._reselect_gtk(key)
-            return
+            elif self.caps["platform"] == "linux" and native is not None and index is not None:
+                from gi.repository import GLib, Gtk
+
+                def select():
+                    at = next((i for i, row in enumerate(self.table.data) if getattr(row, "key", None) == key), None)
+                    if at is not None and getattr(self.table.selection, "key", None) != key:
+                        native.get_selection().select_path(Gtk.TreePath.new_from_indices([at]))
+                    return False
+
+                GLib.idle_add(select)
+                return
+        except Exception:
+            pass
         if getattr(self.table.selection, "key", None) != key:  # where it can't be: Details follows what's selected
             self.on_select(self.table)
 
@@ -2118,6 +2116,13 @@ class OpenDiscoApp(toga.App):
     def on_select(self, widget, **kwargs):
         d = self._selected_device()
         self._update_find_buttons()
+        if d is not None and not self.caps["mobile"]:
+            # Desktops: the device that shows already, selected again (its row was replaced, by a
+            # filter click or as a scan lists more): Details keeps its place, and the Terminal the
+            # session picked in it. (A phone opens the device's page at every tap.)
+            if d.key == self.shown_key:
+                return
+            self.shown_key = d.key
         if d is not None:
             self.details.value = core.render_details(d)
             self._show_packets(d, force=True)
