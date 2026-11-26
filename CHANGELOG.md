@@ -134,7 +134,8 @@ and known issues.
     "8.7.11 (latest: 8.7.25)"). Details and the exports say it as before. Where the dot shows,
     the Status column no longer starts with the red exclamation mark for a known CVE.
   - **A narrow list stays readable**: names keep their width, addresses stay whole, and the list
-    scrolls sideways (on Windows and Linux) before the other columns are cut to nothing.
+    scrolls sideways (on Windows and Linux, where its scroll bar stays in view) before the other
+    columns are cut to nothing.
   - **Fewer columns to start with**: Name, IP, Model, Firmware, Latency, Ethernet and Status. View >
     Columns… switches on the others (VLAN, Vendor, MAC, HTTP, HTTPS, SSH, Uptime, Via) and
     remembers the choice. Every column still sorts by clicking its heading, and exports always

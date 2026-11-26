@@ -1274,6 +1274,9 @@ class OpenDiscoApp(toga.App):
                 self.start_button._impl.native.get_style_context().add_class("suggested-action")
                 from gi.repository import Gtk  # the list scrolls sideways when it's too narrow (Toga: never)
                 self.table._impl.native.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                # and its scroll bars stay in view while there's more to scroll to (GTK's overlay
+                # bars hide until the pointer moves: nothing showed more columns to the right)
+                self.table._impl.native.set_overlay_scrolling(False)
             elif self.caps["platform"] == "windows":  # (256 colours otherwise: ragged edges)
                 from System.Windows.Forms import ColorDepth
                 self.table._impl.native.SmallImageList.ColorDepth = ColorDepth.Depth32Bit
