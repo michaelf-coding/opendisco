@@ -322,6 +322,8 @@ class OpenDiscoApp(toga.App):
         self.close_columns = None  # closes View > Columns… while it's open
         self.options_row = None  # holds the options the picked mode uses (_fit_options)
         self.help_lines = None  # the lines the longest mode's description takes there
+        self.help_under = False  # that description has its own line under the options (_fit_options)
+        self.options_area = None  # the options row, and that line when it's used
         self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
@@ -1091,6 +1093,7 @@ class OpenDiscoApp(toga.App):
         self.listen_label = toga.Label(_("Listen (s)"))
         self.mode_help.style.text_align = "right"
         self.options_row = toga.Box(style=row, children=[self.aliases, self.discovered, self.deep, self.mode_help])
+        self.options_area = toga.Box(style=Pack(direction=COLUMN, gap=4), children=[self.options_row])
         self.filter_buttons = {
             name: toga.Button("", on_press=lambda widget, name=name, **kwargs: self._pick_filter(name))
             for name, _title in mainview.FILTERS}
@@ -1114,7 +1117,7 @@ class OpenDiscoApp(toga.App):
         footer.append(toga.Label(_(COPYRIGHT)))
         return toga.Box(style=Pack(direction=COLUMN, margin=10, gap=8), children=[
             toga.Box(style=row, children=bar),
-            self.options_row,
+            self.options_area,
             filters,
             self.body,
             toga.Box(style=row, children=footer),
@@ -1201,39 +1204,63 @@ class OpenDiscoApp(toga.App):
             wanted += [self.listen_label, self.listen]
         return wanted
 
-    def _mode_help_lines(self, mode) -> list:
-        """What a mode does, in lines that fit beside its options: the room is what the options'
-        words leave of the window's first width, at about 7 points a letter (a guess, on the
-        narrow side; the label gives way if it's still too long)."""
+    @staticmethod
+    def _text_width(text) -> float:
+        """About how wide a line of the window's text is, in points: 7 a letter, 13 a Japanese
+        character (measured on GTK's default font; a guess elsewhere)."""
+        wide = i18n.width(text) - len(text)
+        return (len(text) - wide) * 7 + wide * 13
+
+    def _mode_help_lines(self, mode, under=False) -> list:
+        """What a mode does, in lines that fit beside its options (or, under: on a line of its own
+        under them): the room is what the options' words leave of the window's first width (a
+        guess, on the narrow side; the label gives way if it's still too long)."""
         used = 0
-        for widget in self._mode_options(mode):
-            used += 118 if widget is self.listen else i18n.width(widget.text) * 7 + (
-                8 if widget is self.listen_label else 60)
+        if not under:
+            for widget in self._mode_options(mode):
+                used += 118 if widget is self.listen else self._text_width(widget.text) + (
+                    8 if widget is self.listen_label else 60)
         try:
             width = int(self.main_window.size.width)
         except Exception:
             width = 1250
-        room = max(30, min(110, int((width - 40 - used) / 7.2)))
+        room = max(30, min(200 if under else 110, int((width - 60 - used) / 7)))  # (a Japanese character: 2)
         return i18n.fill(_(mode[1]), room).split("\n")
 
     def _fit_options(self):
         """Desktops: the options row holds the options the picked mode uses (_mode_options), then
-        what the mode does. That text is always as many lines high as the longest mode's (blank
-        ones around a shorter one), so the row keeps one height and the list under it stays put
-        when the mode changes."""
+        what the mode does. The row keeps one height, so the list under it stays put when the mode
+        changes: as high as the longest mode's text needs, which is centred in it. Where that text
+        would take more than two lines beside the options (Spanish at 1250 points, say), it has a
+        line of its own under them instead, as many lines as the longest mode's there."""
         if self.options_row is None:
             return
-        if self.options_row.style.height == "none":  # once laid out: as high as a switch, or the text if higher
-            height = max(widget.layout.content_height for widget in self.options_row.children)
-            if height > 0 and self.deep in self.options_row.children:
-                self.options_row.style.height = height
-        mode = self._selected_mode()
-        wanted = [*self._mode_options(mode), self.mode_help]
         if self.help_lines is None:
             self.help_lines = max(len(self._mode_help_lines(m)) for m in self.modes)
-        lines = self._mode_help_lines(mode)
-        spare = max(0, self.help_lines - len(lines))
-        self.mode_help.text = "\n".join([""] * (spare // 2) + lines + [""] * (spare - spare // 2))
+            if self.help_lines > 2:
+                self.help_under = True
+                self.help_lines = max(len(self._mode_help_lines(m, under=True)) for m in self.modes)
+                self.mode_help.style.update(text_align="left", margin_left=0)
+                self.options_row.remove(self.mode_help)
+                self.options_area.add(self.mode_help)
+        fixed = self.options_row.style.height != "none"
+        if not fixed:  # once laid out: as high as a switch, or the text if higher
+            height = max(widget.layout.content_height for widget in self.options_row.children)
+            if self.offers_listening:  # and the listening time's box, if a mode shows it
+                try:
+                    self.listen._impl.rehint()
+                    height = max(height, getattr(self.listen.intrinsic.height, "value", self.listen.intrinsic.height))
+                except Exception:
+                    pass
+            if height > 0 and self.deep in self.options_row.children:
+                self.options_row.style.height = height
+                fixed = True
+        mode = self._selected_mode()
+        lines = self._mode_help_lines(mode, self.help_under)
+        if self.help_under or not fixed:  # (until the row's height is set, the text sets it)
+            lines += [""] * max(0, self.help_lines - len(lines))
+        self.mode_help.text = "\n".join(lines)
+        wanted = self._mode_options(mode) + ([] if self.help_under else [self.mode_help])
         if wanted != list(self.options_row.children):
             for child in list(self.options_row.children):
                 self.options_row.remove(child)
@@ -1252,6 +1279,7 @@ class OpenDiscoApp(toga.App):
                 self.table._impl.native.SmallImageList.ColorDepth = ColorDepth.Depth32Bit
         except Exception:
             pass  # cosmetic
+        self.loop.call_later(0.2, self._fit_options)  # once laid out: the options row's height set
         for which in ("pane", "drawer"):
             if not self.panes[which]:  # after the first layout has placed the dividers
                 self.loop.call_later(0.3, self._set_collapsed, which, True)
