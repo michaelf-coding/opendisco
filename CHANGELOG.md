@@ -8,6 +8,10 @@ and known issues.
 
 ## Unreleased
 
+- **No more "Every discovery broadcast failed to send" note when devices answered.** On a Mac
+  some broadcasts can fail on one interface while devices still answer discovery (from the
+  others, or the one-by-one probes). The note blamed Local Network access anyway; it now only
+  shows when nothing answered.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in

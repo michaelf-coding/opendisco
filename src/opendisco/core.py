@@ -2776,7 +2776,10 @@ class Scanner:
                 progress(told - start, duration)
 
     def finish_notes(self) -> None:
-        if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0:
+        # Replies prove discovery works (some broadcasts can fail on one interface while others, or the
+        # unicast sweep, still get answers), so the note would only mislead then.
+        answered = any(d.ubnt_packets for d in self.inv.devices.values())
+        if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0 and not answered:
             reason = "; ".join(sorted(set(self.bcast_errors.values())))
             msg = tr("Every discovery broadcast failed to send ({reason}).", reason=reason)
             if platform_name() == "ios":
