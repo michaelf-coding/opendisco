@@ -6,6 +6,24 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **More Ubiquiti gear answers on very wide subnets.** On a subnet too wide to sweep (a /8, say),
+  Ubiquiti gear seen in the ARP table or on the wire that didn't answer the broadcasts is now
+  probed one address at a time, as on a smaller subnet. When it still doesn't answer, "No
+  discovery reply" says why that may be: the device is probably set up with a smaller subnet
+  this computer's address isn't in, and newer firmware ignores discovery from outside its own.
+- **"Wrong subnet" is now "Not on your subnet", a notice rather than a warning.** A device set up
+  for another subnet isn't a fault. It's no longer flagged at all when the scan reached it
+  through a temporary address in its subnet.
+- **"MAC only" instead of "OK".** Gear heard on the wire by its MAC address alone (no ARP or IPv4)
+  was listed as OK although nothing about it had been checked. It now says so, and names the
+  listed device it's probably another interface of when their MACs are close.
+- **Direct to a device lists less noise.** On a port that turns out to be a shared network, gear
+  heard only in other subnets or only by its MAC is left out of the device list (the port's own
+  section still names it). Sniff the wire lists it as before. "Other subnet" no longer says a
+  temporary address was tried when none was.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and
