@@ -126,12 +126,13 @@ and known issues.
     that match both, and a device found through another still shows under it.
   - **A coloured dot beside each name**: red for an error or a known CVE, amber for warnings, blue
     for notices only, green when nothing was found. The Status column still says what it is.
-  - **The device list on the left, the device on the right** (Details and Packets), and a drawer
+  - **The device list on the left, the device on the right** (its page: see below), and a drawer
     along the bottom with the Terminal, On the wire, Scan notes (it was Notes) and the Log. Drag
     either divider to resize; View > Show or hide the device pane, and the drawer, hide them. The
     sizes and what's hidden are remembered.
   - **A shorter Firmware column**: "8.7.11 ↑ 8.7.25" when a newer release is out (it was
-    "8.7.11 (latest: 8.7.25)"). Details and the exports say it as before. Where the dot shows,
+    "8.7.11 (latest: 8.7.25)"). The device's page and the exports say the rest as before. Where
+    the dot shows,
     the Status column no longer starts with the red exclamation mark for a known CVE.
   - **A narrow list stays readable**: names keep their width, addresses stay whole, and the list
     scrolls sideways (on Windows and Linux, where its scroll bar stays in view) before the other
@@ -149,6 +150,27 @@ and known issues.
     the app paints its own dark colours, only when Dark is picked (System is light there), and a
     few parts stay light: column headings, the tabs' strip, tick boxes, drop-down arrows and
     lists, opened menus and the system's dialogs.
+- **A page for each device, beside the list** (Mac, Windows and Linux; phones are as before). It
+  takes the place of the Details and Packets tabs there.
+  - **At the top, always in view**: the device's status dot and name, its model, what it is and
+    who makes it ("Rocket Prism 5AC · airMAX AC access point · Ubiquiti"), its address and MAC,
+    and the buttons used most: Open Web UI, SSH…, Ping, Rescan and Note…. They do what the
+    right-click menu does, and are greyed out when the menu's are.
+  - **Overview**: what's wrong in a sentence ("5 issues: 1 CVE, 2 warnings, 2 notices.") with the
+    most serious issue under it and Show all for the rest, or "No issues found". Then a card
+    each, where the device has something for it, for its firmware (the version, "↑ 8.7.25" when
+    a newer release is out, and Update…), its network (VLAN, how it was seen, Ethernet speed and
+    duplex, latency, uptime, open ports), its radio, each radio link (signal, SNR and CINR, and
+    the capacity beside what was expected, with a bar) and its note. Everything else Details
+    showed is under More details: nothing was dropped.
+  - **Issues**: each finding by itself, the most serious first, with its tag coloured by how
+    serious it is. The count is on the tab ("Issues (5)"). A CVE's name opens its NVD page.
+  - **Tools**: everything the right-click menu offers, as buttons under Connect, Diagnose, Firmware
+    and config, and Record, named and greyed out exactly as the menu has them.
+  - **Packets**: the decoded packets, as before.
+  - The page follows the selected device and keeps its tab and place as a scan or a tool changes
+    what it shows. Its text wraps to the pane's width, narrow or wide, and can be selected and
+    copied. It turns light and dark with the app.
 
 ## 1.8.3 (2026-11-18)
 
