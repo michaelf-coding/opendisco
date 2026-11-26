@@ -95,6 +95,7 @@ and known issues.
 - **Subnets probed per VLAN** is a new setting (`--max-subnets`, default 16). Trunk VLANs and
   Direct probe up to that many of the subnets heard on each VLAN (6 before), and Probe
   discovered networks up to that many discovered ones on each VLAN.
+- **Settings: "Subnets probed per VLAN" is now remembered after you close the app.**
 - **Saved logins (macOS, Windows and Linux).** Settings has a new Saved logins list: add a username
   and password under a label, such as "Office radios", as many as you need. In the login windows (the
   device tools, Open SSH… and Scan from device), a Saved login list above Username fills both fields

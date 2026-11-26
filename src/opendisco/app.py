@@ -90,7 +90,7 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # "saved_logins" / "default_login" Settings' saved logins (their passwords are in the credential store).
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins", *SETTINGS, "update",
                   "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
-                  records.SORT_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
+                  records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
