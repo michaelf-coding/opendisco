@@ -91,6 +91,13 @@ and known issues.
   Direct probe up to that many of the subnets heard on each VLAN (6 before), and Probe
   discovered networks up to that many discovered ones on each VLAN.
 - **Settings: "Subnets probed per VLAN" is now remembered after you close the app.**
+- **Saved logins (macOS, Windows and Linux).** Settings has a new Saved logins list: add a username
+  and password under a label, such as "Office radios", as many as you need. In the login windows (the
+  device tools, Open SSH… and Scan from device), a Saved login list above Username fills both fields
+  with the one you pick. Mark one as the default and it fills the login fields of every device that
+  has no login of its own remembered. Passwords are kept encrypted in the macOS Keychain, Windows
+  Credential Manager or the desktop keyring, never in a file; settings.json keeps only the labels and
+  usernames.
 - **New Ethernet column: each device's wired link speed and duplex, with a ⚠ when the link looks
   like a bad cable.** It reads like "1G full" or "100M full ⚠". A device's link speed can't be seen
   from the network by itself, so it's filled in only when something reports it: what the device
