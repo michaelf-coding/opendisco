@@ -12,8 +12,9 @@ and known issues.
   the command line) probes the subnets of the devices a scan finds outside this computer's own:
   a device at 192.168.5.23 while the computer is on 192.168.1.0/24 gets 192.168.5.0/24 probed
   through a temporary address, with no networks file to edit. Gear found there that is in yet
-  another subnet gets one more round. Self-assigned 169.254.x.x addresses, airMAX's
-  192.168.172.x wireless management address, public addresses and the subnets you scan as
+  another subnet gets one more round. A device whose only address is self-assigned (169.254.x.x,
+  no DHCP) is probed there too. airMAX's 192.168.172.x wireless management address, the extra
+  169.254 address radios with a lease report, public addresses and the subnets you scan as
   targets are left out.
 
 ## 1.8.3 (2026-11-18)

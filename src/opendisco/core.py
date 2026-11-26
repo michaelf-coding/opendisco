@@ -3602,31 +3602,47 @@ def alias_candidates(target: AliasTarget) -> list:
     return [str(ipaddress.IPv4Address(a)) for a in range(last - 4, max(first, last - 40) - 1, -1)]
 
 
-# Probe discovered networks (--discovered) leaves these out: a self-assigned 169.254 address isn't a
-# subnet anyone is on, and every airMAX radio answers on 192.168.172.1, its wireless management
-# address, so an address there reaches nothing the scan hasn't already found.
-DISCOVERED_SKIP = [ipaddress.IPv4Network("169.254.0.0/16"), ipaddress.IPv4Network("192.168.172.0/24")]
+# Probe discovered networks (--discovered): every airMAX radio answers on 192.168.172.1, its
+# wireless management address, and a radio with a lease often still reports a 169.254 address
+# too. Those say nothing about where the radio is. A device whose only address is self-assigned
+# (169.254, no DHCP) is probed in it, though: that's how it's found.
+LINK_LOCAL = ipaddress.IPv4Network("169.254.0.0/16")
+AIRMAX_WIFI_NET = ipaddress.IPv4Network("192.168.172.0/24")
 PRIVATE_NETS = [ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 DISCOVERED_LIMIT = 16  # subnets per scan: each one takes a probing round of its own
 
 
+def subnet_clash(iface: "Iface", net: ipaddress.IPv4Network) -> bool:
+    """Whether this computer's address on iface is in net already, so a temporary address there
+    would put two interfaces in one subnet. A self-assigned 169.254/16 (Windows gives one to
+    every adapter without a lease) doesn't count against a smaller 169.254 block it isn't in:
+    that block's route is the more specific one, so it goes out the interface holding it."""
+    if not iface.network.overlaps(net):
+        return False
+    if iface.network.subnet_of(LINK_LOCAL) and net.subnet_of(LINK_LOCAL) and net.prefixlen > iface.prefix:
+        return ipaddress.IPv4Address(iface.ip) in net
+    return True
+
+
 def discovered_targets(inv: "Inventory", all_ifaces, known=(), routed=(), limit: int = DISCOVERED_LIMIT):
     """Subnets that devices found so far have addresses in and this computer doesn't: the /24 around
-    each address, private ranges only. Left out: subnets that overlap one of this computer's (or one
-    of its kept temporary addresses'), anything already in known (the networks file's targets), and
-    the routed or VPN subnets in routed (scan targets), where a temporary address would take the
-    route away. Returns (targets, how many more there were past limit)."""
-    local = [i.network for i in all_ifaces]
+    each address, private ranges only, plus 169.254 for a device that has no other address. Left
+    out: subnets this computer (or one of its kept temporary addresses) is in, anything already in
+    known (the networks file's targets), and the routed or VPN subnets in routed (scan targets),
+    where a temporary address would take the route away. Returns (targets, how many more there
+    were past limit)."""
     out = []
     for d in sorted_devices(inv):
+        addrs = []
         for ip in d.ips:
             try:
-                addr = ipaddress.IPv4Address(ip)
+                addrs.append(ipaddress.IPv4Address(ip))
             except ValueError:
-                continue
-            net = ipaddress.IPv4Network(f"{ip}/24", strict=False)
-            if (not any(addr in n for n in PRIVATE_NETS) or any(addr in n for n in DISCOVERED_SKIP)
-                    or any(net.overlaps(n) for n in local + list(routed))
+                pass
+        real = [a for a in addrs if any(a in n for n in PRIVATE_NETS) and a not in AIRMAX_WIFI_NET]
+        for addr in real or [a for a in addrs if a in LINK_LOCAL]:
+            net = ipaddress.IPv4Network(f"{addr}/24", strict=False)
+            if (any(subnet_clash(i, net) for i in all_ifaces) or any(net.overlaps(n) for n in routed)
                     or any(addr in t.network for t in known) or any(o.network == net for o in out)):
                 continue
             out.append(AliasTarget(net))
@@ -4209,7 +4225,7 @@ class KeptAddresses:
             busy = set(busy) | {i.ip for i in ifaces}
             lines, vlan_ifaces, authorized = [], None, False
             for net, (ctx, devs) in wanted.items():
-                clash = next((i for i in ifaces if i.ip not in ours and i.network.overlaps(net)), None)
+                clash = next((i for i in ifaces if i.ip not in ours and subnet_clash(i, net)), None)
                 if clash:  # this computer is in that subnet already: nothing to keep
                     continue
                 pinned = ctx.get("alias") if _in_any(ctx.get("alias") or "", [net]) else None
@@ -4284,7 +4300,7 @@ class KeptAddresses:
             ifaces, ours, busy = local_interfaces(), self._ours(), set(busy)
             for net, h in list(self.held.items()):
                 ip, iface, prefix = h["ip"], h["iface"], h["prefix"]
-                clash = next((i for i in ifaces if i.ip not in ours and i.network.overlaps(net)), None)
+                clash = next((i for i in ifaces if i.ip not in ours and subnet_clash(i, net)), None)
                 if clash:
                     self.let_go(net)
                     msgs.append(f"Removed kept {ip}/{prefix} from {iface}: {clash.name} has an address in "
@@ -5447,8 +5463,8 @@ def parse_args(argv=None):
     a.add_argument("--discovered", action="store_true",
                    help="probe the subnets of devices the scan finds outside this computer's subnets: a device "
                         "at 192.168.5.23 while this computer is on 192.168.1.0/24 gets 192.168.5.0/24 probed "
-                        "through a temporary address (private ranges only; not 169.254.x.x or airMAX's "
-                        "192.168.172.x)")
+                        "through a temporary address (private ranges, and 169.254.x.x for a device with no other "
+                        "address; not airMAX's 192.168.172.x)")
     a.add_argument("--networks", default=DEFAULT_NETWORKS_FILE, metavar="FILE",
                    help="networks file (default: the networks.txt next to opendisco.py, or the list that comes "
                         "with the installed app)")

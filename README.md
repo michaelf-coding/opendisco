@@ -858,10 +858,12 @@ let the scan's own findings pick them. A device the scan finds at an address out
 computer's subnets (one that also reports 192.168.5.23 while the computer is on
 192.168.1.0/24, say, or one heard on the wire with `--sniff`) gets its /24 probed through a
 temporary address, the same rounds as above. Gear found that way can be in more subnets
-still, so those get one more round. Left out: public addresses (private ranges only),
-self-assigned 169.254.x.x, airMAX's 192.168.172.x wireless management address (every radio
-has 192.168.172.1), subnets the networks file already lists, and scan targets (routed or VPN
-subnets, where a temporary address would take the route away). At most 16 subnets per scan.
+still, so those get one more round. A self-assigned 169.254.x.x address is probed only when
+it's the device's only address (no DHCP); radios that have a lease often report one as well,
+and that one is ignored. Left out: public addresses (private ranges only), airMAX's
+192.168.172.x wireless management address (every radio has 192.168.172.1), subnets the
+networks file already lists, and scan targets (routed or VPN subnets, where a temporary
+address would take the route away). At most 16 subnets per scan.
 In the app it's the **Probe discovered networks** switch next to Probe listed networks.
 
 **Rounds per interface:**
