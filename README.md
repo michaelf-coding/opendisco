@@ -469,7 +469,8 @@ editor still open over the window.
 ### Settings and updates
 
 **Settings…** (in the app menu on macOS and Linux, and the File menu on Windows; on phones, in
-the title bar) has the language, three switches, all on until turned off, and two lists:
+the title bar) has the language, three switches, all on until turned off, Saved logins
+(desktops) and two lists:
 - **Language:** System (the default), English, Español, Português (Brasil) or 日本語 (see
   [Languages](#languages)). A change takes effect the next time OpenDisco opens.
 - **Check for OpenDisco updates when opening:** asks OpenDisco's update server on the Git Box for
@@ -492,6 +493,15 @@ the title bar) has the language, three switches, all on until turned off, and tw
 - **Check firmware versions during scans:** asks Ubiquiti's firmware server for the latest
   release of each device's firmware while the scan runs, for the Firmware column (see
   [Firmware versions and latency](#firmware-versions-and-latency)).
+- **Saved logins** (macOS, Windows, Linux): usernames and passwords for the login windows, each
+  under a label (Office radios, say), with **Add…**, **Edit…** and **Remove**. The login windows
+  (the device tools, Open SSH… and Scan from device) show a **Saved login** list above Username
+  that fills both fields with the one picked. One of them can be the **default**: it fills the login
+  fields of any device with no login of its own remembered. The passwords are kept in the same
+  credential store as remembered logins (see [Device tools over SSH](#device-tools-over-ssh)),
+  never in a file; settings.json keeps only the labels and usernames. Where there's no
+  credential store, nothing can be saved. The demo network brings its own, Demo network
+  (demo / demo), and leaves yours as they were.
 - **Also sweep these subnets** (every platform, phones included): routed or VPN subnets that
   every scan also probes with UBNT discovery, so gear there turns up from here. A subnet or an
   address a line, and `#` starts a comment. Each line is checked when it's saved: up to 8,192
@@ -1400,7 +1410,7 @@ Linux one inside containers, so nothing big ends up in iCloud. Finished installe
 | `src/opendisco/phone.py`, `phone_android.py`, `phone_ios.py` | The phone screens, shared by Android and iPhone/iPad, and each one's native parts |
 | `src/opendisco/terminal.py` | The Terminal tab: SSH and ping sessions |
 | `src/opendisco/devicetools.py`, `devicegui.py`, `phonetools.py` | The device tools over SSH (firmware, config backups and uploads, Reboot, Locate, login, Scan from device) and their windows on desktops and phones |
-| `src/opendisco/sshrun.py`, `phonessh.py`, `sshcommon.py`, `credstore.py` | SSH for the device tools (the computer's `ssh` and `scp`; asyncssh on phones and on a Linux system without them; what both share: the login, result and error) and remembered logins in the system's credential store |
+| `src/opendisco/sshrun.py`, `phonessh.py`, `sshcommon.py`, `credstore.py`, `savedlogins.py` | SSH for the device tools (the computer's `ssh` and `scp`; asyncssh on phones and on a Linux system without them; what both share: the login, result and error), remembered logins in the system's credential store, and Settings' saved logins |
 | `src/opendisco/vulns.py` | The CVE check and its updates from the NVD and Ubiquiti's advisories |
 | `src/opendisco/health.py` | Each device's latest firmware, and latency |
 | `src/opendisco/linkhealth.py` | airMAX link health: airOS's `mca-status` and `wstalist` read, the weak links flagged, Details' Link section and the exports' part |
