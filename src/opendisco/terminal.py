@@ -47,9 +47,12 @@ def plain(data: bytes) -> bytes:
 if IS_WINDOWS:
     try:  # a real console (ConPTY) for each session
         from winpty import PtyProcess as WinPty
+        from winpty import WinptyError
     except ImportError:
         WinPty = None
+        WinptyError = OSError
 else:
+    WinptyError = OSError
     import fcntl
     import pty
     import termios
@@ -170,6 +173,20 @@ def may_type(passwords, who, typed: dict, limit: int) -> bool:
     return names.index(who) >= names.index(last) or passwords[who] == passwords[last]
 
 
+def ignore_console_ctrl_c() -> None:
+    """Windows: keep Ctrl+C typed in a session from closing the app. pywinpty gives the app a hidden
+    console of its own for the pseudo-consoles, and Ctrl+C in a session can reach the app through
+    it as well as the program: by default that ends the app (or raises KeyboardInterrupt in it). The
+    app ignores it instead. The C runtime's handler does that, not SetConsoleCtrlHandler(NULL), so
+    the programs the sessions run still get their Ctrl+C. Only the main thread can set it, which is
+    where sessions start."""
+    for name in ("SIGINT", "SIGBREAK"):
+        try:
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+        except (AttributeError, ValueError, OSError):  # (no SIGBREAK, or not on the main thread)
+            pass
+
+
 def _take_terminal():  # runs in the child between fork and exec, so nothing that imports or allocates
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)  # so ssh can read the password from its terminal
 
@@ -197,6 +214,7 @@ class Session:
         env = dict(os.environ, TERM="xterm-256color")
         rows, cols = self.size
         if IS_WINDOWS:
+            ignore_console_ctrl_c()
             self.proc = WinPty.spawn(self.argv, dimensions=(rows, cols), env=env)
         else:
             master, slave = pty.openpty()
@@ -274,7 +292,7 @@ class Session:
                 self.proc.write(data.decode("utf-8", "replace"))
             elif self.fd is not None:
                 os.write(self.fd, data)
-        except (OSError, EOFError):
+        except (OSError, EOFError, WinptyError):  # (pywinpty: it ended between the check and the write)
             pass
 
     def type(self, data: bytes) -> None:
@@ -292,7 +310,10 @@ class Session:
         if not self.alive:
             return
         if IS_WINDOWS:
-            self.proc.setwinsize(rows, cols)
+            try:
+                self.proc.setwinsize(rows, cols)
+            except WinptyError:  # it just ended
+                pass
         elif self.fd is not None:
             self._set_size(self.fd)  # the program gets SIGWINCH
 
@@ -308,7 +329,10 @@ class Session:
         if not self.alive:
             return
         if IS_WINDOWS:
-            self.proc.terminate(force=True)
+            try:
+                self.proc.terminate(force=True)
+            except (OSError, WinptyError):  # it just ended
+                pass
             return
         try:
             os.killpg(self.proc.pid, signal.SIGHUP)  # its own session, so the whole group
