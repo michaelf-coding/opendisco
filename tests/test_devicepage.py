@@ -122,6 +122,15 @@ class Issues(unittest.TestCase):
     def test_an_unknown_level_counts_as_a_warning(self):
         self.assertEqual(devicepage.issue_summary(device(issues=[("loud", "X", "x")])), "1 issue: 1 warning.")
 
+    def test_a_findings_level_is_the_status_dots(self):
+        from opendisco import mainview
+        self.assertIs(devicepage.issue_level, mainview.issue_level)
+        for issues, cves in (([NOTE], None), ([NOTE, WARN], None), ([ERROR, NOTE], None), ([CVE], [object()]),
+                             ([("loud", "X", "x")], None), ([], None)):
+            d = device(issues=issues, cves=cves)
+            worst = max(("ok", *(devicepage.issue_level(issue) for issue in issues)), key=core.LEVEL_ORDER.index)
+            self.assertEqual(mainview.dot_level(d), worst, issues)
+
     def test_most_serious_first_and_the_scanners_order_within_a_level(self):
         d = device(issues=[NOTE, WARN, ("warn", "ETH-CRC", "CRC errors."), CVE, ERROR])
         self.assertEqual([issue[1] for issue in devicepage.ordered_issues(d)],
@@ -139,10 +148,13 @@ class Issues(unittest.TestCase):
 
     def test_a_cve_is_opened_by_its_id_alone(self):
         # the page makes each CVE's name a button and says its id; the app builds the address
-        self.assertIn(r"CVE = /\bCVE-\d{4}-\d{4,}\b/g", devicepage._SCRIPT)
-        self.assertTrue(devicepage.CVE_ID.fullmatch("CVE-2026-21639"))
+        self.assertIn(r"CVE = /\bCVE-[0-9]{4}-[0-9]{4,10}\b/g", devicepage._SCRIPT)
+        for cve in ("CVE-2026-21639", "CVE-1999-0001", "CVE-2026-1234567890"):
+            self.assertTrue(devicepage.CVE_ID.fullmatch(cve), cve)
         for other in ("CVE-2026-21639/../x", "cve-2026-21639", "CVE-26-1", "https://example.invalid/",
-                      "CVE-2026-21639\n", " CVE-2026-21639", "CVE-2026-21639?x=1", "javascript:alert(1)"):
+                      "CVE-2026-21639\n", " CVE-2026-21639", "CVE-2026-21639?x=1", "javascript:alert(1)",
+                      "CVE-2026-12345678901",  # longer than an id gets
+                      "CVE-２０２６-21639", "CVE-2026-２１６３９", "CVE-٢٠٢٦-21639"):  # digits, but not plain ones
             self.assertIsNone(devicepage.CVE_ID.fullmatch(other), other)
 
     def test_no_issues_is_an_empty_list_and_the_page_says_so(self):
@@ -420,8 +432,12 @@ class Page(Demo):
         self.assertIn("<html>", devicepage.page_html(dark=False))
 
 
+TAKE = "typeof take === 'function' ? take() : null"
+
+
 class Pane(unittest.TestCase):
-    """The web view's side of it, with a made-up web view: what's sent, and what its clicks do."""
+    """The web view's side of it, with a made-up web view: what's sent, what its clicks do, and
+    what happens when the page goes away or never comes up."""
 
     class Answer:
         """What a web view gives back for some JavaScript: awaited for its value, or let go."""
@@ -434,17 +450,23 @@ class Pane(unittest.TestCase):
             yield
 
     class View:
+        """A web view whose page is up (unless up is False), answering what the real page would."""
+
         def __init__(self, **kwargs):
-            self.ran, self.outbox = [], []
+            self.ran, self.outbox, self.loads, self.up, self.breaks = [], [], [], True, False
 
         def set_content(self, url, content):
-            self.url, self.content = url, content
+            self.loads.append((url, content))
 
         def evaluate_javascript(self, code):
             self.ran.append(code)
+            if self.breaks:
+                raise RuntimeError("the web view is gone")
             if code == "typeof take":
-                return Pane.Answer("function")
-            if code == "take()":
+                return Pane.Answer("function" if self.up else "undefined")
+            if code == TAKE:
+                if not self.up:
+                    return Pane.Answer(None)
                 said, self.outbox = json.dumps(self.outbox), []
                 return Pane.Answer(said)
             return Pane.Answer(None)
@@ -452,15 +474,18 @@ class Pane(unittest.TestCase):
     def setUp(self):
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
+        self.kept = devicepage.LOAD_WITHIN
 
     def tearDown(self):
+        devicepage.LOAD_WITHIN = self.kept
         self.loop.close()
         asyncio.set_event_loop(None)
 
     def pane(self, **kwargs):
-        self.said = []
+        self.said, self.logged, self.gave_up = [], [], []
         toga = SimpleNamespace(WebView=self.View)
-        return devicepage.Pane(toga, lambda **style: style, lambda kind, name: self.said.append((kind, name)), **kwargs)
+        return devicepage.Pane(toga, lambda **style: style, lambda *said: self.said.append(said),
+                               log=self.logged.append, failed=lambda: self.gave_up.append(True), **kwargs)
 
     def run_pump(self, pane, seconds=0.5):
         async def run():
@@ -474,6 +499,11 @@ class Pane(unittest.TestCase):
 
     def shows(self, pane):
         return [json.loads(code[5:-1]) for code in pane.view.ran if code.startswith("show(")]
+
+    def test_the_page_is_loaded_once_at_its_own_address(self):
+        pane = self.pane()
+        self.assertEqual([url for url, _content in pane.view.loads], ["https://device.invalid/"])
+        self.assertIn("<script nonce=", pane.view.loads[0][1])
 
     def test_only_what_changed_is_sent(self):
         pane = self.pane()
@@ -495,25 +525,34 @@ class Pane(unittest.TestCase):
         self.assertEqual(self.shows(pane), [{"key": "a", "head": "one"}])
         self.assertIn('pick("issues")', pane.view.ran)
 
-    def test_clicks_reach_the_app_and_anything_else_is_dropped(self):
+    def test_clicks_reach_the_app_with_the_device_they_were_for(self):
         pane = self.pane()
         pane.wanted = {"key": "a"}
-        pane.view.outbox = [["act", "ping"], ["cve", "CVE-2026-21639"], "act", ["act"], ["act", 5], {"act": "ping"}]
+        pane.view.outbox = [["act", "ping", "a"], ["cve", "CVE-2026-21639", "a"], ["act", "hide", "another device"]]
         self.run_pump(pane, 0.3)
-        self.assertEqual(self.said, [("act", "ping"), ("cve", "CVE-2026-21639")])
+        self.assertEqual(self.said, [("act", "ping", "a"), ("cve", "CVE-2026-21639", "a"),
+                                     ("act", "hide", "another device")])  # (the app drops the last: not the one selected)
+
+    def test_anything_else_the_page_says_is_dropped(self):
+        pane = self.pane()
+        pane.wanted = {"key": "a"}
+        pane.view.outbox = ["act", ["act"], ["act", "ping"], ["act", 5, "a"], {"act": "ping"}, ["act", "ping", "a", "more"],
+                            None, [["act", "ping", "a"]]]
+        self.run_pump(pane, 0.3)
+        self.assertEqual(self.said, [])
 
     def test_the_page_is_not_asked_for_clicks_while_no_device_shows(self):
         pane = self.pane()
         pane.wanted = {"key": "", "empty": "Select a device to see its details"}
         self.run_pump(pane, 0.5)
-        self.assertNotIn("take()", pane.view.ran)
+        self.assertNotIn(TAKE, pane.view.ran)
         self.assertFalse(pane.pumping)
 
     def test_the_page_is_not_asked_for_clicks_while_the_pane_is_hidden(self):
         pane = self.pane(showing=lambda: False)
         pane.wanted = {"key": "a", "head": "one"}
         self.run_pump(pane, 0.5)
-        self.assertNotIn("take()", pane.view.ran)
+        self.assertNotIn(TAKE, pane.view.ran)
         self.assertEqual(self.shows(pane), [{"key": "a", "head": "one"}])  # (it's still kept up to date)
 
     def test_the_tick_comes_about_once_a_second(self):
@@ -529,6 +568,104 @@ class Pane(unittest.TestCase):
         pane.set_theme(False)
         pane.set_theme(True)
         self.assertEqual(pane.view.ran, ["theme(true)"])
+
+    def test_a_page_that_goes_away_is_loaded_again_and_sent_everything_again(self):
+        pane = self.pane()
+        pane.wanted = {"key": "a", "head": "one", "tools": "two"}
+        self.run_pump(pane, 0.3)
+        self.assertEqual(len(pane.view.loads), 1)
+        pane.view.up = False  # the view started over: an empty page, which answers null
+        self.run_pump(pane, 0.3)
+        self.assertEqual(len(pane.view.loads), 2)
+        self.assertFalse(pane.ready)
+        self.assertEqual(len(self.logged), 1)
+        self.assertIn("loading it again", self.logged[0])
+        pane.view.up = True  # the page loaded again comes up
+        self.run_pump(pane, 0.3)
+        self.assertTrue(pane.ready)
+        self.assertEqual(self.shows(pane)[-1], {"key": "a", "head": "one", "tools": "two"})  # all of it, again
+        self.assertEqual(self.gave_up, [])
+        self.assertEqual(pane.failures, 0)
+
+    def test_an_error_from_the_web_view_does_not_end_the_asking(self):
+        pane = self.pane()
+        pane.wanted = {"key": "a", "head": "one"}
+        self.run_pump(pane, 0.3)
+        pane.view.breaks = True
+        self.run_pump(pane, 0.3)
+        self.assertEqual(len(pane.view.loads), 2)  # taken as gone: loaded again
+        pane.view.breaks = False
+        self.run_pump(pane, 1.3)
+        self.assertTrue(pane.ready)
+        pane.view.outbox = [["act", "ping", "a"]]
+        self.run_pump(pane, 0.3)
+        self.assertEqual(self.said, [("act", "ping", "a")])
+
+    def test_a_page_that_never_comes_up_is_given_up_on_once(self):
+        devicepage.LOAD_WITHIN = 0.05
+        pane = self.pane()
+        pane.view.up = False
+        pane.wanted = {"key": "a", "head": "one"}
+        self.run_pump(pane, 1.2)
+        self.assertEqual(self.gave_up, [True])
+        self.assertTrue(pane.dead)
+        self.assertEqual(len(pane.view.loads), 1 + devicepage.RELOADS)
+        self.assertIn("as text", self.logged[-1])
+        asked = len(pane.view.ran)
+        pane.show({"key": "b", "head": "two"})  # nothing more is asked of it
+        self.run_pump(pane, 0.3)
+        self.assertEqual(len(pane.view.ran), asked)
+        self.assertEqual(self.gave_up, [True])
+
+    def test_navigation_is_refused_where_the_web_view_asks(self):
+        class Asking(self.View):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self._impl = SimpleNamespace(_allowed_url=None)
+                self.on_navigation_starting = None
+
+            def set_content(self, url, content):
+                super().set_content(url, content)
+                self._impl._allowed_url = "about:blank"  # (as Toga's Windows web view leaves it)
+
+        self.said, self.logged, self.gave_up = [], [], []
+        pane = devicepage.Pane(SimpleNamespace(WebView=Asking), lambda **style: style, lambda *said: None)
+        for url in ("https://example.invalid/", "https://device.invalid/", "about:blank", "file:///etc/passwd", None):
+            self.assertIs(pane.view.on_navigation_starting(pane.view, url=url), False, url)
+        pane.wanted = {"key": "a"}
+        self.run_pump(pane, 0.3)
+        self.assertIsNone(pane.view._impl._allowed_url)  # once it's up, the leave its loading had is gone
+
+    def test_navigation_is_left_alone_where_the_web_view_cannot_ask(self):
+        class Linux(self.View):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self._impl = SimpleNamespace(SUPPORTS_ON_NAVIGATION_STARTING=False)
+
+        pane = devicepage.Pane(SimpleNamespace(WebView=Linux), lambda **style: style, lambda *said: None)
+        self.assertFalse(hasattr(pane.view, "on_navigation_starting"))  # (setting it there only prints a notice)
+
+
+class Terminal(unittest.TestCase):
+    """The Terminal's part in a device being selected again: it leaves what shows alone."""
+
+    def test_shown_again_for_the_same_device_it_stays_as_it_is(self):
+        from opendisco import terminal
+
+        asked = []
+        pane = object.__new__(terminal.TerminalPane)  # (its own making needs Toga: only what show_device uses)
+        pane.sessions, pane.order, pane.ready, pane.pending, pane.device = {}, [], True, [], None
+        pane.view = SimpleNamespace(evaluate_javascript=asked.append)
+        pane.show_device("a", "10.60.12.11")
+        self.assertEqual(len(asked), 1)
+        self.assertIn("10.60.12.11", asked[0])
+        pane.show_device("a", "10.60.12.11")  # its row was replaced under the selection
+        pane.show_device("a", "10.60.12.11")
+        self.assertEqual(len(asked), 1)
+        pane.show_device("b", "10.60.12.12")
+        self.assertEqual(len(asked), 2)
+        pane.show_device("a", "10.60.12.11")  # another device and back: shown for it again
+        self.assertEqual(len(asked), 3)
 
 
 if __name__ == "__main__":

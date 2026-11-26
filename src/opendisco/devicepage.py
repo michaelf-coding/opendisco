@@ -29,6 +29,7 @@ import asyncio
 import json
 import re
 import secrets
+import time
 
 from opendisco import core, linkhealth, mainview, records, vulns
 from opendisco.i18n import N_, _, tr
@@ -81,8 +82,9 @@ def action_groups(actions=None) -> list:
 
 # -- the header ----------------------------------------------------------------------------
 def title(d) -> str:
-    """What the header calls the device: its name, else its model, address or MAC."""
-    return d.name or d.model or d.ip or d.mac or "?"
+    """What the header calls the device: its name, else its model, address or MAC (as the reports
+    name a device: records' own rule)."""
+    return records._who(d)
 
 
 def role(d) -> str:
@@ -105,12 +107,7 @@ def subtitle(d) -> str:
 
 
 # -- the issues ----------------------------------------------------------------------------
-def issue_level(issue) -> str:
-    """How serious a finding is: its own level, or "error" for known CVEs (the red dot's rule)."""
-    level, tag = issue[0], issue[1]
-    if tag == "CVE":
-        return "error"
-    return level if level in core.LEVEL_ORDER else "warn"
+issue_level = mainview.issue_level  # how serious a finding is: the status dot's own rule
 
 
 def ordered_issues(d) -> list:
@@ -248,7 +245,9 @@ def cards(d, state: dict | None = None) -> list:
 
 
 # -- what the page is given: data, never markup --------------------------------------------
-CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}")  # what the page may name for the app to open (core.issue_links' own form)
+# What the page may name for the app to open: a CVE's id and nothing else (plain digits, and no
+# longer than CVE ids get), which the app then builds the NVD address from
+CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,10}", re.ASCII)
 
 
 def _issue(issue) -> dict:
@@ -388,7 +387,7 @@ pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere;
 """
 
 _SCRIPT = """
-const outbox = [], LEVELS = {error: 1, warn: 1, note: 1, ok: 1}, CVE = /\\bCVE-\\d{4}-\\d{4,}\\b/g;
+const outbox = [], LEVELS = {error: 1, warn: 1, note: 1, ok: 1}, CVE = /\\bCVE-[0-9]{4}-[0-9]{4,10}\\b/g;
 let key = '', T = {};
 // Everything shown is put in as text (textContent, append of strings): nothing is ever parsed as markup.
 function el(tag, cls, text) {
@@ -542,9 +541,9 @@ function show(m) {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-tab],[data-act],[data-cve]');
   if (!b || b.disabled) return;
-  if (b.dataset.tab) pick(b.dataset.tab);
-  else if (b.dataset.act) outbox.push(['act', b.dataset.act]);
-  else outbox.push(['cve', b.dataset.cve]);
+  if (b.dataset.tab) pick(b.dataset.tab);  // (said with the device the page shows: the click was for that one)
+  else if (b.dataset.act) outbox.push(['act', b.dataset.act, key]);
+  else outbox.push(['cve', b.dataset.cve, key]);
 });
 // the web view's own menu (Reload, Back) has no use here: only the one for a selection, to copy it
 document.addEventListener('contextmenu', e => { if (!String(getSelection())) e.preventDefault(); });
@@ -572,28 +571,41 @@ def page_html(dark: bool = False) -> str:
 
 
 # -- the web view --------------------------------------------------------------------------
+ROOT = "https://device.invalid/"  # the page's own address: nothing is ever fetched from it
 POLL = 0.15  # seconds between asking the page for its clicks, while it shows a device
 TICK = 1.0  # seconds between on_tick calls, for what changes with no word to the app (a tool that's busy)
+ANSWER_WITHIN = 5.0  # seconds the page has to answer a question
+LOAD_WITHIN = 15.0  # seconds a page loaded has to come up
+RELOADS = 2  # times in a row the page is loaded again before the pane gives up
 
 
 class Pane:
     """The device page's web view. show() gives it what to show (model()), of which only what
     changed is sent, so a refresh leaves the tab, the scrolling and a selection alone. said(kind,
-    name) is called for each click the page reports: ("act", an action's name) or ("cve", a CVE's
-    id); the app checks both against what it knows. on_tick() is called about once a second while
-    a device shows; showing() says whether the pane is in view (hidden, its page isn't asked for
-    clicks it can't have had)."""
+    name, key) is called for each click the page reports: ("act", an action's name) or ("cve", a
+    CVE's id), with the key of the device the page showed then; the app checks all three against
+    what it knows. on_tick() is called about once a second while a device shows; showing() says
+    whether the pane is in view (hidden, its page isn't asked for clicks it can't have had).
 
-    def __init__(self, toga, Pack, said, on_tick=None, showing=None, dark: bool = False):
-        self.said, self.on_tick, self.showing = said, on_tick, showing
+    The page can go away under the app (the web view's process ends, the view starts over): when
+    it stops answering, it's loaded again and everything is sent again, with a line for the Log
+    (log). When it won't come up at all (a web view that can't run script), failed() is called,
+    once, and the pane does nothing more: the app shows the device as text instead."""
+
+    def __init__(self, toga, Pack, said, on_tick=None, showing=None, dark: bool = False, log=None, failed=None):
+        self.said, self.on_tick, self.showing, self.log, self.failed = said, on_tick, showing, log, failed
         self.dark = dark
         self.ready = False  # the page has loaded
         self.wanted: dict = {}  # what the page is to show
         self.shown: dict = {}  # what it shows
         self.calls: list = []  # JavaScript to run once the page is ready
         self.pumping = False
+        self.dead = False  # it never came up: given up on (failed() was called)
+        self.failures = 0  # times in a row it stopped answering, or didn't come up
+        self.since = 0.0  # when the page was last loaded
         self.view = toga.WebView(style=Pack(flex=1))
-        self.view.set_content("https://device.invalid/", page_html(dark))
+        self._refuse_navigation()
+        self._load()
 
     def show(self, wanted: dict) -> None:
         self.wanted = wanted
@@ -608,6 +620,51 @@ class Pane:
         if dark != self.dark:
             self.dark = dark
             self._js(as_script("theme", bool(dark)))
+
+    def _refuse_navigation(self) -> None:
+        """The page never goes to another address: where the web view asks before it navigates
+        (Toga's does on Windows and macOS, not on Linux), the answer is always no. Its own
+        loading isn't asked about."""
+        try:
+            if getattr(self.view._impl, "SUPPORTS_ON_NAVIGATION_STARTING", True):
+                self.view.on_navigation_starting = lambda widget, url=None, **kwargs: False
+        except Exception:
+            pass  # (a Toga without the handler: the page's policy and its lack of links still hold)
+
+    def _load(self) -> None:
+        """Load the page (again): nothing is shown or sent yet."""
+        self.ready, self.shown, self.since = False, {}, time.monotonic()
+        self.view.set_content(ROOT, page_html(self.dark))
+
+    def _loaded(self) -> None:
+        """The page is up: from here on nothing more may load in the view. (Toga's Windows web view
+        goes on allowing every navigation after content was set as a string: that leave is taken
+        back, so the handler above is asked.)"""
+        self.ready, self.failures = True, 0
+        try:
+            if getattr(self.view._impl, "_allowed_url", None) is not None:
+                self.view._impl._allowed_url = None
+        except Exception:
+            pass
+        self._send()
+        for code in self.calls:
+            self.view.evaluate_javascript(code)
+        self.calls.clear()
+
+    def _lost(self, why: str) -> None:
+        """The page stopped answering, or didn't come up: load it again and send everything again;
+        after RELOADS of those in a row, give up and say so (failed)."""
+        self.failures += 1
+        if self.failures > RELOADS:
+            self.dead = True
+            if self.log:
+                self.log(f"The device page's web view doesn't run its page ({why}): showing the device as text.")
+            if self.failed:
+                self.failed()
+            return
+        if self.failures == 1 and self.log:
+            self.log(f"The device page stopped answering ({why}): loading it again.")
+        self._load()
 
     def _send(self) -> None:
         if not self.ready:
@@ -625,38 +682,56 @@ class Pane:
             self._start_pump()
 
     def _start_pump(self) -> None:
-        if not self.pumping:
+        if not self.pumping and not self.dead:
             self.pumping = True
             asyncio.get_event_loop().create_task(self._pump())
 
+    async def _ask(self, code: str):
+        """What the page answers to some JavaScript, within ANSWER_WITHIN seconds (a page that's
+        gone may never answer)."""
+        async def answer():
+            return await self.view.evaluate_javascript(code)
+
+        return await asyncio.wait_for(answer(), ANSWER_WITHIN)
+
     async def _pump(self) -> None:
         """Until the page has loaded, wait for it; then send what's wanted, and while a device
-        shows, ask for the page's clicks every POLL seconds and call on_tick every TICK."""
+        shows, ask for the page's clicks every POLL seconds and call on_tick every TICK. A page
+        that stops answering is loaded again (_lost); no error ends this."""
         since = 0.0
         try:
-            while True:
-                if not self.ready:
-                    self.ready = str(await self.view.evaluate_javascript("typeof take")) == "function"
+            while not self.dead:
+                try:
                     if not self.ready:
-                        await asyncio.sleep(0.1)
+                        if str(await self._ask("typeof take")) == "function":
+                            self._loaded()
+                        elif time.monotonic() - self.since > LOAD_WITHIN:
+                            self._lost("it didn't come up")
+                        else:
+                            await asyncio.sleep(0.1)
                         continue
-                    self._send()
-                    for code in self.calls:
-                        self.view.evaluate_javascript(code)
-                    self.calls.clear()
-                if not self.wanted.get("key"):  # the hint has nothing to click
-                    return  # (show() starts this again)
-                if self.showing and not self.showing():
-                    await asyncio.sleep(TICK)
+                    if not self.wanted.get("key"):  # the hint has nothing to click
+                        return  # (show() starts this again)
+                    if self.showing and not self.showing():
+                        await asyncio.sleep(TICK)
+                        continue
+                    raw = await self._ask("typeof take === 'function' ? take() : null")
+                    if raw is None or str(raw) in ("None", "null", ""):
+                        self._lost("its page is gone")  # the view started over: an empty page answers null
+                        continue
+                    for item in json.loads(str(raw)):
+                        if isinstance(item, list) and len(item) == 3 and all(isinstance(x, str) for x in item):
+                            self.said(*item)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # the view itself failed, or took too long: the page is taken as gone
+                    self._lost(type(e).__name__)
+                    await asyncio.sleep(1.0)
                     continue
-                raw = await self.view.evaluate_javascript("take()")
-                for item in json.loads(str(raw) if raw else "[]"):
-                    if isinstance(item, list) and len(item) == 2 and all(isinstance(x, str) for x in item):
-                        self.said(item[0], item[1])
                 await asyncio.sleep(POLL)
                 since += POLL
                 if since >= TICK and self.on_tick:
                     since = 0.0
                     self.on_tick()
-        finally:  # (ended by an error too: the next show() starts it again)
+        finally:  # (the next show() starts it again, unless it gave up)
             self.pumping = False
