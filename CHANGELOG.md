@@ -6,6 +6,16 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Probe discovered networks.** A new switch next to Probe listed networks (`--discovered` on
+  the command line) probes the subnets of the devices a scan finds outside this computer's own:
+  a device at 192.168.5.23 while the computer is on 192.168.1.0/24 gets 192.168.5.0/24 probed
+  through a temporary address, with no networks file to edit. Gear found there that is in yet
+  another subnet gets one more round. Self-assigned 169.254.x.x addresses, airMAX's
+  192.168.172.x wireless management address, public addresses and the subnets you scan as
+  targets are left out.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and

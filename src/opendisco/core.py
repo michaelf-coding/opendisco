@@ -3602,6 +3602,37 @@ def alias_candidates(target: AliasTarget) -> list:
     return [str(ipaddress.IPv4Address(a)) for a in range(last - 4, max(first, last - 40) - 1, -1)]
 
 
+# Probe discovered networks (--discovered) leaves these out: a self-assigned 169.254 address isn't a
+# subnet anyone is on, and every airMAX radio answers on 192.168.172.1, its wireless management
+# address, so an address there reaches nothing the scan hasn't already found.
+DISCOVERED_SKIP = [ipaddress.IPv4Network("169.254.0.0/16"), ipaddress.IPv4Network("192.168.172.0/24")]
+PRIVATE_NETS = [ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+DISCOVERED_LIMIT = 16  # subnets per scan: each one takes a probing round of its own
+
+
+def discovered_targets(inv: "Inventory", all_ifaces, known=(), routed=(), limit: int = DISCOVERED_LIMIT):
+    """Subnets that devices found so far have addresses in and this computer doesn't: the /24 around
+    each address, private ranges only. Left out: subnets that overlap one of this computer's (or one
+    of its kept temporary addresses'), anything already in known (the networks file's targets), and
+    the routed or VPN subnets in routed (scan targets), where a temporary address would take the
+    route away. Returns (targets, how many more there were past limit)."""
+    local = [i.network for i in all_ifaces]
+    out = []
+    for d in sorted_devices(inv):
+        for ip in d.ips:
+            try:
+                addr = ipaddress.IPv4Address(ip)
+            except ValueError:
+                continue
+            net = ipaddress.IPv4Network(f"{ip}/24", strict=False)
+            if (not any(addr in n for n in PRIVATE_NETS) or any(addr in n for n in DISCOVERED_SKIP)
+                    or any(net.overlaps(n) for n in local + list(routed))
+                    or any(addr in t.network for t in known) or any(o.network == net for o in out)):
+                continue
+            out.append(AliasTarget(net))
+    return out[:limit], max(0, len(out) - limit)
+
+
 def sudo_uses_touch_id() -> bool:
     """True when this Mac's sudo accepts Touch ID (pam_tid enabled in /etc/pam.d)."""
     if platform_name() != "macos":
@@ -4042,6 +4073,16 @@ def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts
             if made:
                 mgr.destroy_vlan(made, link.parent, link.vlan)
     return result
+
+
+def merge_alias_results(into: dict, other: dict) -> None:
+    """Add a later run_alias_rounds' result to an earlier one's."""
+    into["arp"].update(other.get("arp", {}))
+    for ip, ctx in other.get("ctx", {}).items():
+        into["ctx"].setdefault(ip, ctx)
+    into["skipped"] += [n for n in other.get("skipped", []) if n not in into["skipped"]]
+    into["probed"] += [n for n in other.get("probed", []) if n not in into["probed"]]
+    into["tftp"] |= other.get("tftp", set())
 
 
 def hold_aliases(mgr: AliasManager, inv: Inventory, log) -> None:
@@ -5403,6 +5444,11 @@ def parse_args(argv=None):
                    help="probe the networks listed in the networks file")
     a.add_argument("--alias", action="append", default=[], metavar="NET",
                    help="probe this network too, e.g. 10.0.0.0/24 or 172.16.10.1-20/30 (repeatable)")
+    a.add_argument("--discovered", action="store_true",
+                   help="probe the subnets of devices the scan finds outside this computer's subnets: a device "
+                        "at 192.168.5.23 while this computer is on 192.168.1.0/24 gets 192.168.5.0/24 probed "
+                        "through a temporary address (private ranges only; not 169.254.x.x or airMAX's "
+                        "192.168.172.x)")
     a.add_argument("--networks", default=DEFAULT_NETWORKS_FILE, metavar="FILE",
                    help="networks file (default: the networks.txt next to opendisco.py, or the list that comes "
                         "with the installed app)")
@@ -5433,7 +5479,8 @@ def parse_args(argv=None):
     opts.vlan_ids = parse_vlan_ids(opts.vlan, p.error)
     opts.https_ports = parse_port_list(opts.https_port, p.error)
     opts.ssh_ports = parse_port_list(opts.ssh_port, p.error)
-    opts.alias_mode = opts.aliases or bool(opts.alias) or opts.vlans or bool(opts.vlan_ids) or opts.direct
+    opts.alias_mode = (opts.aliases or bool(opts.alias) or opts.discovered or opts.vlans or bool(opts.vlan_ids)
+                       or opts.direct)
     # The networks file is probed unless the only thing asked for is specific --alias networks.
     opts.use_networks_file = opts.aliases or ((opts.vlans or bool(opts.vlan_ids) or opts.direct) and not opts.alias)
     if opts.sniff and opts.watch:
@@ -5441,9 +5488,9 @@ def parse_args(argv=None):
     if opts.vlan_listen is None:
         opts.vlan_listen = 45.0 if opts.direct else 20.0
     if (opts.hold or opts.dry_run) and not opts.alias_mode:
-        p.error("--hold and --dry-run go with -a, --alias, --vlans or --vlan")
+        p.error("--hold and --dry-run go with -a, --alias, --discovered, --vlans or --vlan")
     if opts.alias_mode and (opts.watch or opts.listen):
-        p.error("-a, --alias and VLAN options can't be combined with --watch or --listen")
+        p.error("-a, --alias, --discovered and VLAN options can't be combined with --watch or --listen")
     if opts.hold and opts.json:
         p.error("--hold prints a live list; it can't be combined with --json")
     if opts.quick:
@@ -5973,12 +6020,27 @@ def run_scan(opts, log, progress=None, on_inventory=None):
             # --direct: a shared network isn't the device's wire, so no temporary addresses go on it; nor
             # do they on a port that couldn't be listened to, unless it was named
             probed = [l for l in ports if l.name not in deaf and not (by_link.get(l.name) and by_link[l.name].shared)]
+
+            def discovered(known, what="Discovered networks to probe") -> list:
+                """Probe discovered networks: subnets that devices found so far are in, this computer isn't."""
+                if not opts.discovered:
+                    return []
+                found, more = discovered_targets(inv, all_ifaces, known, scan_nets)
+                if found:
+                    log(f"{what}: " + ", ".join(str(t.network) for t in found)
+                        + (f" ({more} more left out: {DISCOVERED_LIMIT} per scan)" if more else ""))
+                return found
+
+            found = discovered(base_targets)
+            if opts.discovered and not found:
+                log("Probe discovered networks: no new subnet to probe (every device found is in a subnet this "
+                    "computer is on, the networks file lists, or a scan target names).")
             plans = []
             for link in (probed if opts.direct else links):  # untagged, plus subnets heard untagged
                 heard, pairs, wants = heard_on(by_link.get(link.name), 0)
                 plans.append({"link": link, "busy": set(heard) | wants,  # never borrow a gateway's address
                               "targets": merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct)),
-                                                base_targets)})
+                                                base_targets, found)})
             for link in probed:  # then every VLAN found on the port or asked for
                 trunk = by_link.get(link.name)
                 for vid in sorted(set(opts.vlan_ids) | set(trunk.tagged_ids() if trunk else [])):
@@ -5997,6 +6059,16 @@ def run_scan(opts, log, progress=None, on_inventory=None):
                     + (f", and tagged VLAN {', '.join(map(str, vlans))}" if vlans else ""))
                 alias_result = {}  # (kept when Stop ends the rounds early)
                 run_alias_rounds(sc, inv, mgr, plans, opts, log, alias_result)
+                # Gear those rounds reached can be in more subnets still: one more round for those
+                tried = [t for p in plans for t in p["targets"]]
+                more = discovered(tried, "Gear found through those is in more subnets, probing them too")
+                if more:
+                    again = [{"link": p["link"], "busy": p["busy"], "targets": more} for p in plans if not p["link"].vlan]
+                    extra = {}
+                    try:
+                        run_alias_rounds(sc, inv, mgr, again, opts, log, extra)
+                    finally:
+                        merge_alias_results(alias_result, extra)
             elif deaf:
                 log("No temporary addresses: nothing showed the device is plugged into a wired interface (listening "
                     f"failed on {', '.join(sorted(deaf))}). Name its interface with -i to probe it anyway.")

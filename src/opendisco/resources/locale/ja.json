@@ -97,6 +97,7 @@
  "Start": "開始",
  "Stop": "停止",
  "Probe listed networks (temporary addresses)": "一覧のネットワークをプローブ（一時アドレス）",
+ "Probe discovered networks": "検出したネットワークをプローブ",
  "Deep checks (ports, console API)": "詳細チェック（ポート、コンソールAPI）",
  "Ready.": "準備ができました。",
  "Export…": "エクスポート…",

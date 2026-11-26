@@ -97,6 +97,7 @@
  "Start": "Iniciar",
  "Stop": "Parar",
  "Probe listed networks (temporary addresses)": "Sondar redes listadas (endereços temporários)",
+ "Probe discovered networks": "Sondar redes descobertas",
  "Deep checks (ports, console API)": "Verificações detalhadas (portas, API do console)",
  "Ready.": "Pronto.",
  "Export…": "Exportar…",
