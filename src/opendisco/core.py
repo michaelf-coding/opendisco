@@ -64,6 +64,9 @@ UBNT_V2_PROBE = b"\x02\x08\x00\x00"  # UniFi OS consoles
 MDNS_ADDR = ("224.0.0.251", 5353)
 SSDP_ADDR = ("239.255.255.250", 1900)
 FALLBACK_IP = "192.168.1.20"  # where UniFi/airOS devices sit without a DHCP lease
+# The built-in management Wi-Fi of airMAX AC radios: every radio announces it on its own MAC, so
+# it never conflicts and isn't a sign of a lease.
+AIRMAX_WIFI_IP = "192.168.172.1"
 CHECK_PORTS = (22, 80, 443, 8080, 8443)
 # Where a device can say which port its web UI or SSH is on, best source first.
 PORT_SOURCES = {"discovery": N_("its discovery reply"), "redirect": N_("its HTTP redirect"),
@@ -679,6 +682,22 @@ class Device:
         if ip and ip != "0.0.0.0" and ip not in self.ips:
             self.ips.append(ip)
 
+    def owns_mac(self, mac: str) -> bool:
+        """Whether a MAC seen at one of its addresses (in ARP, mDNS, SSDP, a capture) is this
+        device's own: its MAC, one it lists for its interfaces or its LLDP chassis, or one of its
+        other ports' (the same OUI, a few numbers away, or the locally administered twin airMAX
+        uses for its radio). Any other MAC is another device on the same address: an IP conflict,
+        to be listed on its own."""
+        mac = norm_mac(mac)
+        if not self.mac or mac == self.mac or mac in self.other_macs:
+            return True
+        ifaces = self.info.get("interfaces") or []
+        if mac in {x.get("mac") for x in ifaces if isinstance(x, dict)} | {self.lldp.get("chassis_mac")}:
+            return True
+        a, b = bytes.fromhex(self.mac.replace(":", "")), bytes.fromhex(mac.replace(":", ""))
+        return ((a[:3] == b[:3] and abs(int.from_bytes(a[3:], "big") - int.from_bytes(b[3:], "big")) <= 8)
+                or (a[0] ^ b[0] == 0x02 and a[1:] == b[1:]))
+
     def add_sample(self, rec: "PacketRecord") -> None:
         if len(self.samples) < 8 and all(s.proto != rec.proto for s in self.samples):
             self.samples.append(rec)
@@ -911,13 +930,17 @@ class Inventory:
 
     def attach(self, ip: str, mac: str | None, via: str) -> Device:
         """Attach a sighting from a non-UBNT source (ARP, mDNS, SSDP) to the device with that MAC,
-        else by IP. (By IP first, two devices sharing an address got linked to each other.)"""
-        mac = mac if valid_mac(mac) else None
+        else by IP. (By IP first, two devices sharing an address got linked to each other.) A MAC
+        that isn't the IP's device's own (owns_mac) is another device on that address, listed on
+        its own: the two get an IP conflict, rather than one hiding the other."""
+        mac = norm_mac(mac) if valid_mac(mac) else None
         dev = (self.find(mac=mac) if mac else None) or self.find(ip=ip)
-        if dev is None or (dev.mac is None and mac):
+        if dev is not None and mac and dev.mac and not dev.owns_mac(mac):
+            dev = self.devices[mac] = Device(key=mac, mac=mac)
+        elif dev is None or (dev.mac is None and mac):
             dev = self.lookup(mac=mac, ip=ip)
-        elif mac and dev.mac and norm_mac(mac) != dev.mac:
-            dev.other_macs.add(norm_mac(mac))
+        elif mac and dev.mac and mac != dev.mac:
+            dev.other_macs.add(mac)
         dev.add_ip(ip)
         dev.via.add(via)
         return dev
@@ -2938,8 +2961,10 @@ class Trunk:
                     for o in self.neighbors.values()):
                 continue
             mgmt = nb.lldp.get("mgmt_ip")
-            dev = (inv.find(mac=nb.mac) or inv.find(mac=nb.lldp.get("chassis_mac"))
-                   or (inv.find(ip=mgmt) if mgmt else None))
+            dev = inv.find(mac=nb.mac) or inv.find(mac=nb.lldp.get("chassis_mac"))
+            by_ip = inv.find(ip=mgmt) if mgmt and dev is None else None
+            if by_ip and any(by_ip.owns_mac(m) for m in (nb.mac, nb.lldp.get("chassis_mac")) if valid_mac(m)):
+                dev = by_ip  # (another MAC on its address is a device of its own: an IP conflict)
             if dev is None and (sniff_all or nb.vendor):
                 used = [(vid, ip) for vid, seen in sorted(nb.vlans.items()) for ip in sorted(seen["ips"])]
                 for vid, ip in used:  # a talker only judged at the end (--direct on a port with an address)
@@ -4678,6 +4703,12 @@ def factory_login_text(user: str, password: str) -> str:
               "on the rest, and adopting a UniFi device gives it its own.", user=user, password=password)
 
 
+def _airmax_wifi_ip(d: Device, ip: str) -> bool:
+    """Whether ip is the airMAX management Wi-Fi address that d announces on a MAC of its own."""
+    return ip == AIRMAX_WIFI_IP and any(
+        isinstance(x, dict) and x.get("ip") == ip and x.get("mac") != d.mac for x in d.info.get("interfaces", []))
+
+
 def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped=(), probed_links=(),
              alias_nets=None) -> None:
     """alias_used: (iface, ip) aliases taken. probed_links: interfaces that had their own
@@ -4691,7 +4722,8 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
     owners: dict = {}
     for d in inv.devices.values():
         for ip in d.ips:
-            owners.setdefault(ip, set()).add(d.key)
+            if not _airmax_wifi_ip(d, ip):
+                owners.setdefault(ip, set()).add(d.key)
 
     for d in inv.devices.values():
         issues, info = [], d.info
@@ -4708,7 +4740,9 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
             issues.append(("warn" if not d.console else "note", "DEFAULT", msg))
         if d.system.get("isSetup") is False:
             issues.append(("note", "NOT-SET-UP", _("UniFi OS console hasn't been set up yet.")))
-        if any(ip.startswith("169.254.") for ip in d.ips):
+        # airOS keeps a 169.254 address beside its DHCP one, so only one with no other address never got a lease
+        if any(ip.startswith("169.254.") for ip in d.ips) and not any(
+                not ip.startswith("169.254.") and ip != FALLBACK_IP and not _airmax_wifi_ip(d, ip) for ip in d.ips):
             issues.append(("error", "LINK-LOCAL",
                            _("Has a 169.254.x.x self-assigned address: it never got a DHCP lease. "
                              "Check the DHCP server, VLAN/port profile and uplink.")))
