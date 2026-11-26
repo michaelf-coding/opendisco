@@ -274,9 +274,9 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
         tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()) if can_remember
         else _("This computer has no credential store the app can use, so it isn't remembered."))
     size = (560, 300)
-    window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), size=size, resizable=False, on_close=closing,
-                         position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Label(_label(d)),
         toga.Label(_fill(purpose, 72)),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
@@ -315,7 +315,7 @@ class Progress:
         self.log = toga.MultilineTextInput(readonly=True, style=Pack(flex=1, font_family="monospace", font_size=11))
         self.button = toga.Button(_("Cancel"), on_press=self._pressed)
         size = (640, 360)
-        self.window = toga.Window(title=title, size=size, closable=False, position=app._over_main(size))
+        self.window = toga.Window(title=title, closable=False, **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
             self.heading, self.step, self.bar, self.log,
             toga.Box(style=Pack(direction=ROW, gap=8), children=[toga.Box(style=Pack(flex=1)), self.button])])
@@ -835,8 +835,8 @@ class ConfigEditor:
             about = i18n.sentences(about, _("Before writing, the app keeps the config it read as a backup (Config "
                                             "backups…)."))
         size = (900, 680)
-        self.window = toga.Window(title=tr("Config: {device}", device=_label(d)), size=size, on_close=self.closing,
-                                  position=app._over_main(size))
+        self.window = toga.Window(title=tr("Config: {device}", device=_label(d)), on_close=self.closing,
+                                  **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_fill(about, 118)), self.box,
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
@@ -1065,9 +1065,9 @@ async def _new_login_window(app, d, login, text):
     label = Pack(width=120)
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (600, 300)
-    window = toga.Window(title=tr("New login: {ip}", ip=d.ip), size=size, resizable=False, on_close=closing,
-                         position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=tr("New login: {ip}", ip=d.ip), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Label(_label(d)),
         toga.Label(_fill(devicetools.new_login_note(d), 76)),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
@@ -1238,8 +1238,8 @@ class BackupsWindow:
                    file=devicetools.CONFIG_FILES.get(kind, _("its config")), mac=d.mac,
                    folder=devicetools.backup_folder(d.mac))
         size = (860, 620)
-        self.window = toga.Window(title=tr("Config backups: {device}", device=_label(d)), size=size,
-                                  on_close=self.closing, position=app._over_main(size))
+        self.window = toga.Window(title=tr("Config backups: {device}", device=_label(d)),
+                                  on_close=self.closing, **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_fill(about, 112)), self.table, self.text,
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
@@ -1416,8 +1416,8 @@ class BackupAllWindow:
         self.summary = toga.Label("", style=Pack(flex=1))
         self.stop_button = toga.Button(_("Stop"), on_press=self.stopping, enabled=False)
         size = (860, 560)
-        self.window = toga.Window(title=_("Back up all configs"), size=size, on_close=self.closing,
-                                  position=app._over_main(size))
+        self.window = toga.Window(title=_("Back up all configs"), on_close=self.closing,
+                                  **app._window_frame(size))
         self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
             toga.Label(_fill(about, 112)),
             toga.ScrollContainer(horizontal=False, style=Pack(flex=1), content=toga.Box(
@@ -1627,7 +1627,7 @@ async def _diff_view(app, title, heading, diff, note, buttons):
     view = toga.MultilineTextInput(readonly=True, value=diff or _("(no differences)"),
                                    style=Pack(flex=1, font_family="monospace", font_size=11))
     size = (900, 640)
-    window = toga.Window(title=title, size=size, on_close=closing, position=app._over_main(size))
+    window = toga.Window(title=title, on_close=closing, **app._window_frame(size))
     window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
         toga.Label(_fill(heading, 118)), view, toga.Label(_fill(note, 118)),
         toga.Box(style=Pack(direction=ROW, gap=8), children=[
@@ -1828,9 +1828,9 @@ async def _address_window(app, ip, port, user, password, remember, problem):
     label = Pack(width=80)
     row = Pack(direction=ROW, align_items="center", gap=8)
     size = (580, 340)
-    window = toga.Window(title=_("Scan from a device"), size=size, resizable=False, on_close=closing,
-                         position=app._over_main(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
+    window = toga.Window(title=_("Scan from a device"), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
         toga.Label(_fill(_("Log in to a device by its address, one the scan didn't find (over a VPN, say), to list "
                            "what it sees: its ARP table, LLDP neighbours and, on airOS, its stations. They're listed "
                            "under it, and the device tools reach them through it."), 74)),
