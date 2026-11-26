@@ -893,13 +893,23 @@ def scan_mode(opts) -> str:
     return tr("{mode}, with {extras}", mode=name, extras=joined)
 
 
+def _target_network(target):
+    """The subnet a listed target names ("192.0.2.0/24", or a bare address as a /32), or None."""
+    try:
+        return ipaddress.ip_network(str(target).strip(), strict=False)
+    except ValueError:
+        return None
+
+
 def scanned_networks(res) -> list:
     """What the scan covered, a phrase each: each interface's subnet ("10.60.12.0/24 on en0
     (Ethernet)"), the subnets and addresses it was given (Settings' list, the command line's), the
     networks reached through temporary addresses and the VLANs probed."""
+    listed = [i for i in res.ifaces if i.prefix < 32 and not i.ip.startswith("169.254.")]
     out = [tr("{network} on {interface}", network=i.network, interface=i.name) + (f" ({i.label})" if i.label else "")
-           for i in res.ifaces if i.prefix < 32 and not i.ip.startswith("169.254.")]
-    out += list(res.opts.targets or ())
+           for i in listed]
+    own = {i.network for i in listed}
+    out += [t for t in (res.opts.targets or ()) if _target_network(t) not in own]  # not "X on en0, X" again
     out += [tr("{network} (temporary address)", network=net) for net in res.probed]
     vlans = set(getattr(res.opts, "vlan_ids", None) or ())
     if not res.opts.direct:

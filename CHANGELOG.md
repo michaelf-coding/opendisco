@@ -8,6 +8,10 @@ and known issues.
 
 ## Unreleased
 
+- **Network lists no longer repeat a subnet or name 169.254.x.x.** A subnet given in Settings or
+  on the command line that is also an interface's own network was listed twice in the Site
+  Report's "Networks" line; it's now listed once. And "Not on your subnet" no longer names
+  169.254.0.0/16 among this computer's subnets.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
