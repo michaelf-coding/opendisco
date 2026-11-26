@@ -59,7 +59,7 @@ def save(mac: str, user: str, password: str) -> bool:
             return _win_write(mac, user, password)
         return _run(["secret-tool", "store", f"--label={LABEL} {_account(mac)}", "service", SERVICE,
                      "account", _account(mac)], password).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
@@ -81,7 +81,7 @@ def load(mac: str) -> str | None:
             return _win_read(mac)
         r = _run(["secret-tool", "lookup", "service", SERVICE, "account", _account(mac)])
         return r.stdout if r.returncode == 0 and r.stdout else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
 
@@ -92,12 +92,17 @@ def forget(mac: str) -> bool:
         if sys.platform == "win32":
             return _win_delete(mac)
         return _run(["secret-tool", "clear", "service", SERVICE, "account", _account(mac)]).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
 def _account(mac: str) -> str:
-    return mac.lower()
+    """The name the login is filed under: a MAC address, or a saved login's "login:<id>". Nothing
+    else gets through, since the macOS path writes it into a security -i command line."""
+    account = mac.lower()
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|login:[0-9a-z]{1,32}", account):
+        raise ValueError("not a credential account name")
+    return account
 
 
 def _run(argv, stdin: str | None = None, timeout: float = 60):
