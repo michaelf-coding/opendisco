@@ -52,7 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from opendisco import __version__  # one version for the app, the CLI and the installers
-from opendisco import datafolder, i18n, terms, vulns
+from opendisco import datafolder, i18n, models, terms, vulns
 from opendisco.i18n import _, N_, tr
 from opendisco import health  # the latest firmware and latency (it imports core back)
 from opendisco import linkhealth  # airMAX link health, read over SSH (it imports core back)
@@ -715,6 +715,14 @@ class Device:
 
     @property
     def model(self) -> str:
+        """The model to show: the product name for a short code Ubiquiti gear reports ("Switch Pro
+        24 PoE" for US24PRO, "NanoBeam 5AC" for NBE-5AC-Gen2), else what it reports (model_code)."""
+        code = self.model_code
+        return models.product_name(code) or code
+
+    @property
+    def model_code(self) -> str:
+        """The model as the device reports it (US24PRO, AFi-R, NanoBeam 5AC): compare against this."""
         i = self.info
         hw = self.system.get("hardware")
         hw = hw if isinstance(hw, dict) else {}
@@ -784,7 +792,9 @@ class Device:
         # 0x03 is the device firmware ("BZ.qca956x.v6.5.28..." or plain "5.2.10" on UniFi OS);
         # on consoles 0x16 is the Network application version, so it's only a fallback.
         fw = self.info.get("firmware") or ""
-        m = re.search(r"\.v(\d+(?:\.\d+){1,3})", fw)
+        # AmpliFi sends "AFi-R.4.0.0.0-g<commit>": the version is what follows the model
+        m = (re.search(r"\.v(\d+(?:\.\d+){1,3})", fw)
+             or re.match(r"AFi-[A-Za-z0-9-]+\.(\d+(?:\.\d+){1,3})(?![.\d])", fw))
         return m.group(1) if m else (fw or self.info.get("version") or "")
 
     @property
@@ -5465,7 +5475,8 @@ def render_issues(devs) -> str:
 def device_to_dict(d: Device) -> dict:
     return {
         "mac": d.mac, "ip": d.ip, "ips": d.ips, "other_macs": sorted(d.other_macs),
-        "model": d.model, "name": d.name, "firmware": d.firmware, "console": d.console, "note": d.note or None,
+        "model": d.model, "model_code": d.model_code, "name": d.name, "firmware": d.firmware, "console": d.console,
+        "note": d.note or None,
         "via": [v for v in VIA_ORDER if v in d.via], "ubnt_protocols": sorted(d.protocols),
         "vendor": d.vendor or None, "ubiquiti_oui": is_ubnt_mac(d.mac), "ubnt": d.info, "unknown_tlvs": d.unknown_tlvs,
         "mdns": d.mdns, "ssdp": d.ssdp, "console_api": d.api, "open_ports": d.ports,
