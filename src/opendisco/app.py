@@ -24,7 +24,7 @@ from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 from travertino.size import at_least
 
-from opendisco import FULL_NAME, __version__, core, health, i18n, phone, records, terms, updatekey, vulns
+from opendisco import FULL_NAME, __version__, core, datafolder, health, i18n, phone, records, terms, updatekey, vulns
 from opendisco.i18n import _, N_, tr
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
@@ -94,18 +94,6 @@ TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Ot
               N_("Undo"), N_("Redo"), N_("Cut"), N_("Copy"), N_("Paste"), N_("Paste and Match Style"),
               N_("Delete"), N_("Select All"), N_("Minimize"), N_("File"), N_("Edit"), N_("View"), N_("Commands"),
               N_("Window"), N_("Help"), N_("Settings"), N_("OK"), N_("Cancel"), N_("Yes"), N_("No"), N_("Retry"))
-# Where earlier versions kept their data, by the parts of the data folder's path that changed:
-# folder name now -> patterns for its earlier names. macOS names the folder after the app ID
-# (earlier IDs ended .opendisco or .ubnt-discover); Windows after the publisher (until 1.4.1,
-# "Unknown") and the app's name; Linux after the app's name.
-LEGACY_FOLDERS = {"com.michaelfroehlke.opendisco": ("*.opendisco", "*.ubnt-discover"),
-                  "Nekobyte-Coding": ("Unknown",),
-                  "OpenDisco": ("UBNT Discovery Reloaded", "UBNT Discover"),
-                  "opendisco": ("ubnt-discover", "ubnt_discover")}
-
-# Windows keeps an app's files in %LOCALAPPDATA%\<publisher>\<app>; Toga would use the author's
-# name as the publisher.
-WINDOWS_PUBLISHER = "Nekobyte-Coding"
 
 _MENU_TARGET = None
 _TIP_TABLE = None
@@ -243,10 +231,11 @@ def _fix_gtk_text_flush():
 class OpenDiscoApp(toga.App):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Windows: %LOCALAPPDATA%\<datafolder.WINDOWS_PUBLISHER>\OpenDisco, not the author's name
         paths = getattr(self.paths, "_impl", None)
         if core.IS_WINDOWS and hasattr(paths, "platformdirs_args"):
             toga_args = paths.platformdirs_args
-            paths.platformdirs_args = lambda: {**toga_args(), "appauthor": WINDOWS_PUBLISHER}
+            paths.platformdirs_args = lambda: {**toga_args(), "appauthor": datafolder.WINDOWS_PUBLISHER}
             paths.__dict__.pop("_dirs", None)  # in case the folders were looked up already
 
     def startup(self):
@@ -588,23 +577,14 @@ class OpenDiscoApp(toga.App):
             terms.private(self.paths.data)
 
     def _move_old_data(self):
-        """Earlier versions kept the networks file, hidden devices and SSH keys in a folder named
-        after the app's earlier names or app ID (and on Windows, no author): bring them over once.
-        The portable Linux version keeps its Python environment in the folder too: not data."""
+        """Earlier versions kept their data in a folder named after the app's earlier names, app ID
+        or publisher: bring it over once (datafolder.move_old_data). If that didn't finish, this
+        opening uses the earlier folder, and the next one tries again."""
         new = Path(self.paths.data)
-        try:
-            if new.is_dir() and any(p.name != "python" for p in new.iterdir()):
-                return
-            # Every earlier spelling of the path, current names first, so the newest data wins.
-            found = [Path(new.anchor)]
-            for part in new.parts[1:]:
-                found = [match for folder in found for pattern in (part, *LEGACY_FOLDERS.get(part, ()))
-                         for match in ([folder / part] if pattern == part else sorted(folder.glob(pattern)))]
-            old = next((p for p in found if p != new and p.is_dir() and any(p.iterdir())), None)
-            if old:
-                shutil.copytree(old, new, dirs_exist_ok=True, ignore=shutil.ignore_patterns("python"))
-        except OSError:
-            pass
+        use = datafolder.move_old_data(new)
+        paths = getattr(self.paths, "_impl", None)
+        if use != new and hasattr(paths, "get_data_path"):
+            paths.get_data_path = lambda: use
 
     def _networks_file(self) -> Path:
         """The editable networks file lives in the app's data folder (the bundle is read-only)."""

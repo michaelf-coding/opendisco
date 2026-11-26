@@ -6,6 +6,15 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Windows: the app's data folder is now `%LOCALAPPDATA%\Michael-Froehlke\OpenDisco`** (it was
+  `%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco`). The first time the new version opens, it copies
+  everything over (settings, the networks file, hidden devices, notes, config backups, SSH host
+  keys) and checks the copy before using it. If the copy can't finish, the app keeps using the old
+  folder and tries again the next time it opens. The old folder is left as it was. Saved logins
+  are in Windows Credential Manager and aren't affected.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and

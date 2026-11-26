@@ -196,8 +196,12 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
 **Upgrading:** saved data (Settings and the networks file, hidden devices, device notes,
 config backups, remembered logins and SSH host keys) is retained with the new install and
 picked up the first time the new version opens. The Windows installer removes the earlier
-install; from 1.4.1 the Windows app keeps its data in
-`%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco` (earlier, `%LOCALAPPDATA%\Unknown\OpenDisco`).
+install; from 1.8.4 the Windows app keeps its data in
+`%LOCALAPPDATA%\Michael-Froehlke\OpenDisco` (1.4.1 to 1.8.3 used
+`%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco`, earlier versions `%LOCALAPPDATA%\Unknown\OpenDisco`).
+The first time a new version opens, it copies the earlier folder, checks the copy file by file
+and only then uses it; if that can't finish, it keeps using the earlier folder and tries again
+next time. The earlier folder is left in place, so it can be deleted by hand afterwards.
 Versions before 1.4.0 used a different app ID, so on a Mac such an app stays in
 Applications until deleted, on Linux its package stays until removed, and on Android the
 new version installs as a separate app.
