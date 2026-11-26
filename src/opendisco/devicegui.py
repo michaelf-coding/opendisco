@@ -162,7 +162,7 @@ def _header(app, d=None, title: str = "") -> list:
     top = [heading]
     try:
         image = toga.Image(Path(__file__).parent / "resources" / f"dot-{mainview.dot_level(d)}.png")
-        top.insert(0, toga.ImageView(image, style=Pack(width=12, height=12)))
+        top.insert(0, toga.ImageView(image, style=Pack(width=16, height=16)))
     except Exception:
         pass  # (the name says which device it is)
     head = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=6), children=top)]
@@ -652,7 +652,7 @@ class Progress:
         self.bar = toga.ProgressBar(max=100, value=0, style=Pack(flex=1))
         self.log = toga.MultilineTextInput(readonly=True, style=Pack(flex=1, font_family="monospace", font_size=11))
         self.button = toga.Button(_("Cancel"), on_press=self._pressed)
-        size = (640, 440 if steps else 380)
+        size = (640, 480 if steps else 400)
         self.window = toga.Window(title=title, closable=False, **app._window_frame(size))
         self.window.content = _framed(app, size, _header(app, d, title), [
             *([toga.Label(_fill(what, 84))] if what else []),
