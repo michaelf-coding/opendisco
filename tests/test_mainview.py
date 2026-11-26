@@ -32,6 +32,33 @@ def keys(rows):
     return [(d.key, depth) for d, depth in rows]
 
 
+class NameCell(unittest.TestCase):
+    def test_the_name(self):
+        self.assertEqual(mainview.name_text(device("a", "192.0.2.1", name="Tower1", mac="aa:bb:cc:00:00:01")), "Tower1")
+
+    def test_no_name_shows_the_mac(self):
+        # heard only by its MAC (Sniff, Direct): the MAC column starts hidden, so the name's cell says it
+        self.assertEqual(mainview.name_text(device("aa:bb:cc:00:00:01", mac="aa:bb:cc:00:00:01")), "aa:bb:cc:00:00:01")
+        self.assertEqual(mainview.name_text(device("a", "192.0.2.1", mac="aa:bb:cc:00:00:01")), "aa:bb:cc:00:00:01")
+
+    def test_no_name_and_no_mac_shows_the_address(self):
+        self.assertEqual(mainview.name_text(device("ip:192.0.2.7", "192.0.2.7")), "192.0.2.7")
+
+    def test_nothing_known_is_empty(self):
+        self.assertEqual(mainview.name_text(device("x")), "")
+
+    def test_found_through_another_device_is_indented(self):
+        d = device("b", "192.0.2.2", name="CPE", parent="a")
+        self.assertEqual(mainview.name_text(d, 1), "└ CPE")
+        self.assertEqual(mainview.name_text(d, 2), "    └ CPE")
+        self.assertEqual(mainview.name_text(device("b", "192.0.2.2", parent="a"), 1), "└ 192.0.2.2")
+
+    def test_a_note_is_marked_after_the_name(self):
+        d = device("b", "192.0.2.2", name="CPE", note="on the roof")
+        self.assertEqual(mainview.name_text(d), f"CPE {records.NOTE_MARK}")
+        self.assertEqual(mainview.name_text(d, 2), f"    └ CPE {records.NOTE_MARK}")  # (the indent stays)
+
+
 class Columns(unittest.TestCase):
     def test_default_columns(self):
         self.assertEqual(mainview.shown_columns(None, COLUMNS),

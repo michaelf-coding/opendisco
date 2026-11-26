@@ -44,6 +44,17 @@ def shown_columns(saved, columns) -> list:
 
 
 # -- what the list's cells say -----------------------------------------------------------
+def name_text(d, depth: int = 0) -> str:
+    """The list's Name cell: the device's name, or for one that gave none its MAC, else its
+    address, so a device heard only by its MAC (Sniff, Direct) is still a row that can be told
+    from the next (the MAC column starts hidden). Found through another device, it's indented
+    under it here, in the column that always shows; a note's mark follows the name."""
+    text = d.name or d.mac or d.ip or ""
+    if d.note:
+        text = f"{text} {records.NOTE_MARK}".lstrip()
+    return f"{'    ' * (depth - 1)}└ {text}" if depth else text
+
+
 def firmware_text(d) -> str:
     """The list's Firmware cell: "8.7.11 ↑ 8.7.25" when a newer release is out, short enough to
     show whole beside the device pane; else the version, as health.firmware_cell has it. (Details,

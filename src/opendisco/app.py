@@ -1983,14 +1983,19 @@ class OpenDiscoApp(toga.App):
             tree = records.sort_tree(tree, *self.sort)
         for d, depth in tree:
             values = row(d)
-            values["ip"] = core.nested_ip(d, depth)
-            if self.caps["mobile"] and health.latency_cell(d):  # "192.168.1.20 · 8 ms"
-                values["ip"] += f" · {health.latency_cell(d)}"
-            if d.note:
-                for attr in ("name", "summary"):
-                    if attr in values:
-                        values[attr] = f"{values[attr]} {records.NOTE_MARK}".lstrip()
-            if not self.caps["mobile"]:  # the newer firmware said shortly: the list is beside the device pane
+            if self.caps["mobile"]:
+                values["ip"] = core.nested_ip(d, depth)
+                if health.latency_cell(d):  # "192.168.1.20 · 8 ms"
+                    values["ip"] += f" · {health.latency_cell(d)}"
+                if d.note:
+                    for attr in ("name", "summary"):
+                        if attr in values:
+                            values[attr] = f"{values[attr]} {records.NOTE_MARK}".lstrip()
+            else:
+                # the name's column always shows: it says which device this is (its MAC or address
+                # when it has no name) and which it was found through; the newer firmware is said
+                # shortly, the list being beside the device pane
+                values["name"] = mainview.name_text(d, depth)
                 values["firmware"] = mainview.firmware_text(d)
             if self.dots:  # its status dot, beside the name (and it says what core's exclamation mark does)
                 values["name"] = (self.dots[mainview.dot_level(d)], values["name"])
