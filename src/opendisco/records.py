@@ -821,7 +821,8 @@ DEMO_STAMP = N_("Demo network: made-up devices")
 REPORT_SECTIONS = [(N_("Factory logins and factory defaults"), ("FACTORY-LOGIN", "DEFAULT")),
                    (N_("Latency"), ("HIGH-LATENCY", "PING-LOSS")),
                    (N_("airMAX link health"), ("WEAK-SIGNAL", "HOT-SIGNAL", "CHAIN-IMBALANCE", "LOW-SNR",
-                                               "LOW-CAPACITY", "LOW-QUALITY"))]
+                                               "LOW-CAPACITY", "LOW-QUALITY")),
+                   (N_("Ethernet links"), tuple(core.ethlink.STATUS_LABELS))]
 LEVEL_NAMES = {"error": N_("Errors"), "warn": N_("Warnings"), "note": N_("Notices")}
 ATTENTION_SHOWN = 10  # the summary's list of devices needing attention first
 LATENCY_SHOWN = 10  # the Latency table's slowest devices, besides the ones flagged
