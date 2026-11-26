@@ -174,16 +174,7 @@ def filter_tree(devices, query: str = "", name: str = ALL) -> list:
     if name == ALL or name not in dict(FILTERS):
         return records.filter_tree(devices, query)
     wanted = _wanted(devices, name)
-    rows = core.tree_order(devices)
-    by_key = {d.key: d for d, _depth in rows}
-    keep = set()
-    for d, _depth in rows:
-        if d.key in wanted and records.matches(d, query):
-            current = d
-            while current is not None and current.key not in keep:
-                keep.add(current.key)
-                current = by_key.get(current.found_by.get("key"))
-    return [(d, depth) for d, depth in rows if d.key in keep]
+    return records.filter_tree(devices, query, keep=lambda d: d.key in wanted)
 
 
 # -- the panes' sizes --------------------------------------------------------------------

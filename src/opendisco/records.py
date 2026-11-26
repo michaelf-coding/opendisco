@@ -105,22 +105,23 @@ def matches(d, query: str) -> bool:
     return all(_found(word, text) for word in words)
 
 
-def filter_tree(devices, query: str) -> list:
+def filter_tree(devices, query: str, keep=None) -> list:
     """[(device, depth)] in core.tree_order's order, keeping the devices that match the search and
     the ones each was found through, so an indented row still sits under its parent. An empty
-    search keeps every device."""
+    search keeps every device. keep, when given, is one more test a device has to pass to stay
+    (the desktop list's filter buttons: mainview.filter_tree); its parents stay with it too."""
     rows = core.tree_order(devices)
-    if not query.split():
+    if keep is None and not query.split():
         return rows
     by_key = {d.key: d for d, _ in rows}
-    keep = set()
+    kept = set()
     for d, _ in rows:
-        if matches(d, query):
+        if matches(d, query) and (keep is None or keep(d)):
             current = d
-            while current is not None and current.key not in keep:
-                keep.add(current.key)
+            while current is not None and current.key not in kept:
+                kept.add(current.key)
                 current = by_key.get(current.found_by.get("key"))
-    return [(d, depth) for d, depth in rows if d.key in keep]
+    return [(d, depth) for d, depth in rows if d.key in kept]
 
 
 # -- sorting by a column ---------------------------------------------------------------

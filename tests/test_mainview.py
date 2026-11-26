@@ -268,6 +268,31 @@ class Filters(unittest.TestCase):
         self.assertEqual(mainview.filter_counts(devs, "leaf")["all"], 1)  # three rows show: leaf under mid under top
         self.assertEqual(len(mainview.filter_tree(devs, "leaf", "all")), 3)
 
+    def test_the_search_s_own_tree_takes_one_more_test(self):
+        """records.filter_tree's keep: the filter buttons' rule, the parents kept as for the search;
+        called without it, it's the search alone, as every other caller has it."""
+        devs = [device("top", "192.0.2.1", name="tower"), device("mid", "198.51.100.2", parent="top"),
+                device("leaf", "198.51.100.3", name="leaf", parent="mid", issues=[("error", "IP-CONFLICT", "")]),
+                device("other", "192.0.2.9", name="tower-two", issues=[("warn", "LOSS", "")])]
+        self.assertEqual(keys(records.filter_tree(devs, "", keep=lambda d: d.key == "leaf")),
+                         [("top", 0), ("mid", 1), ("leaf", 2)])
+        self.assertEqual(keys(records.filter_tree(devs, "tower", keep=lambda d: d.key == "leaf")), [])
+        self.assertEqual(keys(records.filter_tree(devs, "", keep=lambda d: False)), [])
+        self.assertEqual(keys(records.filter_tree(devs, "", keep=lambda d: True)), keys(records.filter_tree(devs, "")))
+        self.assertEqual(len(records.filter_tree(devs, "")), 4)
+        self.assertEqual(keys(records.filter_tree(devs, "tower")), [("top", 0), ("other", 0)])
+        for query in ("", "leaf", "tower", "198.51", "nothing has this"):
+            for name, _title in mainview.FILTERS:
+                wanted = mainview._wanted(devs, name)
+                by_key = {d.key: d for d in devs}
+                kept = set()  # (the rule written out: a wanted device that matches, and what it was found through)
+                for d in devs:
+                    if d.key in wanted and records.matches(d, query):
+                        while d is not None and d.key not in kept:
+                            kept.add(d.key)
+                            d = by_key.get(d.found_by.get("key"))
+                self.assertEqual({d.key for d, _depth in mainview.filter_tree(devs, query, name)}, kept, (query, name))
+
     def test_an_unknown_filter_is_all(self):
         devs = self.devices()
         self.assertEqual(keys(mainview.filter_tree(devs, "", "nonsense")), keys(records.filter_tree(devs, "")))
