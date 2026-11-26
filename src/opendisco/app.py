@@ -3974,11 +3974,13 @@ class OpenDiscoApp(toga.App):
         finish = toga.Box(style=Pack(direction=ROW, gap=8), children=[
             toga.Box(style=Pack(flex=1)), toga.Button(_("Cancel"), on_press=lambda widget, **kwargs: leave()),
             toga.Button(_("Save"), on_press=save)])
-        size = (800, 560)
+        # The list is as wide as its longest name needs in bold ("Credenciales guardadas"), the window with it
+        listed = max(180, round(8.5 * max(i18n.width(button.text) for button in buttons.values())) + 40)
+        size = (620 + listed, 560)
         # A short screen (or one at 150%) can't show it all: the sections scroll, Cancel and Save stay in view.
         content = self._fit_content(size, [
             toga.Box(style=Pack(direction=ROW, flex=1, gap=16), children=[
-                toga.Box(style=Pack(direction=COLUMN, width=180, gap=4), children=list(buttons.values())), pane]),
+                toga.Box(style=Pack(direction=COLUMN, width=listed, gap=4), children=list(buttons.values())), pane]),
             finish])
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
         show(next(iter(pages)))
