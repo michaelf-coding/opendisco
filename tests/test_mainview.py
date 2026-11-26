@@ -352,6 +352,32 @@ class Layout(unittest.TestCase):
 WRONG = ([], ["dark"], {}, {"dark": True}, 0, 1, 2.5, True, False, None, "", "nonsense", [[]], [{}], [None, None])
 
 
+class DividerKept(unittest.TestCase):
+    """A divider that wasn't dragged keeps its saved place to the digit."""
+
+    def test_a_pixel_off_is_where_it_was_put(self):
+        self.assertEqual(mainview.kept_share(0.5, 272 / 546, 546), 0.5)  # (GTK: asked for half of 546, got 272)
+        self.assertEqual(mainview.kept_share(0.7, 937 / 1340, 1340), 0.7)
+        self.assertEqual(mainview.kept_share(0.64, 0.6391941391941391, 546), 0.64)
+        self.assertEqual(mainview.kept_share(0.5, 275 / 546, 546), 0.5)  # two pixels
+        self.assertEqual(mainview.kept_share(0.5, 271 / 546, 546), 0.5)
+
+    def test_dragged_further_it_is_where_it_is_now(self):
+        self.assertEqual(mainview.kept_share(0.5, 276 / 546, 546), 276 / 546)  # three pixels
+        self.assertEqual(mainview.kept_share(0.7, 0.45, 1340), 0.45)
+        self.assertEqual(mainview.kept_share(0.5, 0.2, None), 0.2)
+
+    def test_without_the_length_a_small_share_of_the_split(self):
+        self.assertEqual(mainview.kept_share(0.5, 0.4965, None), 0.5)
+        self.assertEqual(mainview.kept_share(0.5, 0.495, None), 0.495)
+
+    def test_kept_it_is_saved_as_it_was(self):
+        saved = {"list": 0.7, "upper": 0.5, "pane": True, "drawer": True}
+        after = mainview.layout({**saved, "list": mainview.kept_share(0.7, 937 / 1340, 1340),
+                                 "upper": mainview.kept_share(0.5, 272 / 546, 546)})
+        self.assertEqual(after, saved)  # nothing to write
+
+
 class HandEditedSettings(unittest.TestCase):
     """settings.json can be edited by hand: a value of the wrong kind (a list, a dict, a number,
     null, a word where a number belongs) falls back to how the app starts, and never stops it."""

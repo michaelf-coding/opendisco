@@ -245,6 +245,16 @@ def layout(saved) -> dict:
     return found
 
 
+def kept_share(saved: float, measured: float, length=None) -> float:
+    """A divider's place to keep: the saved one while the divider is still where that put it,
+    else where it is now. A window puts a divider a pixel or so off the share it was asked for
+    (whole pixels, the handle's own width), so read back it looked moved: every quit saved a new
+    place, a little further along each launch. Within two pixels of the saved place (length: the
+    split's size in pixels; where that isn't known, within 0.4% of the split) it wasn't moved."""
+    slack = 2.0 / length if length else 0.004
+    return saved if abs(measured - saved) <= slack else measured
+
+
 def flex(share: float) -> tuple:
     """A divider's place as the two whole-number weights a split is made with."""
     first = max(1, min(999, round(share * 1000)))

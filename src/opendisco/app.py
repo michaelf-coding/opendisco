@@ -1242,25 +1242,33 @@ class OpenDiscoApp(toga.App):
         the setting that keeps its divider's place."""
         return (self.upper, "list") if which == "pane" else (self.body, "upper")
 
-    def _split_share(self, split):
-        """Where a split's divider is, as its first pane's share of the split; None when that
-        can't be told (Toga's splits don't say: each platform's own widget is asked)."""
+    def _split_place(self, split):
+        """Where a split's divider is: (its first pane's share of the split, the split's length in
+        pixels or None where that isn't asked for); None when the place can't be told (Toga's
+        splits don't say: each platform's own widget is asked)."""
         try:
             impl, platform = split._impl, self.caps["platform"]
             across = split.direction == toga.SplitContainer.VERTICAL  # side by side
+            length = None
             if platform == "linux":
-                whole = impl.native.get_allocated_width() if across else impl.native.get_allocated_height()
-                share = impl.native.get_position() / whole
+                length = impl.native.get_allocated_width() if across else impl.native.get_allocated_height()
+                share = impl.native.get_position() / length
             elif platform == "windows":
                 share = impl.get_position()
             elif platform == "macos":
                 first, whole = impl.sub_containers[0].native.frame.size, impl.native.frame.size
-                share = first.width / whole.width if across else first.height / whole.height
+                length = whole.width if across else whole.height
+                share = (first.width if across else first.height) / length
             else:
                 return None
         except Exception:
             return None
-        return float(share) if 0 < share < 1 else None
+        return (float(share), float(length) if length else None) if 0 < share < 1 else None
+
+    def _split_share(self, split):
+        """The share alone (None when it can't be told)."""
+        place = self._split_place(split)
+        return place[0] if place else None
 
     @property
     def panes(self) -> dict:
@@ -1272,15 +1280,17 @@ class OpenDiscoApp(toga.App):
         self.settings[mainview.LAYOUT_KEY] = mainview.layout({**self.panes, **changes})
 
     def _remember_layout(self):
-        """Note where the dividers are (those of the parts that show) for settings.json."""
+        """Note where the dividers are (those of the parts that show) for settings.json. One that
+        is still where its saved place put it keeps that place to the digit (mainview.kept_share):
+        read back from the window it's a pixel off, which made every quit save it anew."""
         if self.body is None or self.main_window.content is not self.main_content:  # (the terms are showing)
             return
         panes, shares = self.panes, {}
         for which in ("pane", "drawer"):
             split, key = self._split_of(which)
-            share = self._split_share(split) if panes[which] else None
-            if share is not None:
-                shares[key] = share
+            place = self._split_place(split) if panes[which] else None
+            if place is not None:
+                shares[key] = mainview.kept_share(panes[key], *place)
         self._set_layout(**shares)
 
     def _set_collapsed(self, which, hidden: bool) -> bool:
@@ -4350,9 +4360,9 @@ class OpenDiscoApp(toga.App):
             self.multicast_lock.release()
         try:  # last, and never in the way of the clean-up above: where the dividers were left, if they moved
             if self.body is not None:
-                before = self.settings.get(mainview.LAYOUT_KEY)
+                before = self.panes
                 self._remember_layout()
-                if self.settings.get(mainview.LAYOUT_KEY) != before:
+                if self.panes != before:
                     self._save_settings()
         except Exception:
             pass
