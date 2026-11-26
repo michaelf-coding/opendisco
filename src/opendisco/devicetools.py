@@ -1301,6 +1301,19 @@ def save_backup(d, text: str, kind: str, reason: str = "backup", root=None) -> B
     return Backup(path, when, meta)
 
 
+UPLOADED = N_("uploaded")  # a backup's reason: the config that was uploaded to the device (kept in English)
+
+
+def keep_uploaded(d, text: str, kind: str) -> Backup | None:
+    """Keep a copy of a config just uploaded to d with its backups, beside the "before upload" one
+    (its reason UPLOADED), so its backups and the Full Export show what went on. None when it
+    couldn't be kept: the upload itself went through."""
+    try:
+        return save_backup(d, text, kind, UPLOADED)
+    except (ToolError, OSError):
+        return None
+
+
 def _meta_path(path: Path) -> Path:
     return path.with_name(path.name + ".json")
 

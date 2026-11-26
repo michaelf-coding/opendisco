@@ -3496,15 +3496,16 @@ def render_direct(trunks, inv: Inventory) -> str:
     return "\n".join(lines)
 
 
-def direct_to_dict(tr: Trunk, inv: Inventory) -> dict:
+def direct_to_dict(tr: Trunk, inv: Inventory, every: bool = False) -> dict:
+    """every: list every talker, also the unrecognised ones on a shared network (the Full Export)."""
     return {"interface": tr.link.name, "media": link_media(tr.link.name) or None, "seconds": tr.seconds,
-            "error": tr.error or None, "shared_network": tr.shared,  # then only recognised gear is listed
+            "error": tr.error or None, "shared_network": tr.shared,  # then only recognised gear is listed, unless every
             "talkers": [{"mac": nb.mac, "vendor": nb.vendor or None, "frames": nb.frames, "lldp": nb.lldp or None,
                          "vlans": {_vlan_name(v): {"ips": sorted(s["ips"]), "looking_for": sorted(s["wants"]),
                                                    "kinds": sorted(s["kinds"]), "dhcp": s["dhcp"] or None}
                                    for v, s in sorted(nb.vlans.items())},
                          "verdict": neighbor_verdict(nb, inv.find(mac=nb.mac))}
-                        for nb in talkers(tr) if nb.vendor or not tr.shared]}
+                        for nb in talkers(tr) if nb.vendor or not tr.shared or every]}
 
 
 def trunk_to_dict(tr: Trunk) -> dict:
@@ -5472,7 +5473,8 @@ def render_issues(devs) -> str:
     return "\n".join(lines)
 
 
-def device_to_dict(d: Device) -> dict:
+def device_to_dict(d: Device, full: bool = False) -> dict:
+    """full: every packet kept (PACKETS_KEPT), not only the last 10 (the Full Export)."""
     return {
         "mac": d.mac, "ip": d.ip, "ips": d.ips, "other_macs": sorted(d.other_macs),
         "model": d.model, "model_code": d.model_code, "name": d.name, "firmware": d.firmware, "console": d.console,
@@ -5497,7 +5499,7 @@ def device_to_dict(d: Device) -> dict:
         **ethlink.to_dict(d),
         "last_packet_hex": d.last_packet.hex() if d.last_packet else None,
         "packets_received": d.ubnt_packets,
-        "packets": [packet_to_dict(r) for r in list(d.packets)[-10:]],
+        "packets": [packet_to_dict(r) for r in (list(d.packets) if full else list(d.packets)[-10:])],
         "found_from": [packet_to_dict(r) for r in d.samples],
     }
 
@@ -5634,7 +5636,7 @@ def parse_args(argv=None):
     o.add_argument("--json", action="store_true", help="JSON output")
     o.add_argument("--export", action="append", default=[], metavar="FILE",
                    help="also save a report: .html the Site Report (opens on any phone, prints to PDF), .csv or "
-                        ".json the scan's data (repeatable)")
+                        ".json the scan's data, .zip a Full Export: everything, packets as pcapng (repeatable)")
     o.add_argument("--site", default="", metavar="NAME", help="the site the Site Report is for, in its heading")
     o.add_argument("--raw", action="store_true", help="decode and hex-dump UBNT packets as they arrive; with -v, each device's packets "
                         "checked for damage")
@@ -5867,7 +5869,8 @@ class ScanResult:
         return render_direct(self.trunks, self.inv) if self.opts.direct else render_trunks(self.trunks, verbose)
 
 
-def result_to_dict(res: ScanResult) -> dict:
+def result_to_dict(res: ScanResult, full: bool = False) -> dict:
+    """full: every packet kept and every talker heard on a direct wire (the Full Export)."""
     return {
         "tool": "opendisco", "version": __version__,
         "scanned_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "duration_s": round(res.elapsed, 2),
@@ -5876,8 +5879,8 @@ def result_to_dict(res: ScanResult) -> dict:
                          for l in res.links],
         "alias_networks": [str(t.network) for t in res.base_targets],
         "trunks": [] if res.opts.direct else [trunk_to_dict(tr) for tr in res.trunks],
-        "direct": [direct_to_dict(tr, res.inv) for tr in res.trunks] if res.opts.direct else [],
-        "devices": [device_to_dict(d) for d in res.devices],
+        "direct": [direct_to_dict(tr, res.inv, full) for tr in res.trunks] if res.opts.direct else [],
+        "devices": [device_to_dict(d, full) for d in res.devices],
         "discovery_requesters": {ip: sorted(p) for ip, p in res.inv.requesters.items()},
         "unreadable_packets": {ip: [packet_to_dict(r) for r in recs] for ip, recs in res.inv.garbled.items()},
         "error_counters": res.counters or None,
@@ -5947,8 +5950,13 @@ def export_text(res: ScanResult, ext: str, site: str = "", demo: bool = False) -
 
 
 def write_export(res: ScanResult, path: str, site: str = "", demo: bool = False) -> None:
-    """Write a report; the format follows the file extension (.json, .csv, otherwise HTML)."""
+    """Write a report; the format follows the file extension (.json, .csv, .zip a Full Export
+    (fullexport.py), otherwise HTML)."""
     ext = os.path.splitext(path)[1].lower()
+    if ext == ".zip":
+        from opendisco import fullexport
+        fullexport.write_full_export(path, res, site=site, demo=demo)
+        return
     text = export_text(res, ext, site, demo)
     # A byte order mark, or Excel reads the CSV in the PC's legacy code page and garbles ✓ and ✗.
     with open(path, "w", encoding="utf-8-sig" if ext == ".csv" else "utf-8", newline="") as f:

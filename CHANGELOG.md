@@ -33,6 +33,10 @@ and known issues.
   window (Settings, Log in, Config, Config backups and the rest) are now never bigger than the
   screen leaves free, and open fully on it. Where a window's fields don't fit, they scroll and
   its buttons stay in view.
+- **Export > Full Export… saves everything from a scan in one .zip**: every device (hidden ones too)
+  with its report, data, decoded packets and a pcapng file for Wireshark, plus the site and security
+  reports, notes, the Log, config backups, downloaded firmware and what each device tool did.
+  index.html links it all; it holds the config backups, so keep it private.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in

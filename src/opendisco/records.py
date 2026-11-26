@@ -11,6 +11,7 @@ does. Standard library only.
     Notes(folder)                   .text(d) .set(d, text) .apply(devices) .entries()
     write_device_export(path, d, res, backups)   a device's report (.html), or a .zip with backups
     write_site_export(kind, path, ...)            SITE_EXPORTS' extras
+    FULL_EXPORT                                   Export's last choice; fullexport.py writes it
     site_report(res, site, demo)    the Site Report (core.write_export writes it to a .html)
     parse_sweep_list(text)          Settings' "Also sweep these subnets": (targets, problems)
 """
@@ -54,6 +55,9 @@ SITE_EXPORTS = [
     ("notes", N_("Notes…"), N_("Every device's note, seen in this scan or not"), ["html", "csv", "json"]),
     ("log", N_("Log…"), N_("The Log"), ["txt"]),
 ]
+# Last in Export's list: everything in one .zip (fullexport.py); its line adds fullexport.PRIVATE
+FULL_EXPORT = ("full", N_("Full Export…"), N_("Everything from this scan: every device, its packets (pcapng for "
+                                              "Wireshark), reports, logs, notes, backups and firmware"), ["zip"])
 FORMAT_NAMES = {"html": "HTML", "csv": "CSV", "json": "JSON", "zip": N_("a .zip"), "txt": N_("a text file")}
 
 
