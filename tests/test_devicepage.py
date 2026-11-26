@@ -645,6 +645,149 @@ class Pane(unittest.TestCase):
         pane = devicepage.Pane(SimpleNamespace(WebView=Linux), lambda **style: style, lambda *said: None)
         self.assertFalse(hasattr(pane.view, "on_navigation_starting"))  # (setting it there only prints a notice)
 
+    # -- Linux: WebKitGTK is asked itself (Toga's GTK web view doesn't ask) ---------------------
+    class Decision:
+        """What WebKitGTK hands its decide-policy signal: where the view wants to go, and a way to say no."""
+
+        def __init__(self, uri):
+            self.uri, self.ignored = uri, False
+
+        def get_navigation_action(self):
+            return SimpleNamespace(get_request=lambda: SimpleNamespace(get_uri=lambda: self.uri))
+
+        def ignore(self):
+            self.ignored = True
+
+    def decide(self, pane, uri, kind="navigation-action"):
+        decision = self.Decision(uri)
+        return pane._decide(None, decision, SimpleNamespace(value_nick=kind)), decision.ignored
+
+    def gtk_pane(self, linux=True, connect=None):
+        connected = []
+
+        class Gtk(self.View):
+            def __init__(view, **kwargs):
+                super().__init__(**kwargs)
+                view._impl = SimpleNamespace(
+                    SUPPORTS_ON_NAVIGATION_STARTING=False,
+                    native=SimpleNamespace(connect=connect or (lambda signal, handler: connected.append((signal, handler)))))
+
+        kept, devicepage.LINUX = devicepage.LINUX, linux
+        self.addCleanup(setattr, devicepage, "LINUX", kept)
+        self.said, self.logged, self.gave_up = [], [], []
+        pane = devicepage.Pane(SimpleNamespace(WebView=Gtk), lambda **style: style, lambda *said: None,
+                               log=self.logged.append)
+        return pane, connected
+
+    def test_on_linux_webkit_is_asked_and_only_the_page_s_own_loading_is_let_through(self):
+        pane, connected = self.gtk_pane()
+        self.assertEqual([signal for signal, _handler in connected], ["decide-policy"])
+        self.assertEqual(connected[0][1], pane._decide)
+        self.assertEqual(self.decide(pane, devicepage.ROOT), (False, False))  # its loading: WebKit goes on
+        for uri in (devicepage.ROOT, "https://example.invalid/", "file:///etc/passwd", "about:blank", None):
+            self.assertEqual(self.decide(pane, uri), (True, True), uri)  # refused, and decided here
+        self.assertEqual(self.decide(pane, "https://example.invalid/", "new-window-action"), (True, True))
+        self.assertEqual(self.decide(pane, devicepage.ROOT, "new-window-action"), (True, True))
+
+    def test_the_leave_is_for_the_page_s_own_address_and_each_loading_has_one(self):
+        pane, _connected = self.gtk_pane()
+        self.assertEqual(self.decide(pane, "https://example.invalid/"), (True, True))  # not what was loaded
+        self.assertEqual(self.decide(pane, devicepage.ROOT), (False, False))
+        self.assertEqual(self.decide(pane, devicepage.ROOT), (True, True))
+        pane._load()  # loaded again (the page went away): one more
+        self.assertEqual(self.decide(pane, devicepage.ROOT), (False, False))
+        self.assertEqual(self.decide(pane, devicepage.ROOT), (True, True))
+
+    def test_a_leave_webkit_never_asked_about_is_gone_once_the_page_is_up(self):
+        pane, _connected = self.gtk_pane()
+        pane.wanted = {"key": "a"}
+        self.run_pump(pane, 0.3)
+        self.assertTrue(pane.ready)
+        self.assertEqual(self.decide(pane, devicepage.ROOT), (True, True))
+
+    def test_what_webkit_does_with_a_response_is_its_own_business(self):
+        pane, _connected = self.gtk_pane()
+        self.assertEqual(self.decide(pane, "https://example.invalid/", "response"), (False, False))
+
+    def test_a_decision_that_cannot_be_read_is_left_to_webkit(self):
+        pane, _connected = self.gtk_pane()
+        self.assertIs(pane._decide(None, object(), SimpleNamespace(value_nick="navigation-action")), False)
+        self.assertIs(pane._decide(None, None, None), False)
+
+    def test_webkit_is_not_asked_off_linux_and_a_view_that_cannot_be_asked_changes_nothing(self):
+        _pane, connected = self.gtk_pane(linux=False)
+        self.assertEqual(connected, [])
+
+        def refuses(signal, handler):
+            raise TypeError("no such signal")
+
+        pane, _connected = self.gtk_pane(connect=refuses)
+        pane.wanted = {"key": "a", "head": "one"}
+        self.run_pump(pane, 0.3)
+        self.assertTrue(pane.ready)  # the page comes up as before
+
+    # -- Windows: Toga's leave to navigate, when it can't be found -------------------------------
+    def windows_pane(self, impl, windows=True):
+        class Windows(self.View):
+            def __init__(view, **kwargs):
+                super().__init__(**kwargs)
+                view._impl = impl
+                view.on_navigation_starting = None
+
+        kept, devicepage.WINDOWS = devicepage.WINDOWS, windows
+        self.addCleanup(setattr, devicepage, "WINDOWS", kept)
+        self.said, self.logged, self.gave_up = [], [], []
+        return devicepage.Pane(SimpleNamespace(WebView=Windows), lambda **style: style, lambda *said: None,
+                               log=self.logged.append)
+
+    def test_on_windows_a_toga_without_the_leave_to_take_back_is_logged_once(self):
+        pane = self.windows_pane(SimpleNamespace())
+        pane.wanted = {"key": "a"}
+        self.run_pump(pane, 0.3)
+        self.assertEqual(len(self.logged), 1)
+        self.assertIn("_allowed_url", self.logged[0])
+        pane._load()  # loaded again: not said twice
+        self.run_pump(pane, 0.3)
+        self.assertEqual(len(self.logged), 1)
+
+    def test_nothing_is_logged_where_the_leave_is_there_or_off_windows(self):
+        for impl, windows in ((SimpleNamespace(_allowed_url="about:blank"), True),
+                              (SimpleNamespace(_allowed_url=None), True), (SimpleNamespace(), False)):
+            pane = self.windows_pane(impl, windows)
+            pane.wanted = {"key": "a"}
+            self.run_pump(pane, 0.3)
+            self.assertTrue(pane.ready)
+            self.assertEqual(self.logged, [])
+            self.assertIsNone(getattr(impl, "_allowed_url", None))
+
+    # -- why the pane gave way to text stays known ------------------------------------------------
+    def test_the_pane_keeps_the_line_that_says_why_it_gave_up(self):
+        devicepage.LOAD_WITHIN = 0.2
+        pane = self.pane()
+        self.assertEqual(pane.gave_up, "")
+        pane.view.up = False
+        pane.show({"key": "a", "head": "one"})
+        self.run_pump(pane, 1.5)
+        self.assertTrue(pane.dead)
+        self.assertEqual(pane.gave_up, self.logged[-1])
+        self.assertIn("as text", pane.gave_up)
+
+    def test_the_app_writes_that_line_again_whenever_it_empties_the_log(self):
+        """app.py can't be loaded without Toga, so it's read as text: the Log is emptied in one
+        place, which writes the line again, and _page_failed keeps the line for it."""
+        import ast
+        app = Path(__file__).resolve().parents[1] / "src" / "opendisco" / "app.py"
+        tree = ast.parse(app.read_text(encoding="utf-8"))
+        functions = {node.name: node for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        emptied = [name for name, node in functions.items() for inner in ast.walk(node)
+                   if isinstance(inner, ast.Assign) and ast.unparse(inner.targets[0]) == "self.log.value"]
+        self.assertEqual(emptied, ["_start_log"])
+        self.assertIn("self.page_gave_up", ast.unparse(functions["_start_log"]))
+        self.assertIn("self.page_gave_up = self.device_page.gave_up", ast.unparse(functions["_page_failed"]))
+        callers = [name for name, node in functions.items() if "self._start_log(" in ast.unparse(node)]
+        self.assertEqual(sorted(callers), ["_show_demo", "on_start"])
+
 
 class Terminal(unittest.TestCase):
     """The Terminal's part in a device being selected again: it leaves what shows alone."""

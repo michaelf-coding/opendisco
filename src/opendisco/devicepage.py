@@ -29,6 +29,7 @@ import asyncio
 import json
 import re
 import secrets
+import sys
 import time
 
 from opendisco import core, linkhealth, mainview, records, vulns
@@ -577,6 +578,7 @@ TICK = 1.0  # seconds between on_tick calls, for what changes with no word to th
 ANSWER_WITHIN = 5.0  # seconds the page has to answer a question
 LOAD_WITHIN = 15.0  # seconds a page loaded has to come up
 RELOADS = 2  # times in a row the page is loaded again before the pane gives up
+WINDOWS, LINUX = sys.platform == "win32", sys.platform.startswith("linux")
 
 
 class Pane:
@@ -590,7 +592,8 @@ class Pane:
     The page can go away under the app (the web view's process ends, the view starts over): when
     it stops answering, it's loaded again and everything is sent again, with a line for the Log
     (log). When it won't come up at all (a web view that can't run script), failed() is called,
-    once, and the pane does nothing more: the app shows the device as text instead."""
+    once, and the pane does nothing more: the app shows the device as text instead; gave_up
+    keeps the Log's line that says why."""
 
     def __init__(self, toga, Pack, said, on_tick=None, showing=None, dark: bool = False, log=None, failed=None):
         self.said, self.on_tick, self.showing, self.log, self.failed = said, on_tick, showing, log, failed
@@ -603,6 +606,9 @@ class Pane:
         self.dead = False  # it never came up: given up on (failed() was called)
         self.failures = 0  # times in a row it stopped answering, or didn't come up
         self.since = 0.0  # when the page was last loaded
+        self.leave = 0  # Linux: the loads WebKitGTK is still to ask about, each the page's own (_decide)
+        self.unguarded = False  # Windows: Toga's leave to navigate couldn't be taken back (said once)
+        self.gave_up = ""  # the Log's line on why the pane gave up, once it has
         self.view = toga.WebView(style=Pack(flex=1))
         self._refuse_navigation()
         self._load()
@@ -624,26 +630,57 @@ class Pane:
     def _refuse_navigation(self) -> None:
         """The page never goes to another address: where the web view asks before it navigates
         (Toga's does on Windows and macOS, not on Linux), the answer is always no. Its own
-        loading isn't asked about."""
+        loading isn't asked about. On Linux, where Toga's web view doesn't ask, WebKitGTK itself
+        does (its decide-policy signal): _decide answers."""
         try:
             if getattr(self.view._impl, "SUPPORTS_ON_NAVIGATION_STARTING", True):
                 self.view.on_navigation_starting = lambda widget, url=None, **kwargs: False
         except Exception:
             pass  # (a Toga without the handler: the page's policy and its lack of links still hold)
+        try:
+            if LINUX:
+                self.view._impl.native.connect("decide-policy", self._decide)
+        except Exception:
+            pass  # (not a WebKitGTK view: as before, a page that leaves is loaded again)
+
+    def _decide(self, native, decision, kind, *more) -> bool:
+        """WebKitGTK asks before the view goes to an address or opens a window. Only the page's
+        own loading is let through: one leave for each time _load loads it, and only to the
+        page's own address. Anything else is refused. True says it was decided here; anything
+        that goes wrong leaves the decision to WebKit, as before there was this."""
+        try:
+            what = getattr(kind, "value_nick", "")
+            if what not in ("navigation-action", "new-window-action"):
+                return False  # (what to do with a response: WebKit's own business)
+            if what == "navigation-action" and self.leave > 0:
+                if decision.get_navigation_action().get_request().get_uri() == ROOT:
+                    self.leave -= 1
+                    return False
+            decision.ignore()
+            return True
+        except Exception:
+            return False
 
     def _load(self) -> None:
         """Load the page (again): nothing is shown or sent yet."""
         self.ready, self.shown, self.since = False, {}, time.monotonic()
+        self.leave = 1
         self.view.set_content(ROOT, page_html(self.dark))
 
     def _loaded(self) -> None:
         """The page is up: from here on nothing more may load in the view. (Toga's Windows web view
         goes on allowing every navigation after content was set as a string: that leave is taken
         back, so the handler above is asked.)"""
-        self.ready, self.failures = True, 0
+        self.ready, self.failures, self.leave = True, 0, 0
         try:
             if getattr(self.view._impl, "_allowed_url", None) is not None:
                 self.view._impl._allowed_url = None
+            elif WINDOWS and not hasattr(self.view._impl, "_allowed_url") and not self.unguarded:
+                self.unguarded = True  # (a Toga that keeps it elsewhere: navigation may be open again)
+                if self.log:
+                    self.log("Device page: this Toga's Windows web view has no _allowed_url, so the leave to "
+                             "navigate its loading had couldn't be taken back. The page may not be asked before "
+                             "it goes to another address.")
         except Exception:
             pass
         self._send()
@@ -657,8 +694,9 @@ class Pane:
         self.failures += 1
         if self.failures > RELOADS:
             self.dead = True
+            self.gave_up = f"The device page's web view doesn't run its page ({why}): showing the device as text."
             if self.log:
-                self.log(f"The device page's web view doesn't run its page ({why}): showing the device as text.")
+                self.log(self.gave_up)
             if self.failed:
                 self.failed()
             return
