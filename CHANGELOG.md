@@ -8,6 +8,41 @@ and known issues.
 
 ## Unreleased
 
+- **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
+  a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
+  device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
+  management Wi-Fi, so that address no longer counts as a conflict between radios.
+- **Two devices on the same IP are both listed, each flagged "IP conflict".** A device seen only
+  through ARP, mDNS, SSDP or listening (one with discovery off, say) at the address of a device
+  already found was folded into it as one of its "Other MACs", so it never showed. A MAC is now
+  taken as the same device's only when it's one of its own (listed for its interfaces or LLDP
+  chassis, or a few numbers away on the same OUI); any other is a device of its own.
+- **More Ubiquiti gear answers on very wide subnets.** On a subnet too wide to sweep (a /8, say),
+  Ubiquiti gear seen in the ARP table or on the wire that didn't answer the broadcasts is now
+  probed one address at a time, as on a smaller subnet. When it still doesn't answer, "No
+  discovery reply" says why that may be: the device is probably set up with a smaller subnet
+  this computer's address isn't in, and newer firmware ignores discovery from outside its own.
+- **"Wrong subnet" is now "Not on your subnet", a notice rather than a warning.** A device set up
+  for another subnet isn't a fault. It's no longer flagged at all when the scan reached it
+  through a temporary address in its subnet.
+- **"MAC only" instead of "OK".** Gear heard on the wire by its MAC address alone (no ARP or IPv4)
+  was listed as OK although nothing about it had been checked. It now says so, and names the
+  listed device it's probably another interface of when their MACs are close.
+- **Direct to a device lists less noise.** On a port that turns out to be a shared network, gear
+  heard only in other subnets or only by its MAC is left out of the device list (the port's own
+  section still names it). Sniff the wire lists it as before. "Other subnet" no longer says a
+  temporary address was tried when none was.
+- **Probe discovered networks.** A new switch next to Probe listed networks (`--discovered` on
+  the command line) probes the subnets of the devices a scan finds outside this computer's own:
+  a device at 192.168.5.23 while the computer is on 192.168.1.0/24 gets 192.168.5.0/24 probed
+  through a temporary address, with no networks file to edit. Gear found there that is in yet
+  another subnet gets one more round. A device whose only address is self-assigned (169.254.x.x,
+  no DHCP) is probed there too. airMAX's 192.168.172.x wireless management address, the extra
+  169.254 address radios with a lease report, public addresses and the subnets you scan as
+  targets are left out.
+- **Trunk VLANs probes a tagged native VLAN.** When the switch reports VLAN 1 (say) as the port's
+  native VLAN but frames also arrive tagged with VLAN 1, a second network is sharing that VLAN id.
+  Trunk VLANs used to skip it; it now probes it through a tagged interface like any other VLAN.
 - **Sort the device list by any column.** Click a column's heading (IP, MAC, Name, Model,
   Firmware, Status and the rest) to sort by it, and click it again for the other way round. IPs
   and MACs sort as addresses (10.0.0.9 before 10.0.0.10), firmware versions and ports by their

@@ -331,6 +331,8 @@ class OpenDiscoApp(toga.App):
                                        style=Pack(flex=1) if phone_ui else Pack(width=90))
         self.aliases = toga.Switch(_("Probe listed networks (temporary addresses)"), enabled=self.caps["aliases"])
         self.aliases_choice = None  # the switch as it was set, while a mode that needs it on is picked
+        # the subnets of devices found outside this computer's, through temporary addresses too
+        self.discovered = toga.Switch(_("Probe discovered networks"), enabled=self.caps["aliases"])
         self.deep = toga.Switch(_("Deep checks (ports, console API)"),
                                 value=phone_ui and bool(self.settings.get("deep_checks")))  # phones: in Settings
         # GTK draws − and + beside the number, so on Linux the box takes its own width (for "300")
@@ -406,7 +408,7 @@ class OpenDiscoApp(toga.App):
             if not mobile:
                 controls += [toga.Label(_("Interface")), self.port]
             controls += [self.start_button, self.stop_button] + ([] if mobile else [self.mode_help])
-            options = [self.aliases, self.deep] if not mobile else [self.deep]
+            options = [self.aliases, self.discovered, self.deep] if not mobile else [self.deep]
             if self.offers_listening:
                 options += [toga.Label(_("Listen (s)")), self.listen]
             if not mobile:
@@ -965,6 +967,7 @@ class OpenDiscoApp(toga.App):
             self.aliases.enabled = not forced and name != "Quick" and "--demo" not in flags
             if forced:
                 self.aliases.value = True
+            self.discovered.enabled = name != "Quick" and "--demo" not in flags
         if self.listen.value in (20, 45):  # a time set by hand stays
             self.listen.value = 45 if name == "Direct to a device" else 20
 
@@ -973,6 +976,8 @@ class OpenDiscoApp(toga.App):
         args = list(flags) + ["--networks", str(self.networks_path), "--no-color"]
         if self.aliases.value and self.caps["aliases"] and name != "Quick" and needs != "vlans":
             args.append("-a")
+        if self.discovered.value and self.caps["aliases"] and name != "Quick" and "--demo" not in flags:
+            args.append("--discovered")
         if self.deep.value:
             args.append("--deep")
         if needs in ("listen", "vlans"):
@@ -1009,7 +1014,7 @@ class OpenDiscoApp(toga.App):
                 self.status.text = f"Npcap: {error}"
                 return False
             self.status.text = _("Npcap is installed.")
-        if ("-a" in self._args() or needs == "vlans") and not winnet.is_admin():
+        if ({"-a", "--discovered"} & set(self._args()) or needs == "vlans") and not winnet.is_admin():
             if await self.main_window.dialog(toga.QuestionDialog(
                     _("Administrator rights needed"),
                     _("Temporary addresses change a network adapter's settings, which Windows only lets "
