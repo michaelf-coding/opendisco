@@ -1975,7 +1975,7 @@ class OpenDiscoApp(toga.App):
         if [key for key, _ in rows] == [getattr(row, "key", None) for row in data]:
             for row, (_, values) in zip(data, rows):
                 for attr, value in values.items():
-                    if getattr(row, attr) != value:
+                    if mainview.cell_changed(getattr(row, attr), value):
                         setattr(row, attr, value)
         else:
             self.table.data = [dict(values, key=key) for key, values in rows]

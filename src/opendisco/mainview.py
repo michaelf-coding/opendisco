@@ -67,6 +67,16 @@ def firmware_text(d) -> str:
     return d.firmware
 
 
+def cell_changed(old, new) -> bool:
+    """Whether a row's cell is to be written again. A cell with a status dot is (icon, text): the
+    dots are told apart by which one they are (there's one icon a level), never by asking Toga
+    whether two icons are equal, which Toga's GTK icons before 0.5.7 can't answer (a device whose
+    dot changed colour stopped the list being brought up to date there)."""
+    if isinstance(old, tuple) and isinstance(new, tuple) and len(old) == len(new) == 2:
+        return old[0] is not new[0] or old[1] != new[1]
+    return type(old) is not type(new) or old != new
+
+
 def status_text(text: str) -> str:
     """The list's Status cell beside a status dot: core's text without its leading red exclamation
     mark (core.ALERT, for a known CVE), which the red dot already says."""

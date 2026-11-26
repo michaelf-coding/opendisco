@@ -6,6 +6,14 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Running from source on Linux with an older Toga: the list keeps up when a device's dot changes
+  colour.** With Toga's GTK backend before 0.5.7 (what Debian 13's own PyGObject allows), a device
+  whose status changed level, after Rescan device say, stopped the list being brought up to date,
+  with "'Icon' object has no attribute 'path'" in the Log. The installers carry Toga 0.5.7 and
+  weren't affected.
+
 ## 2.0.0 (2026-11-26)
 
 - **Product names instead of model codes.** Ubiquiti gear often reports a short code (US24PRO,
