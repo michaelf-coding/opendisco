@@ -75,7 +75,7 @@ def search_text(d) -> str:
     """Everything the search looks through for a device, in lower case: its addresses, MACs,
     model, name, vendor, firmware, Status text (and the name of each finding, in English too), Via and note."""
     macs = [m for m in (d.mac, *sorted(d.other_macs)) if m]
-    fields = [*d.ips, *macs, *(m.replace(":", "") for m in macs), d.model, d.name, d.vendor, d.firmware,
+    fields = [*d.ips, *macs, *(m.replace(":", "") for m in macs), d.model, d.model_code, d.name, d.vendor, d.firmware,
               d.info.get("firmware") or "", core.status_cell(d)[0],
               *(core.status_label(tag) for _, tag, _ in d.issues),
               *(core.STATUS_LABELS.get(tag, "") for _, tag, _ in d.issues),
@@ -920,6 +920,27 @@ def family_name(d) -> str:
         return FAMILY_NAMES["unifi-os"]
     if re.match(r"(?i)ltu", d.fw_platform or d.info.get("platform") or ""):
         return "LTU"
+    return _family_by_model(d.model, d.model_code)
+
+
+# airMAX product names, for gear known only by its model (seen through LLDP, say: no firmware to go by)
+_AIRMAX_NAME = re.compile(r"(?i)\b(?:PowerBeam|NanoBeam|NanoStation|LiteBeam|Rocket|IsoStation|PrismStation|airGrid|"
+                          r"Bullet|LiteAP|NanoBridge|PicoStation|LiteStation|PowerBridge)\b")
+_AC_TOKEN = re.compile(r"\b\d*AC\b|\bGen ?2\b")  # 5AC, "LiteAP AC", Gen2
+_M_TOKEN = re.compile(r"\bM(?:2|3|5|365|900)\b|\bloco M")  # NanoStation M5, Bullet M2, loco M900
+
+
+def _family_by_model(model: str, code: str = "") -> str:
+    """The family a model name shows ("AmpliFi", "airMAX AC", "airMAX M"), or "". Only for the
+    summary: CVE matching (vulns.device_family) stays with what the device reports."""
+    model, code = model or "", code or ""
+    if model.startswith("AmpliFi") or code.startswith("AFi-"):
+        return "AmpliFi"
+    if _AIRMAX_NAME.search(model):
+        if _AC_TOKEN.search(model):
+            return FAMILY_NAMES["airmax-ac"]
+        if _M_TOKEN.search(model):
+            return FAMILY_NAMES["airmax-m"]
     return ""
 
 
