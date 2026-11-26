@@ -27,7 +27,7 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, credstore, devicetools, fullexport, i18n, linkhealth, terminal, terms
+from opendisco import core, credstore, devicetools, fullexport, i18n, linkhealth, savedlogins, terminal, terms
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
@@ -154,6 +154,267 @@ def _login(app, d, user: str, password: str, port: int, via: tuple = ()) -> sshr
     return sshrun.Login(d.ip, port, user, password, terminal.host_key_alias(d.mac, d.ip), app.known_hosts, via)
 
 
+# ---------------------------------------------------------------------------
+# Saved logins (Settings): the login windows' Saved login list and what fills a login window
+# ---------------------------------------------------------------------------
+
+async def login_to_fill(app, d=None, its_password: bool = True) -> tuple:
+    """(username, password, saved login or None) to open a login window with, one rule for them
+    all: a device's own remembered login (its password too when its_password); for a device with
+    none (or none given), the default saved login; else the last username typed. A device with a
+    login of its own never gets the default's, even when its password can't be read. (It asks the
+    credential store from a worker thread, so the windows' sync calls after it don't wait.)"""
+    can_store = await _work(credstore.available)
+    saved = _remembered(app, d) if d is not None else None
+    if saved and saved.get("user"):
+        password = await _work(credstore.load, d.mac) if its_password and can_store else None
+        return saved["user"], password or "", None
+    entry = savedlogins.default(app.settings) if can_store else None
+    if entry is not None:
+        password = await _work(savedlogins.password, entry, credstore)
+        if password is not None:
+            return entry["user"], password, entry
+    return app.settings.get("ssh_user") or "", "", None
+
+
+class SavedLoginPicker:
+    """The Saved login row above a login window's Username (row): choosing a saved login fills the
+    username and password boxes with it, once the credential store answers. While it's filling,
+    busy() is True and the window shouldn't log in yet; close() when the window closes, so a late
+    answer goes nowhere. picked() is the saved login chosen."""
+
+    def __init__(self, app, user_box, password_box, entries, chosen):
+        self.app, self.user_box, self.password_box = app, user_box, password_box
+        self.filling, self.closed = None, False
+        items = [{"title": _("Type it in"), "id": ""}] + [{"title": savedlogins.title(e), "id": e["id"]}
+                                                          for e in entries]
+        self.selection = toga.Selection(items=items, accessor="title", style=Pack(flex=1))
+        if chosen is not None:
+            self.selection.value = next((row for row in self.selection.items if row.id == chosen["id"]),
+                                        self.selection.items[0])
+        self.shown = self.picked()  # what the boxes hold: Type it in clears only what a saved login put there
+        self.selection.on_change = self._changed
+        self.row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
+            toga.Label(_("Saved login"), style=Pack(width=80)), self.selection])
+
+    def picked(self) -> dict | None:
+        row = self.selection.value
+        return savedlogins.find(self.app.settings, getattr(row, "id", "")) if row is not None else None
+
+    def busy(self) -> bool:
+        return self.filling is not None
+
+    def close(self):
+        self.closed = True
+
+    def _changed(self, widget, **kwargs):
+        entry = self.picked()
+        self.filling = None
+        if entry is None:
+            if self.shown is not None:  # back to typing: not the saved login's password
+                self.password_box.value = ""
+                self.shown = None
+                self.user_box.focus()
+            return
+        self.filling = entry["id"]
+        self.app.loop.create_task(self._fill(entry))
+
+    async def _fill(self, entry):
+        password = await _work(savedlogins.password, entry, credstore)
+        if self.closed or self.filling != entry["id"]:  # the window closed, or another was chosen
+            return
+        self.filling, self.shown = None, entry
+        self.user_box.value = entry["user"]
+        self.password_box.value = password or ""
+        if password is None:
+            self.app.status.text = tr("{store} has no password for the saved login {label}: type it, or save it "
+                                      "again in Settings.", store=credstore.store_name(), label=entry["label"])
+        self.password_box.focus()
+
+
+def saved_login_picker(app, user_box, password_box, chosen: dict | None = None) -> SavedLoginPicker | None:
+    """The Saved login list for a login window (its .row goes above Username), or None when no
+    login is saved or there's no credential store, so the window shows no empty list. chosen is the
+    saved login the boxes hold already. Call login_to_fill first: it asks the store from a worker."""
+    entries = savedlogins.entries(app.settings)
+    if not entries or not credstore.available():
+        return None
+    return SavedLoginPicker(app, user_box, password_box, entries, chosen)
+
+
+def saved_logins_section(app) -> toga.Box:
+    """Settings' Saved logins: the list, with Add…, Edit… and Remove. A box to put in Settings
+    wherever it goes; it saves settings.json itself."""
+    heading = Pack(font_weight="bold", margin_top=6)
+    said = toga.Label("", style=Pack(flex=1))
+    can_store = []  # [True] once the credential store answers (it can take a while: asked from a worker)
+
+    def rows():
+        return [{"label": e["label"], "user": e["user"], "id": e["id"],
+                 "default": "✓" if savedlogins.is_default(app.settings, e) else ""}
+                for e in savedlogins.entries(app.settings)]
+
+    table = toga.Table(columns=[AccessorColumn(_("Label"), "label"), AccessorColumn(_("Username"), "user"),
+                                AccessorColumn(_("Default"), "default")],
+                       data=rows(), missing_value="", style=Pack(height=110))
+
+    def refresh():
+        table.data = rows()
+        edit.enabled = remove.enabled = False
+
+    def entry_of(row) -> dict | None:
+        return savedlogins.find(app.settings, getattr(row, "id", None)) if row is not None else None
+
+    def select(widget, **kwargs):
+        edit.enabled = remove.enabled = entry_of(table.selection) is not None
+
+    async def open_form(entry):
+        done = await _saved_login_window(app, entry)
+        if done:
+            said.text = _fill(done, 60)
+            refresh()
+
+    def edit_row(row):
+        entry = entry_of(row)
+        if entry is not None and can_store:
+            app.loop.create_task(open_form(entry))
+
+    async def forget(widget, **kwargs):
+        entry = entry_of(table.selection)
+        if entry is None:
+            return
+        if not await app.main_window.dialog(toga.ConfirmDialog(
+                _("Remove saved login"), tr("Remove the saved login {label}? Its password is deleted from {store}.",
+                                            label=entry["label"], store=credstore.store_name()))):
+            return
+        deleted = await _work(savedlogins.forget_password, entry["id"], credstore)
+        savedlogins.remove(app.settings, entry["id"])
+        app._save_settings()
+        said.text = _fill(tr("Removed {label}.", label=entry["label"]) if deleted
+                          else tr("Removed {label} from the list, but {store} didn't delete its password: delete "
+                                  "it there by hand.", label=entry["label"], store=credstore.store_name()), 60)
+        refresh()
+
+    add = toga.Button(_("Add…"), enabled=False, on_press=lambda w, **kw: app.loop.create_task(open_form(None)))
+    edit = toga.Button(_("Edit…"), enabled=False, on_press=lambda w, **kw: edit_row(table.selection))
+    remove = toga.Button(_("Remove"), enabled=False, on_press=forget)
+    table.on_select = select
+    table.on_activate = lambda widget, row, **kw: edit_row(row)
+    about = toga.Label(app._wrap(tr("Usernames and passwords the login windows offer in their Saved login list, each "
+                                    "under a label. The default fills the login fields of a device with no login of "
+                                    "its own remembered. Passwords are kept in {store}, never in a file.",
+                                    store=credstore.store_name())))
+
+    async def ask_store():
+        if await _work(credstore.available):
+            can_store.append(True)
+            add.enabled = True
+        else:
+            about.text = app._wrap(_("This computer has no credential store the app can use, so logins can't be "
+                                     "saved."))
+
+    app.loop.create_task(ask_store())
+    return toga.Box(style=Pack(direction=COLUMN, gap=8), children=[
+        toga.Label(_("Saved logins"), style=heading),
+        about,
+        table,
+        toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[said, add, edit, remove])])
+
+
+async def _saved_login_window(app, entry: dict | None) -> str:
+    """Add a saved login (entry None) or change one; what was done, for Settings to say, or ""
+    when cancelled. Only the credential store is asked from a worker thread; the settings change
+    on this one."""
+    answer = app.loop.create_future()
+    label_box = toga.TextInput(value=entry["label"] if entry else "", placeholder=_("e.g. Office radios"),
+                               style=Pack(flex=1))
+    user_box = toga.TextInput(value=entry["user"] if entry else "", placeholder=_("e.g. ubnt or admin"),
+                              style=Pack(flex=1))
+    hint = _("unchanged") if entry else ""
+    first = toga.PasswordInput(placeholder=hint, style=Pack(flex=1))
+    second = toga.PasswordInput(placeholder=hint, style=Pack(flex=1))
+    default = toga.Switch(_("Use as the default for every login"),
+                          value=savedlogins.is_default(app.settings, entry) if entry
+                          else not savedlogins.entries(app.settings))
+    trouble = toga.Label("", style=Pack(flex=1))
+    working = []
+
+    async def save():
+        if working or answer.done():
+            return
+        label, user = label_box.value.strip(), user_box.value.strip()
+        wrong = savedlogins.problem(app.settings, label, user, entry["id"] if entry else None)
+        if not wrong and first.value != second.value:
+            wrong = _("The two passwords aren't the same.")
+        if not wrong and not entry and not first.value:
+            wrong = _("A saved login needs a password.")
+        if not wrong and entry and savedlogins.find(app.settings, entry["id"]) is None:
+            wrong = _("This saved login was removed meanwhile: close this window and add it again.")
+        if wrong:
+            trouble.text = _fill(wrong, 46)
+            return
+        entry_id = entry["id"] if entry else savedlogins.new_id()
+        if first.value:
+            working.append(True)
+            cancel_button.enabled = False  # it's saved once the store answers, closed or not
+            trouble.text = tr("Saving in {store}…", store=credstore.store_name())
+            try:
+                stored = await _work(savedlogins.store_password, entry_id, user, first.value, credstore)
+            finally:
+                working.clear()
+                cancel_button.enabled = True
+            if not stored:
+                trouble.text = _fill(tr("{store} didn't take the password, so nothing was saved.",
+                                        store=credstore.store_name()), 46)
+                return
+        kept = savedlogins.save(app.settings, entry_id, label, user, default.value, new=entry is None)
+        if kept is None:  # removed while the store was being asked
+            trouble.text = _fill(_("This saved login was removed meanwhile: close this window and add it again."), 46)
+            return
+        app._save_settings()
+        if not answer.done():
+            answer.set_result(tr("Saved {label}.", label=kept["label"]))
+        window.close()
+
+    def cancel(*args, **kwargs):
+        if working:
+            return
+        if not answer.done():
+            answer.set_result("")
+        window.close()
+
+    def closing(widget, **kwargs):
+        if working:  # stays open until the store has answered
+            return False
+        if not answer.done():
+            answer.set_result("")
+        return True
+
+    label_box.on_confirm = lambda widget: user_box.focus()
+    user_box.on_confirm = lambda widget: first.focus()
+    first.on_confirm = lambda widget: second.focus()
+    second.on_confirm = lambda widget: app.loop.create_task(save())
+    label = Pack(width=110)
+    row = Pack(direction=ROW, align_items="center", gap=8)
+    size = (520, 300)
+    cancel_button = toga.Button(_("Cancel"), on_press=cancel)
+    window = toga.Window(title=_("Edit saved login") if entry else _("Add saved login"), on_close=closing,
+                         **app._window_frame(size, resizable=False))
+    window.content = app._fit_content(size, [
+        toga.Box(style=row, children=[toga.Label(_("Label"), style=label), label_box]),
+        toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
+        toga.Box(style=row, children=[toga.Label(_("Password"), style=label), first]),
+        toga.Box(style=row, children=[toga.Label(_("Again"), style=label), second]),
+        default,
+        toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
+            trouble,
+            cancel_button,
+            toga.Button(_("Save"), on_press=lambda w: app.loop.create_task(save()))])])
+    app._show_over_main(window)
+    label_box.focus()
+    return await answer
+
+
 async def ask_route(app, d, purpose: str, hops_only: bool = False):
     """The login for d, through the devices on its route (found_by), each asked for in turn,
     nearest first. A device this computer can reach itself is logged in to directly. With
@@ -191,15 +452,14 @@ async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | Non
     credential store is asked from a worker thread: it can wait up to a minute to be unlocked.)"""
     saved = _remembered(app, d)
     can_remember = await _work(credstore.available)  # (asked once; _login_window reads the answer kept)
-    password = await _work(credstore.load, d.mac) if saved and can_remember else None
-    user = (saved or {}).get("user") or app.settings.get("ssh_user") or ""
+    user, password, chosen = await login_to_fill(app, d)
     port = int((saved or {}).get("port") or d.port("ssh"))
     problem, remember = "", bool(saved)
     while True:  # until it works or is cancelled, keeping what was typed and ticked
-        answer = await _login_window(app, d, purpose, user, password or "", port, remember, problem)
+        answer = await _login_window(app, d, purpose, user, password or "", port, remember, problem, chosen)
         if answer is None:
             return None
-        user, password, port, remember = answer
+        user, password, port, remember, chosen = answer
         login = _login(app, d, user, password, port, via)
         app.status.text = tr("Logging in to {where}…", where=login.where)
         try:
@@ -233,10 +493,11 @@ async def warn_factory_login(app, d, login) -> None:
                 _("Factory login"), f"{_label(d)}\n\n{core.factory_login_text(login.user, login.password)}"))
 
 
-async def _login_window(app, d, purpose, user, password, port, remembered, problem):
+async def _login_window(app, d, purpose, user, password, port, remembered, problem, chosen=None):
     answer = app.loop.create_future()
     user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
     password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
+    picker = saved_login_picker(app, user_box, password_box, chosen)
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
     trouble = toga.Label(_fill(problem, 46), style=Pack(flex=1))
     can_remember = bool(d.mac) and credstore.available()
@@ -254,14 +515,22 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
             if not text.isdigit() or not 0 < int(text) < 65536:
                 trouble.text = _fill(_("The port is a number from 1 to 65535."), 46)
                 return
-            answer.set_result((user_box.value.strip(), password_box.value, int(text), remember.value))
+            if picker and picker.busy():
+                trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
+                return
+            answer.set_result((user_box.value.strip(), password_box.value, int(text), remember.value,
+                               picker.picked() if picker else None))
         else:
             answer.set_result(None)
+        if picker:
+            picker.close()
         window.close()
 
     def closing(widget, **kwargs):
         if not answer.done():
             answer.set_result(None)
+        if picker:
+            picker.close()
         return True
 
     password_box.on_confirm = lambda widget: finish(True)
@@ -273,12 +542,13 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
         else _("The password goes only to ssh and scp."),
         tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()) if can_remember
         else _("This computer has no credential store the app can use, so it isn't remembered."))
-    size = (560, 300)
+    size = (560, 340 if picker else 300)
     window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), on_close=closing,
                          **app._window_frame(size, resizable=False))
     window.content = app._fit_content(size, [
         toga.Label(_label(d)),
         toga.Label(_fill(purpose, 72)),
+        *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
         toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box, trouble]),
@@ -1729,13 +1999,14 @@ async def scan_address(app):
         app.status.text = _("Scan from device needs ssh and scp.")
         return
     ip, port = "", 22
-    user, password, remember, problem = app.settings.get("ssh_user") or "", "", False, ""
+    remember, problem = False, ""
     can_remember = await _work(credstore.available)  # (asked once; _address_window reads the answer kept)
+    user, password, chosen = await login_to_fill(app)  # no device yet: the default saved login, if any
     while True:
-        answer = await _address_window(app, ip, port, user, password, remember, problem)
+        answer = await _address_window(app, ip, port, user, password, remember, problem, chosen)
         if answer is None:
             return
-        ip, port, user, password, remember = answer
+        ip, port, user, password, remember, chosen = answer
         known = app.result.inv.find(ip=ip) if app.result else None
         login = sshrun.Login(ip, port, user, password, terminal.host_key_alias(known.mac if known else None, ip),
                              app.known_hosts)
@@ -1792,12 +2063,13 @@ def _empty_result():
     return core.ScanResult(core.parse_args([]), [], [], [], [], [], [], core.Inventory(), None, 0.0)
 
 
-async def _address_window(app, ip, port, user, password, remember, problem):
+async def _address_window(app, ip, port, user, password, remember, problem, chosen=None):
     answer = app.loop.create_future()
     ip_box = toga.TextInput(value=ip, placeholder=_("e.g. 10.20.0.1"), style=Pack(flex=1))
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
     user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
     password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
+    picker = saved_login_picker(app, user_box, password_box, chosen)
     trouble = toga.Label(_fill(problem, 46), style=Pack(flex=1))
     can_remember = credstore.available()
     keep = toga.Switch(tr("Remember for this device (in {store})", store=credstore.store_name()),
@@ -1817,14 +2089,22 @@ async def _address_window(app, ip, port, user, password, remember, problem):
             if not user_box.value.strip():
                 trouble.text = _("Logging in needs a username.")
                 return
-            answer.set_result((address, int(text), user_box.value.strip(), password_box.value, keep.value))
+            if picker and picker.busy():
+                trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
+                return
+            answer.set_result((address, int(text), user_box.value.strip(), password_box.value, keep.value,
+                               picker.picked() if picker else None))
         else:
             answer.set_result(None)
+        if picker:
+            picker.close()
         window.close()
 
     def closing(widget, **kwargs):
         if not answer.done():
             answer.set_result(None)
+        if picker:
+            picker.close()
         return True
 
     password_box.on_confirm = lambda widget: finish(True)
@@ -1832,7 +2112,7 @@ async def _address_window(app, ip, port, user, password, remember, problem):
     ip_box.on_confirm = lambda widget: user_box.focus()
     label = Pack(width=80)
     row = Pack(direction=ROW, align_items="center", gap=8)
-    size = (580, 340)
+    size = (580, 380 if picker else 340)
     window = toga.Window(title=_("Scan from a device"), on_close=closing,
                          **app._window_frame(size, resizable=False))
     window.content = app._fit_content(size, [
@@ -1841,6 +2121,7 @@ async def _address_window(app, ip, port, user, password, remember, problem):
                            "under it, and the device tools reach them through it."), 74)),
         toga.Box(style=row, children=[toga.Label(_("Address"), style=label), ip_box]),
         toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box, trouble]),
+        *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
         keep,

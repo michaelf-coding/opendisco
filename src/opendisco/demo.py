@@ -30,7 +30,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from opendisco import FULL_NAME, __version__, core, demossh, devicetools, ethlink, health, linkhealth, records
+from opendisco import FULL_NAME, __version__, core, demossh, devicetools, ethlink, health, linkhealth, records, savedlogins
 from opendisco.i18n import N_, _, tr
 
 MODE = N_("Demo network")
@@ -502,7 +502,9 @@ class Demo:
         known = logins()
         remembered = {mac: {"user": k["user"], "port": k["port"]} for mac, k in known.items()}
         factory = {FACTORY: ["ubnt", "ubnt"]}  # found before: the bench spare's issue shows from the start
+        saved = {"id": "demo", "label": _(MODE), "user": "demo"}  # Settings' saved logins: the demo's own
         for key, value in (("hidden", {}), ("ssh_user", "demo"), ("factory_logins", factory),
+                           (savedlogins.KEY, [saved]), (savedlogins.DEFAULT_KEY, saved["id"]),
                            ("device_logins", remembered),  # and, as they are, what the demo may change:
                            ("skip_port_warning", app.settings.get("skip_port_warning", False)),
                            (records.SITE_KEY, app.settings.get(records.SITE_KEY, ""))):
@@ -532,7 +534,8 @@ class Demo:
         else:
             from opendisco import devicegui, terminal
             devicegui.sshrun = demossh
-            self._set(devicegui, "credstore", Credentials({mac: k["password"] for mac, k in known.items()}))
+            passwords = {mac: k["password"] for mac, k in known.items()}
+            self._set(devicegui, "credstore", Credentials({**passwords, savedlogins.account(saved["id"]): "demo"}))
             self._set(devicegui, "ssh_here", lambda: True)  # with or without an ssh program here
             session = terminal.Session
             self._set(terminal, "Session", demossh.session_factory(session))

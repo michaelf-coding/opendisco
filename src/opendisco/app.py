@@ -25,7 +25,7 @@ from toga.style.pack import COLUMN, ROW
 from travertino.size import at_least
 
 from opendisco import (FULL_NAME, __version__, core, datafolder, fullexport, health, i18n, phone, records,
-                       screenfit, terms, updatekey, vulns)
+                       savedlogins, screenfit, terms, updatekey, vulns)
 from opendisco.i18n import _, N_, tr
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
@@ -86,9 +86,11 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # What settings.json keeps; "update" remembers an update while the app restarts into it,
 # "update_source" and "update_prereleases" (set by hand) change where and what updates come from,
 # "deep_checks" is iOS's Deep checks switch (in Settings there), "sweep_subnets" Settings' list
-# of subnets every scan also sweeps (records.SWEEP_KEY) and "site_name" the last Site Report's site.
+# of subnets every scan also sweeps (records.SWEEP_KEY), "site_name" the last Site Report's site and
+# "saved_logins" / "default_login" Settings' saved logins (their passwords are in the credential store).
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins", *SETTINGS, "update",
-                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, records.SORT_KEY, i18n.SETTING)
+                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
+                  records.SORT_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
@@ -1765,7 +1767,7 @@ class OpenDiscoApp(toga.App):
 
     async def _ssh_login(self, d):
         """Ask for the username and password (and confirm the port); None when cancelled."""
-        from opendisco import devicetools
+        from opendisco import devicegui, devicetools
         own = devicetools.OWN_SSH
         answer = self.loop.create_future()
         said = d.said_ports("ssh")
@@ -1779,10 +1781,14 @@ class OpenDiscoApp(toga.App):
             where += _("; a deep check found no SSH answering.")
         else:
             where = i18n.stop(where)
-        user = toga.TextInput(value=self.settings.get("ssh_user", ""), placeholder=_("e.g. ubnt or admin"),
-                              style=Pack(flex=1))
-        password = toga.PasswordInput(placeholder=_("empty: type it in the terminal, or use an SSH key"),
+        # The device's own remembered username (not its password: the device tools' login), else
+        # the default saved login (Settings), else the last username typed
+        known_user, known_password, chosen = await devicegui.login_to_fill(self, d, its_password=False)
+        user = toga.TextInput(value=known_user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
+        password = toga.PasswordInput(value=known_password,
+                                      placeholder=_("empty: type it in the terminal, or use an SSH key"),
                                       style=Pack(flex=1))
+        picker = devicegui.saved_login_picker(self, user, password, chosen)
         port = toga.TextInput(value=str(d.port("ssh")), style=Pack(width=80))
         problem = toga.Label("", style=Pack(flex=1))
 
@@ -1794,24 +1800,33 @@ class OpenDiscoApp(toga.App):
                 if not text.isdigit() or not 0 < int(text) < 65536:
                     problem.text = _("The port is a number from 1 to 65535.")
                     return
+                if picker and picker.busy():
+                    problem.text = _("Wait a moment: the saved login is still being filled in.")
+                    return
                 answer.set_result((user.value.strip(), password.value, int(text)))
             else:
                 answer.set_result(None)
+            if picker:
+                picker.close()
             window.close()
 
         def closing(widget, **kwargs):
             if not answer.done():
                 answer.set_result(None)
+            if picker:
+                picker.close()
             return True
 
         password.on_confirm = lambda widget: finish(True)
         user.on_confirm = lambda widget: password.focus()
         label = Pack(width=80)
+        size = (520, 290 if picker else 250)
         window = toga.Window(title=tr("SSH to {ip}", ip=d.ip), on_close=closing,
-                             **self._window_frame((520, 250), resizable=False))
-        window.content = self._fit_content((520, 250), [
+                             **self._window_frame(size, resizable=False))
+        window.content = self._fit_content(size, [
             toga.Label(f"{d.ip}  {d.name or d.model or d.mac or ''}".strip()),
             toga.Label(where),
+            *([picker.row] if picker else []),
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
                      children=[toga.Label(_("Username"), style=label), user]),
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
@@ -2921,6 +2936,9 @@ class OpenDiscoApp(toga.App):
                       toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
                           networks_said, toga.Button(_("Restore defaults"), on_press=self.on_reset_networks),
                           toga.Button(_("Save"), on_press=save_networks)])]
+        if not self.caps["mobile"]:  # desktops: Saved logins (phones keep no passwords yet)
+            from opendisco import devicegui
+            lists.insert(0, devicegui.saved_logins_section(self))
         if self.caps["updates"]:
             switches.append(toga.Label(self._update_summary(), style=Pack(font_size=10)))
         options = [*languages, *switches, toga.Label(i18n.fill(_(vulns.NVD_NOTICE), 60), style=Pack(font_size=10)),
@@ -2941,6 +2959,8 @@ class OpenDiscoApp(toga.App):
             else:
                 options.append(toga.Box(style=Pack(direction=ROW, gap=8), children=reading))
         size = (760, 790) if self.caps["aliases"] else (560, 530)
+        if not self.caps["mobile"]:  # room for Saved logins
+            size = (size[0], size[1] + 230)
         # A short screen (or one at 150%) can't show it all: the options scroll, Done stays in view.
         content = self._fit_content(size, [*options, finish])
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
