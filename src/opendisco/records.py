@@ -145,8 +145,9 @@ def _mac_key(text):
 
 def sort_value(d, column: str):
     """What a device sorts by in a column (its accessor: "ip", "mac", ...): addresses and MACs as
-    numbers, latency in milliseconds, uptime in seconds, Status by how bad it is, the rest as text
-    with numbers in it compared as numbers. None: nothing to sort by, which goes last."""
+    numbers, latency in milliseconds, Ethernet by link speed, uptime in seconds, Status by how bad
+    it is, the rest as text with numbers in it compared as numbers. None: nothing to sort by, which
+    goes last."""
     from opendisco import health
     if column == "ip":
         return _ip_key(d.ip or "")
@@ -157,6 +158,9 @@ def sort_value(d, column: str):
         if not lat:
             return None
         return (1, 0.0) if not lat["received"] else (0, lat["avg_ms"])  # no reply: after every reply
+    if column == "ethernet":  # by speed, slowest first (ethlink.sort_key)
+        from opendisco import ethlink
+        return ethlink.sort_key(d)
     if column == "uptime":
         up = d.info.get("uptime")
         return up if isinstance(up, int) else None
@@ -821,7 +825,8 @@ DEMO_STAMP = N_("Demo network: made-up devices")
 REPORT_SECTIONS = [(N_("Factory logins and factory defaults"), ("FACTORY-LOGIN", "DEFAULT")),
                    (N_("Latency"), ("HIGH-LATENCY", "PING-LOSS")),
                    (N_("airMAX link health"), ("WEAK-SIGNAL", "HOT-SIGNAL", "CHAIN-IMBALANCE", "LOW-SNR",
-                                               "LOW-CAPACITY", "LOW-QUALITY"))]
+                                               "LOW-CAPACITY", "LOW-QUALITY")),
+                   (N_("Ethernet links"), tuple(core.ethlink.STATUS_LABELS))]
 LEVEL_NAMES = {"error": N_("Errors"), "warn": N_("Warnings"), "note": N_("Notices")}
 ATTENTION_SHOWN = 10  # the summary's list of devices needing attention first
 LATENCY_SHOWN = 10  # the Latency table's slowest devices, besides the ones flagged
