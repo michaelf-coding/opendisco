@@ -103,6 +103,19 @@ class SavedLogins(unittest.TestCase):
         self.assertIsNone(savedlogins.default(self.settings))
         self.assertEqual(savedlogins.entries({savedlogins.KEY: "nonsense"}), [])
 
+    def test_ids_edited_by_hand_are_left_out(self):
+        self.settings = {savedlogins.KEY: [{"id": 'x" ; delete-keychain', "label": "Bad", "user": "a"},
+                                           {"id": "ABC", "label": "Upper", "user": "a"},
+                                           {"id": "0123abcd", "label": "Good", "user": "a"}]}
+        self.assertEqual([e["label"] for e in savedlogins.entries(self.settings)], ["Good"])
+
+    def test_credstore_refuses_odd_account_names(self):
+        from opendisco import credstore
+        for bad in ('login:x" ; delete-keychain', "login:a\nb", "", "x" * 65):
+            self.assertFalse(credstore.save(bad, "user", "secret"))
+            self.assertIsNone(credstore.load(bad))
+            self.assertFalse(credstore.forget(bad))
+
     def test_title(self):
         self.assertEqual(savedlogins.title({"label": "Office radios", "user": "ubnt"}), "Office radios (ubnt)")
         self.assertEqual(savedlogins.title({"label": "UBNT default", "user": "ubnt"}), "UBNT default")

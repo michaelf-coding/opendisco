@@ -8,6 +8,7 @@ credstore, filed under "login:<id>". No widgets here: the GUI calls these, and t
 """
 from __future__ import annotations
 
+import re
 import secrets
 
 from opendisco import credstore
@@ -16,6 +17,7 @@ from opendisco.i18n import _
 KEY = "saved_logins"  # settings.json: [{"id": ..., "label": ..., "user": ...}, ...]
 DEFAULT_KEY = "default_login"  # settings.json: the default set's id, or absent
 LABEL_LIMIT = 60
+ID = re.compile(r"[0-9a-z]{1,32}")  # what an id may be (token_hex makes them): it goes into the store's account name
 
 
 def account(entry: dict) -> str:
@@ -28,7 +30,7 @@ def entries(settings: dict) -> list:
     found = settings.get(KEY)
     if not isinstance(found, list):
         return []
-    return [e for e in found if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]
+    return [e for e in found if isinstance(e, dict) and isinstance(e.get("id"), str) and ID.fullmatch(e["id"])
             and isinstance(e.get("label"), str) and isinstance(e.get("user"), str)]
 
 
