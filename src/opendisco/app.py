@@ -311,7 +311,6 @@ class OpenDiscoApp(toga.App):
         self.close_columns = None  # closes View > Columns… while it's open
         self.options_row = None  # holds the options the picked mode uses (on_mode)
         self.options_area = self.options_holder = None  # the row (in its holder) over the line that says what the mode does
-        self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
@@ -1106,7 +1105,6 @@ class OpenDiscoApp(toga.App):
         filters = toga.Box(style=row, children=[*self.filter_buttons.values(), toga.Box(style=Pack(flex=1)),
                                                 self.hidden_button])
         self.list_area = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[self._start_screen()])
-        self.panes = mainview.layout(self.settings.get(mainview.LAYOUT_KEY))
         # (Toga names a split by its divider: VERTICAL is side by side)
         self.upper = toga.SplitContainer(
             content=[(pane, share) for pane, share in zip((self.list_area, self.device_area),
@@ -1309,17 +1307,26 @@ class OpenDiscoApp(toga.App):
             return None
         return float(share) if 0 < share < 1 else None
 
+    @property
+    def panes(self) -> dict:
+        """The main window's layout: the dividers' places and which parts show (mainview.layout).
+        It's settings.json's own entry, the one place it's kept; _set_layout changes it."""
+        return mainview.layout(self.settings.get(mainview.LAYOUT_KEY))
+
+    def _set_layout(self, **changes):
+        self.settings[mainview.LAYOUT_KEY] = mainview.layout({**self.panes, **changes})
+
     def _remember_layout(self):
         """Note where the dividers are (those of the parts that show) for settings.json."""
         if self.body is None or self.main_window.content is not self.main_content:  # (the terms are showing)
             return
+        panes, shares = self.panes, {}
         for which in ("pane", "drawer"):
             split, key = self._split_of(which)
-            share = self._split_share(split) if self.panes[which] else None
+            share = self._split_share(split) if panes[which] else None
             if share is not None:
-                self.panes[key] = share
-        self.panes = mainview.layout(self.panes)
-        self.settings[mainview.LAYOUT_KEY] = dict(self.panes)
+                shares[key] = share
+        self._set_layout(**shares)
 
     def _set_collapsed(self, which, hidden: bool) -> bool:
         """Hide or show the device pane or the drawer, the platform's own way: the rest of the
@@ -1359,8 +1366,7 @@ class OpenDiscoApp(toga.App):
         if not self._set_collapsed(which, showing):
             self.status.text = _("That part of the window can't be hidden here.")
             return
-        self.panes[which] = not showing
-        self.settings[mainview.LAYOUT_KEY] = dict(self.panes)
+        self._set_layout(**{which: not showing})
         self._save_settings()
 
     def _show_tab(self, title):
