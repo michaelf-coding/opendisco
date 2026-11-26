@@ -50,6 +50,20 @@ class SortTree(unittest.TestCase):
         rows = records.sort_tree(records.filter_tree(devs, ""), "name", descending=True)
         self.assertEqual(keys(rows), [("p1", 0), ("c1", 1), ("c2", 1), ("p2", 0)])
 
+    def test_ethernet_by_speed(self):
+        from opendisco import ethlink
+
+        def wired(key, speed, duplex="full"):
+            d = device(key, "10.0.0.1")
+            ethlink.keep(d, ethlink.single(ethlink._port("eth0", speed, duplex, source="lldp")))
+            return d
+
+        devs = [wired("gig", 1000), device("none"), wired("fast", 100), wired("half", 100, "half")]
+        rows = records.sort_tree(records.filter_tree(devs, ""), "ethernet")
+        self.assertEqual([k for k, _ in keys(rows)], ["half", "fast", "gig", "none"])  # unknown last
+        rows = records.sort_tree(records.filter_tree(devs, ""), "ethernet", descending=True)
+        self.assertEqual([k for k, _ in keys(rows)], ["gig", "fast", "half", "none"])
+
     def test_every_column_sorts(self):
         devs = [device("a", "10.0.0.1", mac="00:00:00:00:00:01"), device("b")]
         for column in [c.lower() for c in core.EXPORT_COLUMNS]:

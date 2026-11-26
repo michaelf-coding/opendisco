@@ -640,12 +640,13 @@ class OpenDiscoApp(toga.App):
             pass  # purely cosmetic
 
     # IP ... Status. Firmware is the widest: it fits "8.7.11 (latest: 8.7.25)" at the window's first size.
-    COLUMN_WEIGHTS = (1.1, 0.45, 0.8, 1.5, 1.0, 1.2, 1.9, 1.0, 0.55, 0.6, 0.5, 0.7, 0.7, 1.3)
+    COLUMN_WEIGHTS = (1.1, 0.45, 0.8, 1.5, 1.0, 1.2, 1.9, 1.0, 0.8, 0.55, 0.6, 0.5, 0.7, 0.7, 1.3)
 
     # Linux: what each column typically holds, for its width (the heading's when wider). Names,
     # models and Via are free text: they share what's left, names the most.
     GTK_COLUMN_SAMPLES = {"IP": "192.168.10.200", "VLAN": "4094", "Vendor": "Ubiquiti", "MAC": "00:00:00:00:00:00",
-                          "Firmware": "8.7.11 (latest: 8.7.25)", "Latency": "12 ms, 25%", "HTTP": "8080 ✓",
+                          "Firmware": "8.7.11 (latest: 8.7.25)", "Latency": "12 ms, 25%",
+                          "Ethernet": "100M full \u26a0", "HTTP": "8080 ✓",
                           "HTTPS": "8443 ✓", "SSH": "2222 ✓", "Uptime": "100d23h", "Status": "Multiple issues (3)"}
     GTK_FLEXIBLE = {"Name": 1.4, "Model": 1.0, "Via": 0.6}
 

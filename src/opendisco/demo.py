@@ -30,7 +30,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from opendisco import FULL_NAME, __version__, core, demossh, devicetools, health, linkhealth, records
+from opendisco import FULL_NAME, __version__, core, demossh, devicetools, ethlink, health, linkhealth, records
 from opendisco.i18n import N_, _, tr
 
 MODE = N_("Demo network")
@@ -309,6 +309,16 @@ def network(folder=None) -> demossh.Network:
                                     "BH-Tower1-to-Tower2"), 1)]
         elif not gear.arp:
             gear.arp = [router, *gear.stations] + ([g for g in gears.values() if gear in g.stations])
+    # Their wired ports: (speed, duplex, link changes, CRC errors, best advertised, the other end's best). The
+    # cable to Tower1-Sector-East has a broken pair: gigabit at both ends, 100 Mb/s on the wire, CRC errors.
+    for name, gear in gears.items():
+        if gear.direct and gear is not router:
+            gear.ether = {"eth0": (1000, "full", 1, 0, 1000, 1000)}
+    gears["Tower1-Sector-East"].ether = {"eth0": (100, "full", 23, 1874, 1000, 1000)}
+    router.interfaces = {"eth0": router.mac, **{f"eth{n}": router.mac for n in range(1, 5)}, "switch0": router.mac}
+    router.ether = {"eth0": (1000, "full", 1, 0, 1000, 1000),
+                    **{f"eth{n}": (1000, "full", 1, 0, 1000, 1000) for n in (1, 2, 4)},
+                    "eth3": (100, "full", 23, 1874, 1000, 1000)}
     return demossh.Network(list(gears.values()), RELEASES, folder)
 
 
@@ -355,6 +365,9 @@ def scan(net: demossh.Network, opts=None) -> core.ScanResult:
                                       "date": check.date, "newer": check.newer, "ahead": False,
                                       "listed": time.strftime("%Y-%m-%d")}
         dev.note = NOTES.get(dev.mac or "", "")
+        if gear and gear.ether:  # its wired ports, read before (Scan from device)
+            lines = [f"ether {n} {s} {dx} 1 {c} {crc}" for n, (s, dx, c, crc, *_rest) in gear.ether.items()]
+            ethlink.keep(dev, ethlink.device_reading(ethlink.parse_ports(lines), gear.address_on))
         if gear and gear.stations and gear.kind == "airos":  # its link health, read before (Link health…)
             said = [gear.shell("demo").run(command)[0] for command in ("mca-status", "wstalist")]
             linkhealth.keep(dev, linkhealth.parse([l for l in said[0].splitlines() if l.strip()], said[1]))
@@ -499,6 +512,7 @@ class Demo:
         app._update_hidden_button()
         self._set(core, "FACTORY_LOGINS_FOUND", factory)
         self._set(linkhealth, "READINGS", {})  # the radios' link readings: the demo's own
+        self._set(ethlink, "READINGS", {})  # wired ports read by logging in: the demo's own
         self._set(app, "known_hosts", self.folder / "known_hosts")
         self._set(app, "device_notes", seed(self.folder, scan(self.network)))
         linkhealth.READINGS.clear()  # (seed's scan read them; each scan reads them again)

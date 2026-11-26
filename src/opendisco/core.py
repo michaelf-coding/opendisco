@@ -56,6 +56,7 @@ from opendisco import datafolder, i18n, terms, vulns
 from opendisco.i18n import _, N_, tr
 from opendisco import health  # the latest firmware and latency (it imports core back)
 from opendisco import linkhealth  # airMAX link health, read over SSH (it imports core back)
+from opendisco import ethlink  # Ethernet link speed and duplex (the Ethernet column)
 
 UBNT_PORT = 10001
 UBNT_MCAST = "233.89.188.1"
@@ -674,7 +675,8 @@ class Device:
     last_seen: float = field(default_factory=time.time)
     issues: list = field(default_factory=list)  # (level, tag, message)
     cves: list | None = None  # known CVEs its firmware matches (vulns.check); None = not checked
-    # health.py: "firmware" (its latest release), "latency"; linkhealth.py: "link" (an airMAX radio's link)
+    # health.py: "firmware" (its latest release), "latency"; linkhealth.py: "link" (an airMAX radio's link);
+    # ethlink.py: "ethernet" (its wired port's speed and duplex)
     health: dict = field(default_factory=dict)
     note: str = ""  # what's written about it, kept by MAC (records.Notes puts it here)
 
@@ -2989,6 +2991,22 @@ class Trunk:
                 dev.other_macs.add(nb.mac)
             if nb.lldp and not dev.lldp:
                 dev.lldp = nb.lldp
+            self.read_ethernet(dev, nb, sniff_all)
+
+    def read_ethernet(self, dev: Device, nb: Neighbor, wire: bool) -> None:
+        """What a talker's port runs at (ethlink): what it announced over LLDP/CDP, else, on a wire
+        straight to it with nobody else talking, this computer's own port. When it's the only one
+        announcing here it's this computer's link partner, so this computer's port is the other end."""
+        port = ethlink.from_lldp(nb.lldp) if nb.lldp else None
+        alone = len([o for o in self.neighbors.values() if not o.own]) == 1
+        mine = ethlink.from_media(link_media(self.link.name), self.link.name) if (port or (wire and alone)) else None
+        if port is None:
+            if wire and alone and mine:
+                ethlink.keep(dev, ethlink.single(mine))
+            return
+        if mine and self.speakers() == [nb] and not self.shared:
+            port["partner"] = {**mine, "who": "computer", "name": "", "port": self.link.name, "partner": None}
+        ethlink.keep(dev, ethlink.single(port))
 
 
 def _pump(stream, buf: bytearray, cap: int = 64 * 1024 * 1024) -> None:
@@ -3186,6 +3204,8 @@ def parse_cdp(data: bytes) -> dict:
             out["platform"] = _text(value)
         elif kind == 0x0A and len(value) == 2:
             out["pvid"] = struct.unpack(">H", value)[0]  # native VLAN
+        elif kind == 0x0B and len(value) == 1:
+            out["duplex"] = "full" if value[0] else "half"  # its port's duplex (ethlink.from_lldp)
     desc = ", ".join(out[k] for k in ("platform", "version") if out.get(k))
     if desc:
         out["description"] = desc
@@ -3213,7 +3233,8 @@ def _cdp_ipv4(value: bytes) -> str | None:
 
 def parse_lldp(data: bytes) -> dict:
     """The parts of an LLDP frame that matter here: who sent it (switch or device), its
-    management address, the port's native VLAN and VLAN names."""
+    management address, the port's native VLAN and VLAN names, and its port's speed, duplex and
+    auto-negotiation (802.3 MAC/PHY, which ethlink reads)."""
     out, off = {"vlan_names": {}}, 0
     while off + 2 <= len(data):
         head = struct.unpack_from(">H", data, off)[0]
@@ -3234,6 +3255,9 @@ def parse_lldp(data: bytes) -> dict:
             out["description"] = _text(value)[:120]
         elif kind == 8 and len(value) >= 6 and value[0] == 5 and value[1] == 1:
             out["mgmt_ip"] = socket.inet_ntoa(value[2:6])
+        elif kind == 127 and len(value) >= 9 and value[:4] == b"\x00\x12\x0f\x01":  # IEEE 802.3 MAC/PHY
+            out["mac_phy"] = {"autoneg": value[4], "advertised": struct.unpack_from(">H", value, 5)[0],
+                              "mau": struct.unpack_from(">H", value, 7)[0]}  # ethlink.from_lldp reads it
         elif kind == 127 and len(value) >= 6 and value[:3] == b"\x00\x80\xc2":  # IEEE 802.1
             if value[3] == 1:
                 out["pvid"] = struct.unpack_from(">H", value, 4)[0]
@@ -5014,6 +5038,8 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
         issues += health.issues(d)
         linkhealth.apply(d)  # a reading taken earlier in the run, before this scan found it again
         issues += linkhealth.issues(d)
+        ethlink.apply(d)  # its ports as read by logging in earlier in the run
+        issues += ethlink.issues(d)
         factory = FACTORY_LOGINS_FOUND.get(norm_mac(d.mac)) if d.mac else None
         if factory:
             issues.append(("warn", "FACTORY-LOGIN", factory_login_text(*factory)))
@@ -5104,6 +5130,7 @@ STATUS_LABELS = {
     "HIGH-LATENCY": N_("High latency"), "PING-LOSS": N_("Packet loss"), "FACTORY-LOGIN": N_("Factory login"),
     "WEAK-SIGNAL": N_("Weak signal"), "HOT-SIGNAL": N_("Signal too strong"), "CHAIN-IMBALANCE": N_("Uneven chains"),
     "LOW-SNR": N_("Low SNR"), "LOW-CAPACITY": N_("Low capacity"), "LOW-QUALITY": N_("Low airMAX quality"),
+    **ethlink.STATUS_LABELS,
 }
 LEVEL_ORDER = ("ok", "note", "warn", "error")
 
@@ -5307,6 +5334,8 @@ def render_details(d: Device) -> str:
         row(_(label), text)
     for label, text in linkhealth.detail_rows(d):
         row(label, text)
+    for label, text in ethlink.detail_rows(d):
+        row(label, text)
     if d.cves:
         out.append("  " + tr("Known CVEs ({count}, from the {list}):", count=len(d.cves), list=vulns.list_label()))
         for m, line in zip(d.cves, vulns.detail_lines(d.cves)):
@@ -5452,6 +5481,7 @@ def device_to_dict(d: Device) -> dict:
         "cves": vulns.to_dict(d.cves) if d.cves is not None else None,  # None: not checked
         **health.to_dict(d),
         **linkhealth.to_dict(d),
+        **ethlink.to_dict(d),
         "last_packet_hex": d.last_packet.hex() if d.last_packet else None,
         "packets_received": d.ubnt_packets,
         "packets": [packet_to_dict(r) for r in list(d.packets)[-10:]],
@@ -5844,7 +5874,7 @@ def result_to_dict(res: ScanResult) -> dict:
 
 
 # The table's and the CSV export's columns: the CSV keeps them English, the table translates them
-EXPORT_COLUMNS = ("IP", "VLAN", N_("Vendor"), "MAC", N_("Model"), N_("Name"), N_("Firmware"), N_("Latency"), "HTTP",
+EXPORT_COLUMNS = ("IP", "VLAN", N_("Vendor"), "MAC", N_("Model"), N_("Name"), N_("Firmware"), N_("Latency"), N_("Ethernet"), "HTTP",
                   "HTTPS", "SSH", N_("Uptime"), N_("Via"), N_("Status"))
 
 
@@ -5865,7 +5895,7 @@ def port_cell(d: Device, kind: str) -> str:
 def device_row(d: Device, english: bool = False) -> list:
     """The values the table, CSV and HTML exports show for a device; english: as the CSV keeps them."""
     return [d.ip or "", d.vlan_label, d.vendor, d.mac or "", d.model, d.name, health.firmware_cell(d, english),
-            health.latency_cell(d, english), port_cell(d, "http"), port_cell(d, "https"), port_cell(d, "ssh"),
+            health.latency_cell(d, english), ethlink.cell(d, english), port_cell(d, "http"), port_cell(d, "https"), port_cell(d, "ssh"),
             fmt_uptime(d.info.get("uptime")), ",".join(v for v in VIA_ORDER if v in d.via),
             status_cell(d, english)[0]]
 
@@ -6310,7 +6340,7 @@ def run_scan(opts, log, progress=None, on_inventory=None):
     diagnose(inv, *diag_args)
     elapsed = time.monotonic() - t0
     devs = sorted_devices(inv)
-    notes = render_notes(inv, sc, opts) + extra_notes + counter_notes(counters)
+    notes = render_notes(inv, sc, opts) + extra_notes + ethlink.local_notes(wired, link_media) + counter_notes(counters)
     unread = {ip: recs for ip, recs in inv.garbled.items() if not inv.find(ip=ip)}
     if unread:
         notes.append(("warn", i18n.tr("Unreadable packets arrived on UDP {port} from {addresses}: damaged, or "
