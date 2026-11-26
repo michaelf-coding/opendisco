@@ -64,6 +64,9 @@ UBNT_V2_PROBE = b"\x02\x08\x00\x00"  # UniFi OS consoles
 MDNS_ADDR = ("224.0.0.251", 5353)
 SSDP_ADDR = ("239.255.255.250", 1900)
 FALLBACK_IP = "192.168.1.20"  # where UniFi/airOS devices sit without a DHCP lease
+# The built-in management Wi-Fi of airMAX AC radios: every radio announces it on its own MAC, so
+# it never conflicts and isn't a sign of a lease.
+AIRMAX_WIFI_IP = "192.168.172.1"
 CHECK_PORTS = (22, 80, 443, 8080, 8443)
 # Where a device can say which port its web UI or SSH is on, best source first.
 PORT_SOURCES = {"discovery": N_("its discovery reply"), "redirect": N_("its HTTP redirect"),
@@ -679,6 +682,22 @@ class Device:
         if ip and ip != "0.0.0.0" and ip not in self.ips:
             self.ips.append(ip)
 
+    def owns_mac(self, mac: str) -> bool:
+        """Whether a MAC seen at one of its addresses (in ARP, mDNS, SSDP, a capture) is this
+        device's own: its MAC, one it lists for its interfaces or its LLDP chassis, or one of its
+        other ports' (the same OUI, a few numbers away, or the locally administered twin airMAX
+        uses for its radio). Any other MAC is another device on the same address: an IP conflict,
+        to be listed on its own."""
+        mac = norm_mac(mac)
+        if not self.mac or mac == self.mac or mac in self.other_macs:
+            return True
+        ifaces = self.info.get("interfaces") or []
+        if mac in {x.get("mac") for x in ifaces if isinstance(x, dict)} | {self.lldp.get("chassis_mac")}:
+            return True
+        a, b = bytes.fromhex(self.mac.replace(":", "")), bytes.fromhex(mac.replace(":", ""))
+        return ((a[:3] == b[:3] and abs(int.from_bytes(a[3:], "big") - int.from_bytes(b[3:], "big")) <= 8)
+                or (a[0] ^ b[0] == 0x02 and a[1:] == b[1:]))
+
     def add_sample(self, rec: "PacketRecord") -> None:
         if len(self.samples) < 8 and all(s.proto != rec.proto for s in self.samples):
             self.samples.append(rec)
@@ -911,13 +930,17 @@ class Inventory:
 
     def attach(self, ip: str, mac: str | None, via: str) -> Device:
         """Attach a sighting from a non-UBNT source (ARP, mDNS, SSDP) to the device with that MAC,
-        else by IP. (By IP first, two devices sharing an address got linked to each other.)"""
-        mac = mac if valid_mac(mac) else None
+        else by IP. (By IP first, two devices sharing an address got linked to each other.) A MAC
+        that isn't the IP's device's own (owns_mac) is another device on that address, listed on
+        its own: the two get an IP conflict, rather than one hiding the other."""
+        mac = norm_mac(mac) if valid_mac(mac) else None
         dev = (self.find(mac=mac) if mac else None) or self.find(ip=ip)
-        if dev is None or (dev.mac is None and mac):
+        if dev is not None and mac and dev.mac and not dev.owns_mac(mac):
+            dev = self.devices[mac] = Device(key=mac, mac=mac)
+        elif dev is None or (dev.mac is None and mac):
             dev = self.lookup(mac=mac, ip=ip)
-        elif mac and dev.mac and norm_mac(mac) != dev.mac:
-            dev.other_macs.add(norm_mac(mac))
+        elif mac and dev.mac and mac != dev.mac:
+            dev.other_macs.add(mac)
         dev.add_ip(ip)
         dev.via.add(via)
         return dev
@@ -2938,8 +2961,10 @@ class Trunk:
                     for o in self.neighbors.values()):
                 continue
             mgmt = nb.lldp.get("mgmt_ip")
-            dev = (inv.find(mac=nb.mac) or inv.find(mac=nb.lldp.get("chassis_mac"))
-                   or (inv.find(ip=mgmt) if mgmt else None))
+            dev = inv.find(mac=nb.mac) or inv.find(mac=nb.lldp.get("chassis_mac"))
+            by_ip = inv.find(ip=mgmt) if mgmt and dev is None else None
+            if by_ip and any(by_ip.owns_mac(m) for m in (nb.mac, nb.lldp.get("chassis_mac")) if valid_mac(m)):
+                dev = by_ip  # (another MAC on its address is a device of its own: an IP conflict)
             if dev is None and (sniff_all or nb.vendor):
                 used = [(vid, ip) for vid, seen in sorted(nb.vlans.items()) for ip in sorted(seen["ips"])]
                 for vid, ip in used:  # a talker only judged at the end (--direct on a port with an address)
@@ -4503,6 +4528,21 @@ def enrich(inv: Inventory, sc: Scanner, opts, log, alias_result=None) -> None:
                         d.console = True
 
 
+def drop_strangers(inv: Inventory, shared, all_ifaces, alias_result=None) -> None:
+    """Direct to a device: a port that turned out to be a shared network lists the gear heard there,
+    but only what a Full scan would find matters: gear that answered discovery or is in one of this
+    computer's subnets. Gear only heard there in other subnets, or by its MAC alone, is left out of the
+    device list (the port's own section still names it)."""
+    if not shared:
+        return
+    nets = [i.network for i in all_ifaces if i.prefix < 32]
+    nets += (alias_result or {}).get("probed", [])
+    for key, d in list(inv.devices.items()):
+        if (d.vlan_parent in shared and d.via <= {"sniff"} and not d.ubnt_packets and not d.alias
+                and not any(_in_any(ip, nets) for ip in d.ips)):
+            del inv.devices[key]
+
+
 def assign_vlans(inv: Inventory, all_ifaces, vlan_map, natives) -> None:
     """Settle each device's VLAN: the interface it answered on, else the alias that reached
     it, else the local subnet it's in. Untagged shows as the port's native VLAN (from LLDP),
@@ -4527,6 +4567,54 @@ def _in_any(ip: str, nets) -> bool:
     except ValueError:
         return False
     return any(addr in n for n in nets)
+
+
+SWEEP_WIDEST = 22  # the sweep probes every address of a subnet up to a /22; wider ones only what was seen
+FOLLOW_UP_LIMIT = 1024  # addresses the follow-up probe sends to
+
+
+def unanswered_ubnt(inv: "Inventory", replied, ifaces, arp: dict, limit: int = FOLLOW_UP_LIMIT) -> list:
+    """Addresses of Ubiquiti gear (by MAC: the ARP table, or heard on the wire) in this computer's
+    subnets that are too wide to sweep (a /8, say) and that haven't answered discovery. On such a
+    subnet only the broadcasts reached them, and gear set up with a smaller subnet of its own
+    ignores those, so each gets the sweep's unicast probes."""
+    wide = [i.network for i in ifaces if i.prefix < SWEEP_WIDEST and not i.ip.startswith("169.254.")]
+    if not wide:
+        return []
+    own = {i.ip for i in ifaces}
+    seen = dict(arp)
+    for d in inv.devices.values():
+        for ip in d.ips:
+            seen.setdefault(ip, d.mac)
+    out = [ip for ip, mac in seen.items()
+           if is_ubnt_mac(mac) and ip not in replied and ip not in own and _in_any(ip, wide)]
+    return sorted(out, key=ipaddress.IPv4Address)[:limit]
+
+
+def mac_neighbour(d: "Device", devices) -> "Device | None":
+    """A listed device whose MAC is a few apart from d's (same vendor prefix): gear gives each of its
+    interfaces (Ethernet, each radio, each SSID) a MAC near its base one, so a MAC heard on its own
+    is often another interface of a device already found."""
+    if not d.mac:
+        return None
+    try:
+        mine = int(d.mac.replace(":", ""), 16)
+    except ValueError:
+        return None
+    best = None
+    for o in devices:
+        if o is d or not o.mac or not o.ips or o.mac[:8] != d.mac[:8]:
+            continue
+        try:
+            other = int(o.mac.replace(":", ""), 16)
+        except ValueError:
+            continue
+        diff = abs(other - mine)
+        # a few apart, or the same but for the fourth byte (airMAX: Ethernet and wireless MACs)
+        if diff <= 8 or (diff & 0xFFFF == 0 and diff >> 16 <= 2):
+            if best is None or diff < best[0]:
+                best = (diff, o)
+    return best[1] if best else None
 
 
 def _one_digit_off(a: int, b: int) -> bool:
@@ -4672,16 +4760,27 @@ def factory_login_text(user: str, password: str) -> str:
               "on the rest, and adopting a UniFi device gives it its own.", user=user, password=password)
 
 
-def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped=(), probed_links=()) -> None:
+def _airmax_wifi_ip(d: Device, ip: str) -> bool:
+    """Whether ip is the airMAX management Wi-Fi address that d announces on a MAC of its own."""
+    return ip == AIRMAX_WIFI_IP and any(
+        isinstance(x, dict) and x.get("ip") == ip and x.get("mac") != d.mac for x in d.info.get("interfaces", []))
+
+
+def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped=(), probed_links=(),
+             alias_nets=None) -> None:
     """alias_used: (iface, ip) aliases taken. probed_links: interfaces that had their own
-    address during the normal scan, so silence there means the device ignored us."""
+    address during the normal scan, so silence there means the device ignored us. alias_nets: the
+    networks a temporary address was added on (None: not known, so any alias mode counts)."""
     local_nets = list(dict.fromkeys(i.network for i in all_ifaces if i.prefix < 32))
+    # these, and the temporary addresses the scan used, are where this computer had an address
+    reached_nets = local_nets + [n for n in (alias_nets or ()) if n not in local_nets]
     mobile = platform_name() in ("ios", "android")
     odd_ports = port_outliers(inv.devices.values())
     owners: dict = {}
     for d in inv.devices.values():
         for ip in d.ips:
-            owners.setdefault(ip, set()).add(d.key)
+            if not _airmax_wifi_ip(d, ip):
+                owners.setdefault(ip, set()).add(d.key)
 
     for d in inv.devices.values():
         issues, info = [], d.info
@@ -4698,7 +4797,9 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
             issues.append(("warn" if not d.console else "note", "DEFAULT", msg))
         if d.system.get("isSetup") is False:
             issues.append(("note", "NOT-SET-UP", _("UniFi OS console hasn't been set up yet.")))
-        if any(ip.startswith("169.254.") for ip in d.ips):
+        # airOS keeps a 169.254 address beside its DHCP one, so only one with no other address never got a lease
+        if any(ip.startswith("169.254.") for ip in d.ips) and not any(
+                not ip.startswith("169.254.") and ip != FALLBACK_IP and not _airmax_wifi_ip(d, ip) for ip in d.ips):
             issues.append(("error", "LINK-LOCAL",
                            _("Has a 169.254.x.x self-assigned address: it never got a DHCP lease. "
                              "Check the DHCP server, VLAN/port profile and uplink.")))
@@ -4732,21 +4833,23 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
             issues.append(("note", "ALIAS", i18n.sentences(
                 why, _("Keep addresses (--hold) keeps that address for working on it, and Open Web UI, SSH and "
                        "Ping put it back when it's needed."))))
-        elif (heard_ubnt and d.ips and local_nets and not any(_in_any(ip, local_nets) for ip in d.ips)
+        elif (heard_ubnt and d.ips and local_nets and not any(_in_any(ip, reached_nets) for ip in d.ips)
                 and not any(_in_any(ip, scan_nets) for ip in d.ips)):
+            # Not a fault: it's set up for another subnet. Only how to reach it is worth saying.
             nets = ", ".join(str(n) for n in local_nets)
             if mobile:  # a phone can't add an address: it can be given one by hand
-                issues.append(("warn", "OFF-SUBNET", i18n.sentences(
-                    tr("Answers discovery from other subnets (older firmware does), but its address isn't in this "
-                       "phone's subnet ({networks}), so its web UI can't be reached from here.", networks=nets),
+                issues.append(("note", "OFF-SUBNET", i18n.sentences(
+                    tr("Answered discovery, but its address is in another subnet than this phone's ({networks}), "
+                       "so its web UI can't be reached from here.", networks=nets),
                     manual_address_hint(d, inv.devices.values()))))
             else:
-                issues.append(("warn", "OFF-SUBNET",
-                               tr("Answers discovery from other subnets (older firmware does), but its address "
-                                  "isn't in this computer's subnet(s) ({networks}), so its web UI and SSH can't be "
-                                  "reached from here. Probe its subnet through a temporary address (its subnet in the "
-                                  "networks file, then Probe listed networks and Keep addresses: -a --hold), or fix "
-                                  "its IP/VLAN.", networks=nets)))
+                issues.append(("note", "OFF-SUBNET",
+                               tr("Answered discovery, but its address is in another subnet than this computer's "
+                                  "({networks}), so its web UI and SSH can't be reached from here as things are. "
+                                  "To work on it, probe its subnet through a temporary address (its subnet in the "
+                                  "networks file, then Probe listed networks and Keep addresses: -a --hold). If it "
+                                  "should be in one of this computer's subnets, check its IP and VLAN.",
+                                  networks=nets)))
         if d.wifi:
             msg = tr("This computer's Wi-Fi ({interface}) is joined to this access point (BSSID {bssid}).",
                      interface=d.wifi["iface"], bssid=d.wifi["bssid"])
@@ -4782,9 +4885,12 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
             if d.vlan and not (opts.vlans or opts.vlan_ids or opts.direct):
                 advice = tr("It's on tagged VLAN {vlan}: Trunk VLANs (--vlans) probes it through a temporary tagged "
                             "interface.", vlan=d.vlan)
-            elif opts.alias_mode:
+            elif opts.alias_mode and (alias_nets is None or any(_in_any(ip, alias_nets) for ip in d.ips)):
                 advice = (_("It didn't answer probes from a temporary address in its subnet.")
                           if d.vendor == "Ubiquiti" else "")
+            elif opts.direct:  # a shared network gets no temporary addresses
+                advice = _("Its subnet wasn't probed: Direct to a device only adds temporary addresses on a wire to "
+                           "one device. A Sniff the wire scan with Probe listed networks reaches it.")
             else:
                 advice = _("Adding Probe listed networks (-a) probes it through a temporary address in its subnet.")
             issues.append(("note", "OTHER-SUBNET", i18n.sentences(
@@ -4799,10 +4905,28 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
             seen = "/".join(v for v in VIA_ORDER if v in d.via)
             hint = (tr("Sitting at {address} without discovery, it may be in TFTP recovery mode (its LEDs cycle): "
                        "then it takes firmware over TFTP.", address=FALLBACK_IP) if FALLBACK_IP in d.ips else "")
+            wide = next((i for i in all_ifaces if i.prefix < SWEEP_WIDEST and _in_any(d.ip, [i.network])), None)
+            if not hint and wide:
+                guess = ipaddress.IPv4Network(f"{d.ip}/24", strict=False)
+                if not _in_any(wide.ip, [guess]):
+                    hint = tr("This computer is on {network}, which takes in {address}, but the device is probably "
+                              "set up with a smaller subnet such as {subnet}, one this computer's address "
+                              "{own} isn't in. Newer firmware ignores discovery from outside its own subnet: "
+                              "giving this computer an address in {subnet} by hand gets an answer if so.",
+                              network=wide.network, address=d.ip, subnet=guess, own=wide.ip)
             issues.append(("warn", "NO-DISCOVERY", i18n.sentences(
                 tr("Seen via {via} but didn't answer UBNT discovery: discovery may be turned "
                    "off on the device, UDP 10001 filtered (firewall, client isolation), or the "
                    "model doesn't support it.", via=seen), hint)))
+        elif not heard_ubnt and not d.ips and "sniff" in d.via and not d.wifi:
+            sibling = mac_neighbour(d, inv.devices.values())
+            issues.append(("note", "MAC-ONLY", i18n.sentences(
+                _("Heard on the wire by its MAC address only: it sent no ARP or IPv4 while listening, so it "
+                  "couldn't be probed and its name, model and firmware aren't known. Nothing about it was checked."),
+                tr("Its MAC is close to that of {address} ({mac}): it may be another interface of that device "
+                   "(a radio or an SSID).", address=sibling.ip, mac=sibling.mac) if sibling else
+                _("Its management address may be on a VLAN this port doesn't carry, or it only forwards others' "
+                  "traffic here."))))
         for kind, tag, standard in (("https", "HTTPS-PORT", opts.https_ports), ("ssh", "SSH-PORT", opts.ssh_ports)):
             name = _("web UI") if kind == "https" else "SSH"
             said = d.said_ports(kind)
@@ -4940,9 +5064,9 @@ STATUS_LABELS = {
     "OTHER-SUBNET": N_("Other subnet"), "WIFI-AP": N_("This Wi-Fi's AP"), "ALIAS": N_("Via temporary address"),
     "ALIAS-CONFLICT": N_("Address clash"), "DAMAGED": N_("Damaged packets"), "FALLBACK-IP": N_("Fallback IP"),
     "LOSS": N_("Missed replies"), "NO-DISCOVERY": N_("No discovery reply"), "NO-LEASE": N_("No DHCP lease"),
-    "NO-PORTS": N_("No ports open"), "OFF-SUBNET": N_("Wrong subnet"), "REBOOTED": N_("Rebooted recently"),
+    "NO-PORTS": N_("No ports open"), "OFF-SUBNET": N_("Not on your subnet"), "REBOOTED": N_("Rebooted recently"),
     "WAN-DOWN": N_("WAN down"), "HTTPS-PORT": N_("HTTPS port problem"), "SSH-PORT": N_("SSH port problem"),
-    "CVE": N_("CVE risk"), "TFTP-RECOVERY": N_("TFTP recovery mode"),
+    "CVE": N_("CVE risk"), "TFTP-RECOVERY": N_("TFTP recovery mode"), "MAC-ONLY": N_("MAC only"),
     "HIGH-LATENCY": N_("High latency"), "PING-LOSS": N_("Packet loss"), "FACTORY-LOGIN": N_("Factory login"),
     "WEAK-SIGNAL": N_("Weak signal"), "HOT-SIGNAL": N_("Signal too strong"), "CHAIN-IMBALANCE": N_("Uneven chains"),
     "LOW-SNR": N_("Low SNR"), "LOW-CAPACITY": N_("Low capacity"), "LOW-QUALITY": N_("Low airMAX quality"),
@@ -6019,6 +6143,19 @@ def run_scan(opts, log, progress=None, on_inventory=None):
                     log(f"  {tr.link.name}: nothing heard" + (f" ({tr.error})" if tr.error else ""))
             if stopped:
                 raise KeyboardInterrupt
+        if ifaces and opts.sweep and not (opts.listen or opts.quick):
+            # On a subnet too wide to sweep, Ubiquiti gear seen in the ARP table or on the wire that
+            # didn't answer the broadcasts gets the sweep's unicast probes, as on a smaller subnet
+            follow_up = unanswered_ubnt(inv, sc.replied, ifaces, read_arp_table() if opts.arp else {})
+            if follow_up:
+                log(f"Probing {len(follow_up)} Ubiquiti address(es) that didn't answer the broadcasts, one by one")
+                sc.broadcasts = False
+                sc.set_sweep(follow_up)
+                try:
+                    sc.run(sc.sweep_seconds() + 1.5)
+                finally:
+                    sc.broadcasts = True
+                    sc.set_sweep([])
         if mgr:
             by_link = {tr.link.name: tr for tr in trunks}
 
@@ -6105,12 +6242,15 @@ def run_scan(opts, log, progress=None, on_inventory=None):
         sc.close()
     sc.finish_notes()
     enrich(inv, sc, opts, log, alias_result)
+    if opts.direct:
+        drop_strangers(inv, [tr.link.name for tr in trunks if tr.shared], all_ifaces, alias_result)
     counters = counter_changes(counters_before, interface_counters(watched))
     natives = {tr.link.name: tr.native() for tr in trunks if tr.native()}
     assign_vlans(inv, all_ifaces, sc.vlan_map, natives)
     place_wifi_ap(inv, trunks)
     skipped = alias_result["skipped"] if alias_result else []
-    diag_args = (all_ifaces, scan_nets, opts, mgr.used if mgr else (), skipped, {i.name for i in ifaces})
+    diag_args = (all_ifaces, scan_nets, opts, mgr.used if mgr else (), skipped, {i.name for i in ifaces},
+                 (alias_result or {}).get("probed", []))
     diagnose(inv, *diag_args)
     elapsed = time.monotonic() - t0
     devs = sorted_devices(inv)
