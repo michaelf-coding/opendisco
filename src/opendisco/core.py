@@ -2788,7 +2788,10 @@ class Scanner:
                 progress(told - start, duration)
 
     def finish_notes(self) -> None:
-        if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0:
+        # Replies prove discovery works (some broadcasts can fail on one interface while others, or the
+        # unicast sweep, still get answers), so the note would only mislead then.
+        answered = any(d.ubnt_packets for d in self.inv.devices.values())
+        if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0 and not answered:
             reason = "; ".join(sorted(set(self.bcast_errors.values())))
             msg = tr("Every discovery broadcast failed to send ({reason}).", reason=reason)
             if platform_name() == "ios":
@@ -4901,7 +4904,9 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
         elif (heard_ubnt and d.ips and local_nets and not any(_in_any(ip, reached_nets) for ip in d.ips)
                 and not any(_in_any(ip, scan_nets) for ip in d.ips)):
             # Not a fault: it's set up for another subnet. Only how to reach it is worth saying.
-            nets = ", ".join(str(n) for n in local_nets)
+            # a self-assigned 169.254/16 (every adapter without a lease has one) isn't a subnet to name
+            shown = [n for n in local_nets if not n.is_link_local] or local_nets
+            nets = ", ".join(str(n) for n in shown)
             if mobile:  # a phone can't add an address: it can be given one by hand
                 issues.append(("note", "OFF-SUBNET", i18n.sentences(
                     tr("Answered discovery, but its address is in another subnet than this phone's ({networks}), "
