@@ -7,6 +7,7 @@ Shared by the desktop and the phones: app.py calls in here and makes the widgets
 does. Standard library only.
 
     filter_tree(devices, query)     the table's rows for a search: matches and their parents
+    sort_tree(rows, column, descending)   those rows sorted by a column, each under its parent
     Notes(folder)                   .text(d) .set(d, text) .apply(devices) .entries()
     write_device_export(path, d, res, backups)   a device's report (.html), or a .zip with backups
     write_site_export(kind, path, ...)            SITE_EXPORTS' extras
@@ -116,6 +117,90 @@ def filter_tree(devices, query: str) -> list:
                 keep.add(current.key)
                 current = by_key.get(current.found_by.get("key"))
     return [(d, depth) for d, depth in rows if d.key in keep]
+
+
+# -- sorting by a column ---------------------------------------------------------------
+SORT_KEY = "sort"  # settings.json: [column, descending], the column the list was last sorted by
+
+
+def _natural(text) -> tuple:
+    """A text's sort key with its runs of digits as numbers: port 8080 after 443, firmware 8.7.11
+    after 8.7.4, VLAN 100 after 20. Case doesn't count."""
+    return tuple((0, int(part), "") if part.isdigit() else (1, 0, part)
+                 for part in re.split(r"(\d+)", str(text).casefold().strip()) if part)
+
+
+def _ip_key(text):
+    try:
+        ip = ipaddress.ip_address(str(text).strip())
+    except ValueError:
+        return None
+    return (ip.version, int(ip))
+
+
+def _mac_key(text):
+    digits = re.sub(r"[^0-9a-f]", "", str(text).lower())
+    return int(digits, 16) if len(digits) == 12 else None
+
+
+def sort_value(d, column: str):
+    """What a device sorts by in a column (its accessor: "ip", "mac", ...): addresses and MACs as
+    numbers, latency in milliseconds, uptime in seconds, Status by how bad it is, the rest as text
+    with numbers in it compared as numbers. None: nothing to sort by, which goes last."""
+    from opendisco import health
+    if column == "ip":
+        return _ip_key(d.ip or "")
+    if column == "mac":
+        return _mac_key(d.mac or "")
+    if column == "latency":
+        lat = health._latency(d)
+        if not lat:
+            return None
+        return (1, 0.0) if not lat["received"] else (0, lat["avg_ms"])  # no reply: after every reply
+    if column == "uptime":
+        up = d.info.get("uptime")
+        return up if isinstance(up, int) else None
+    if column == "status":  # worst first when descending: errors, then warnings, notes, OK
+        level = max((issue[0] for issue in d.issues), key=core.LEVEL_ORDER.index) if d.issues else (
+            "note" if d.console else "ok")
+        return (core.LEVEL_ORDER.index(level), len(d.issues), _natural(core.status_cell(d)[0]))
+    if column in ("http", "https", "ssh"):
+        text = core.port_cell(d, column)
+    elif column == "vlan":
+        text = d.vlan_label
+    elif column == "via":
+        text = ",".join(v for v in core.VIA_ORDER if v in d.via)
+    else:  # vendor, model, name, firmware
+        text = getattr(d, column, "") or ""
+    return _natural(text) if str(text).strip() else None
+
+
+def sort_tree(rows, column: str, descending: bool = False) -> list:
+    """filter_tree's [(device, depth)] sorted by a column (sort_value), each device still followed
+    by the ones found through it, which are sorted among themselves the same way. Devices with
+    nothing in that column stay last either way, in the order they had."""
+    tree, stack = [], []  # nodes: [device, depth, children]
+    for d, depth in rows:
+        node = [d, depth, []]
+        while stack and stack[-1][1] >= depth:
+            stack.pop()
+        (stack[-1][2] if stack else tree).append(node)
+        stack.append(node)
+
+    def ordered(nodes):
+        keyed = [(sort_value(n[0], column), n) for n in nodes]
+        some = sorted((k for k in keyed if k[0] is not None), key=lambda k: k[0], reverse=descending)
+        return [n for _key, n in some] + [n for k, n in keyed if k is None]
+
+    out = []
+
+    def walk(nodes):
+        for d, depth, children in ordered(nodes):
+            out.append((d, depth))
+            walk(children)
+
+    walk(tree)
+    return out
 
 
 # -- notes -----------------------------------------------------------------------------
