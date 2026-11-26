@@ -2099,17 +2099,18 @@ class OpenDiscoApp(toga.App):
         if d is None:  # (desktops: the device page says to select one)
             self._refresh_device()
             return
+        # Desktops: the device that shows already, selected again. Its row was replaced (a filter
+        # click, a scan listing more), or it was clicked again after a filter had taken it out of
+        # the list. Either way its page shows it as it is now, and since only what changed is sent
+        # to the page, its tab and its place stay; and the Terminal keeps the session picked in
+        # it. (A phone opens the device's page at every tap.)
+        again = not self.caps["mobile"] and d.key == self.shown_key
         if not self.caps["mobile"]:
-            # Desktops: the device that shows already, selected again (its row was replaced, by a
-            # filter click or as a scan lists more): its page keeps its tab and its place (only
-            # what changed is sent to it), and the Terminal the session picked in it. (A phone
-            # opens the device's page at every tap.)
-            if d.key == self.shown_key:
-                self._refresh_device()
-                return
             self.shown_key = d.key
         self._show_details(d)
-        self._show_packets(d, force=True)
+        self._show_packets(d, force=not again)
+        if again:
+            return
         if self.term:  # its session, if it has one; the others keep running
             self.term.show_device(d.key, d.ip or d.mac or _("this device"))
         if self.phone_ui:  # its own page
