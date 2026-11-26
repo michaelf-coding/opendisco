@@ -1424,7 +1424,8 @@ class OpenDiscoApp(toga.App):
     def _paint(self, dark: bool):
         """Windows: the app's own dark colours (DARK) on its own widgets, through Toga's styles:
         windows' and boxes' backgrounds, labels, buttons, text boxes, the device list and the
-        Details, Packets and Log panes; and back to the system's. With them, where Windows has a
+        drawer's text panes (the device page and the Terminal turn by themselves: set_theme); and
+        back to the system's. With them, where Windows has a
         way: a dark title bar, dark scroll bars on the lists and text panes, and the menu bar's
         colours (_paint_native). If the painting fails part-way, the light look is put back.
         Until dark is first painted nothing is touched, natively either: the light look is the
@@ -1544,12 +1545,8 @@ class OpenDiscoApp(toga.App):
     def show_columns(self, *args, **kwargs):
         """View > Columns…: a switch per column, the list changing as they're flipped. Exports
         carry every column whatever shows here."""
-        if self.close_columns:  # open already: to the front
-            window = getattr(self.close_columns, "window", None)
-            if window is not None and not window.closed:
-                window.show()
-                return
-            self.close_columns()
+        if self._already_open(self.close_columns):
+            return
         hidden = mainview.hidden_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
         switches = [toga.Switch(_(heading), value=heading.lower() not in hidden,
                                 on_change=lambda widget, accessor=heading.lower(), **kwargs:
@@ -2062,7 +2059,7 @@ class OpenDiscoApp(toga.App):
             self.term.show_device(d.key, d.ip or d.mac or _("this device"))
         if self.phone_ui:  # its own page
             phone.show_device(self, d)
-        elif self.tabs is not None and self.tabs.current_tab.text not in (_("Details"), _("Packets"), _("Terminal")):
+        elif self.tabs is not None and self.tabs.current_tab.text not in (_("Details"), _("Packets")):
             self.tabs.current_tab = _("Details")
 
     # -- what's known about the selected device: phones' Details tab, the desktops' device page --
@@ -3565,6 +3562,20 @@ class OpenDiscoApp(toga.App):
         close.window = window  # (to bring it to the front)
         return close
 
+    def _already_open(self, close) -> bool:
+        """Whether a panel _show_panel opened is open still (close: what _show_panel returned for
+        it, or None): its window is then brought back to the front, and there's nothing to open.
+        One that isn't an open window (a phone's page; a window that was closed) is closed, to be
+        made again."""
+        if not close:
+            return False
+        window = getattr(close, "window", None)
+        if window is not None and not window.closed:
+            window.show()
+            return True
+        close()
+        return False
+
     def _push_page(self, page, title, subtitle="", on_back=None):
         """Android: show a page in place of the main window's content, over what was there (a
         page shown already comes to the top). Returns what takes it away; Back and Up do that,
@@ -3624,12 +3635,8 @@ class OpenDiscoApp(toga.App):
         """Settings. Desktops: a window in sections (_settings_window). Phones: one page with the
         language, the switches and the subnets every scan also sweeps, each kept as it's changed
         (the list by its Save, or by Done). Toga's standard Settings… command calls this."""
-        if self.close_settings:  # open already: bring it back to the front
-            window = getattr(self.close_settings, "window", None)
-            if window is not None and not window.closed:
-                window.show()  # (closing it lost what was typed and not saved yet)
-                return
-            self.close_settings()
+        if self._already_open(self.close_settings):  # (closing it lost what was typed and not saved yet)
+            return
         if not self.caps["mobile"]:  # desktops: in sections
             self._settings_window()
             return
