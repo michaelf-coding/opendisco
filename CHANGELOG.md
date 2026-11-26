@@ -8,6 +8,10 @@ and known issues.
 
 ## Unreleased
 
+- **No more "Every discovery broadcast failed to send" note when devices answered.** On a Mac
+  some broadcasts can fail on one interface while devices still answer discovery (from the
+  others, or the one-by-one probes). The note blamed Local Network access anyway; it now only
+  shows when nothing answered.
 - **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
   (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
   Enter starts it again.
