@@ -348,7 +348,6 @@ class OpenDiscoApp(toga.App):
         i18n.set_language(i18n.choose(self.settings.get(i18n.SETTING)))
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
-        self.sort = self._saved_sort()  # (column, descending) the device list is sorted by, or None
         core.FACTORY_LOGINS_FOUND = self.settings.setdefault("factory_logins", {})  # kept with the settings
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
@@ -409,8 +408,8 @@ class OpenDiscoApp(toga.App):
             shown = mainview.shown_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
             self.table = toga.Table(columns=_headed(shown), on_select=self.on_select,
                                     on_activate=self.on_activate, style=Pack(flex=1))
-            if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's off now
-                self.sort = None
+            if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's off now: not sorted
+                self.settings.pop(records.SORT_KEY, None)
             if self.caps["platform"] in SHOWS_DOTS:
                 self.dots = {level: toga.Icon(f"resources/dot-{level}") for level in mainview.DOT_LEVELS}
             self.system_dark = self._system_dark()
@@ -1691,7 +1690,6 @@ class OpenDiscoApp(toga.App):
             self._append_log("Couldn't change the list's columns:\n" + traceback.format_exc(), False)
             self.status.text = _("The columns change the next time OpenDisco opens.")
         if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's gone: the usual order
-            self.sort = None
             self.settings.pop(records.SORT_KEY, None)
             self._save_settings()
             self._show_devices(self._all_devices())
@@ -2994,8 +2992,11 @@ class OpenDiscoApp(toga.App):
         libobjc.object_setClass(native, _TIP_TABLE)
 
     # -- sorting by a column -------------------------------------------------------
-    def _saved_sort(self):
-        """The column the list was last sorted by, from the settings, if it's still a column."""
+    @property
+    def sort(self):
+        """(column, descending) the device list is sorted by, or None: settings.json's own entry,
+        the one place it's kept. A heading's click writes it there; hiding its column, or finding
+        it hidden when the app opens, takes it out, so it can't come back with the column."""
         saved = self.settings.get(records.SORT_KEY)
         if isinstance(saved, list) and len(saved) == 2 and saved[0] in ACCESSORS:
             return saved[0], bool(saved[1])
@@ -3007,7 +3008,6 @@ class OpenDiscoApp(toga.App):
         if column not in ACCESSORS:
             return
         descending = self.sort is not None and self.sort[0] == column and not self.sort[1]
-        self.sort = (column, descending)
         self.settings[records.SORT_KEY] = [column, descending]
         self._save_settings()
         self._show_devices(self._all_devices())
