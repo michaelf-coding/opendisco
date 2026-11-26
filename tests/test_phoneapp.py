@@ -57,6 +57,12 @@ async def run():
     app._refresh_device()
     app._page_tick()
     out["page is the phone's"] = hasattr(app.page, "key")
+    # the Log emptied by a scan's start: the device page's lines that stay true are written again
+    out["log as it is"] = app.log.value.splitlines()[:2]
+    app.page_lasting = ["A line of the device page's that stays true.", "And another."]
+    app.table._impl.simulate_selection(None)  # (the dummy table keeps the row it was told, list emptied or not)
+    await app._show_demo()
+    out["log emptied again"] = app.log.value.splitlines()[:4]
 
 app.loop.run_until_complete(run())
 print(json.dumps(out))
@@ -101,6 +107,15 @@ class PhoneStylePage(unittest.TestCase):
 
     def test_a_new_scan_clears_them(self):
         self.assertEqual(self.out["cleared"], ["", ""])
+
+    def test_the_log_emptied_by_a_scan_says_the_device_page_s_lasting_lines_again(self):
+        first, second = self.out["log as it is"]
+        self.assertIn("Demo network", first)
+        self.assertNotIn("device page", second)  # nothing kept: the scan's own lines follow
+        emptied = self.out["log emptied again"]
+        self.assertIn("Demo network", emptied[0])
+        self.assertEqual(emptied[1:3], ["A line of the device page's that stays true.", "And another."])
+        self.assertNotIn("stays true", emptied[3])  # once each
 
 
 if __name__ == "__main__":
