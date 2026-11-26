@@ -90,6 +90,7 @@ and known issues.
 - **Subnets probed per VLAN** is a new setting (`--max-subnets`, default 16). Trunk VLANs and
   Direct probe up to that many of the subnets heard on each VLAN (6 before), and Probe
   discovered networks up to that many discovered ones on each VLAN.
+- **Settings: "Subnets probed per VLAN" is now remembered after you close the app.**
 - **New Ethernet column: each device's wired link speed and duplex, with a ⚠ when the link looks
   like a bad cable.** It reads like "1G full" or "100M full ⚠". A device's link speed can't be seen
   from the network by itself, so it's filled in only when something reports it: what the device

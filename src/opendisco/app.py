@@ -88,7 +88,8 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # "deep_checks" is iOS's Deep checks switch (in Settings there), "sweep_subnets" Settings' list
 # of subnets every scan also sweeps (records.SWEEP_KEY) and "site_name" the last Site Report's site.
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins", *SETTINGS, "update",
-                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, records.SORT_KEY, i18n.SETTING)
+                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY, records.SORT_KEY,
+                  SUBNETS_KEY, i18n.SETTING)
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
