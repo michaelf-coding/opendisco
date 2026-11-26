@@ -924,7 +924,7 @@ def family_name(d) -> str:
 
 
 # airMAX product names, for gear known only by its model (seen through LLDP, say: no firmware to go by)
-_AIRMAX_NAME = re.compile(r"(?i)\b(?:PowerBeam|NanoBeam|NanoStation|LiteBeam|Rocket|IsoStation|PrismStation|airGrid|"
+_AIRMAX_NAME = re.compile(r"(?i)\b(?:PowerBeam|NanoBeam|NanoStation|LiteBeam|Rocket|Iso ?Station|PrismStation|airGrid|"
                           r"Bullet|LiteAP|NanoBridge|PicoStation|LiteStation|PowerBridge)\b")
 _AC_TOKEN = re.compile(r"\b\d*AC\b|\bGen ?2\b")  # 5AC, "LiteAP AC", Gen2
 _M_TOKEN = re.compile(r"\bM(?:2|3|5|365|900)\b|\bloco M")  # NanoStation M5, Bullet M2, loco M900

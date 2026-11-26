@@ -1,4 +1,4 @@
-"""Model names: the product names shown for UniFi and AmpliFi short codes (models.py), AmpliFi
+"""Model names: the product names shown for Ubiquiti's short model codes (models.py), AmpliFi
 firmware versions, and the summary's family for gear known only by its model.
 
     python3 -m unittest discover -s tests -v
@@ -25,6 +25,20 @@ class ProductNames(unittest.TestCase):
                            ("AFi-P-HD", "AmpliFi HD Mesh Point")]:
             self.assertEqual(models.product_name(code), name, code)
 
+    def test_other_lines(self):
+        for code, name in [("NBE-5AC-Gen2", "NanoBeam 5AC"), ("LBE-5AC-Gen2", "LiteBeam 5AC"),
+                           ("R5AC-PTMP", "Rocket 5AC PTMP"), ("NS-5ACL", "NanoStation 5AC loco"),
+                           ("UISP-S-Pro", "UISP Switch Pro"), ("UISP-R-Pro", "UISP Router Pro"),
+                           ("ER-X", "EdgeRouter X"), ("ES-24-250W", "EdgeSwitch 24 250W"), ("EP-R6", "EdgePoint R6"),
+                           ("AF-5XHD", "airFiber 5XHD"), ("AF60-LR", "airFiber 60 Long-Range"),
+                           ("LTU-Rocket", "LTU Rocket"), ("ACB-AC", "airCube AC"), ("UF-Nano", "Fiber Nano")]:
+            self.assertEqual(models.product_name(code), name, code)
+
+    def test_product_names_not_codes(self):
+        # a model string that's already a product's name is shown as it is
+        for name in ("NanoBeam 5AC", "GigaBeam", "LAP-120"):
+            self.assertEqual(models.product_name(name), "", name)
+
     def test_case_and_unknown(self):
         self.assertEqual(models.product_name("afi-r"), "AmpliFi HD Router")
         self.assertEqual(models.product_name("NanoBeam 5AC"), "")
@@ -37,6 +51,11 @@ class DeviceModel(unittest.TestCase):
         d = device(model="US24PRO")
         self.assertEqual(d.model, "Switch Pro 24 PoE")
         self.assertEqual(d.model_code, "US24PRO")
+
+    def test_airmax_platform_only(self):
+        d = device(platform="NBE-5AC-Gen2")
+        self.assertEqual((d.model, d.model_code), ("NanoBeam 5AC", "NBE-5AC-Gen2"))
+        self.assertEqual(records.family_name(device(platform="NBE-5AC-Gen2")), "airMAX AC")
 
     def test_name_kept(self):
         d = device(model="NanoBeam 5AC")

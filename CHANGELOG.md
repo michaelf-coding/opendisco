@@ -8,12 +8,14 @@ and known issues.
 
 ## Unreleased
 
-- **Product names instead of model codes.** UniFi and AmpliFi gear reports a short code (US24PRO,
-  U5O, AFi-R); the Model column, the reports and the search now show the product name from
-  Ubiquiti's device list ("Switch Pro 24 PoE", "AmpliFi HD Router"), and the search finds the code
-  too. AmpliFi firmware shows as its version ("4.0.0.0") rather than the whole build string. And
-  the Site Report's summary counts AmpliFi gear, and airMAX radios known only by their model (seen
-  through LLDP, say), under their family instead of "not known".
+- **Product names instead of model codes.** Ubiquiti gear often reports a short code (US24PRO,
+  NBE-5AC-Gen2, ER-X, UISP-S-Pro, AFi-R); the Model column, the reports and the search now show the
+  product name from Ubiquiti's device list ("Switch Pro 24 PoE", "AmpliFi HD Router"), and the
+  search finds the code too. That covers every product line in the list: UniFi, AmpliFi, UISP,
+  airMAX, LTU, airFiber, EdgeMAX, UFiber, airCube and more. AmpliFi firmware shows as its version
+  ("4.0.0.0") rather than the whole build string. And the Site Report's summary counts AmpliFi
+  gear, and airMAX radios known only by their model (seen through LLDP, say), under their family
+  instead of "not known".
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in

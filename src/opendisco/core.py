@@ -713,8 +713,8 @@ class Device:
 
     @property
     def model(self) -> str:
-        """The model to show: the product name for a short code UniFi and AmpliFi gear reports
-        ("Switch Pro 24 PoE" for US24PRO), else what the device reports (model_code)."""
+        """The model to show: the product name for a short code Ubiquiti gear reports ("Switch Pro
+        24 PoE" for US24PRO, "NanoBeam 5AC" for NBE-5AC-Gen2), else what it reports (model_code)."""
         code = self.model_code
         return models.product_name(code) or code
 
