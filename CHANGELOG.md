@@ -8,6 +8,9 @@ and known issues.
 
 ## Unreleased
 
+- **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
+  (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
+  Enter starts it again.
 - **Windows fit on small laptop screens.** On a short screen (such as 1920×1080 at 150%
   scaling), the main window was taller than the screen, so the Terms of Use page's I agree and
   Quit buttons were under the taskbar and couldn't be clicked. The main window and every other
