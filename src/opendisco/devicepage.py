@@ -393,7 +393,7 @@ main > section { position:absolute; inset:0; overflow:auto; padding:10px 12px 14
 main > section.on { visibility:visible; }
 h2 { font-size:13px; font-weight:600; margin:0 0 6px; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:9px 11px; margin:0 0 10px; }
-dl { display:grid; grid-template-columns:minmax(76px, 32%) 1fr; gap:3px 10px; margin:0; }
+dl { display:grid; grid-template-columns:minmax(76px, min(32%, 180px)) 1fr; gap:3px 10px; margin:0; }
 dt { color:var(--muted); overflow-wrap:anywhere; }
 dd { margin:0; min-width:0; overflow-wrap:anywhere; }
 .quiet { color:var(--muted); margin:2px 0 10px; }

@@ -234,7 +234,6 @@ class Cards(Demo):
     def test_nothing_details_shows_is_left_out(self):
         """Every row of Details, its CVE lines and its Diagnostics are on the page: in a card of
         the Overview, or for the Diagnostics on the Issues tab."""
-        core.Style.on = False
         for d in self.devices.values():
             cards = devicepage.cards(d)
             rows = [(label, line) for card in cards for label, lines in card.get("rows", ()) for line in lines]
