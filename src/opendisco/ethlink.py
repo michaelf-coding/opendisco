@@ -397,6 +397,22 @@ def cell(d, english: bool = False) -> str:
     return f"{text} ⚠" if warn and text else text
 
 
+
+def sort_key(d) -> tuple | None:
+    """What the Ethernet column sorts by (records.sort_value): the shown port's speed, then half
+    duplex before full and a link in trouble (⚠) before a sound one, so the slowest and worst come
+    first. None when nothing told its link, which goes last."""
+    reading = reading_of(d)
+    if not reading or not reading["ports"]:
+        return None
+    ports, main = reading["ports"], reading.get("main")
+    if main is not None and main < len(ports):
+        shown = ports[main]
+    else:
+        shown = next((p for p in ports if any(level == "warn" for level, _t, _x in port_findings(p))), ports[0])
+    warn = any(level == "warn" for p in ports for level, _tag, _text in port_findings(p))
+    return (shown.get("speed") or 0, 0 if shown.get("duplex") == "half" else 1, 0 if warn else 1)
+
 SOURCE_TEXT = {
     "device": N_("read from the device itself"),
     "neighbor": N_("announced over LLDP to a device OpenDisco logged in to"),

@@ -145,8 +145,9 @@ def _mac_key(text):
 
 def sort_value(d, column: str):
     """What a device sorts by in a column (its accessor: "ip", "mac", ...): addresses and MACs as
-    numbers, latency in milliseconds, uptime in seconds, Status by how bad it is, the rest as text
-    with numbers in it compared as numbers. None: nothing to sort by, which goes last."""
+    numbers, latency in milliseconds, Ethernet by link speed, uptime in seconds, Status by how bad
+    it is, the rest as text with numbers in it compared as numbers. None: nothing to sort by, which
+    goes last."""
     from opendisco import health
     if column == "ip":
         return _ip_key(d.ip or "")
@@ -157,6 +158,9 @@ def sort_value(d, column: str):
         if not lat:
             return None
         return (1, 0.0) if not lat["received"] else (0, lat["avg_ms"])  # no reply: after every reply
+    if column == "ethernet":  # by speed, slowest first (ethlink.sort_key)
+        from opendisco import ethlink
+        return ethlink.sort_key(d)
     if column == "uptime":
         up = d.info.get("uptime")
         return up if isinstance(up, int) else None
