@@ -797,7 +797,7 @@ class Terminal(unittest.TestCase):
 
         asked = []
         pane = object.__new__(terminal.TerminalPane)  # (its own making needs Toga: only what show_device uses)
-        pane.sessions, pane.order, pane.ready, pane.pending, pane.device = {}, [], True, [], None
+        pane.sessions, pane.order, pane.ready, pane.calls, pane.device = {}, [], True, [], None
         pane.view = SimpleNamespace(evaluate_javascript=asked.append)
         pane.show_device("a", "10.60.12.11")
         self.assertEqual(len(asked), 1)

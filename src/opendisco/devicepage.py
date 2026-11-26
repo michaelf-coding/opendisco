@@ -32,7 +32,7 @@ import secrets
 import sys
 import time
 
-from opendisco import core, linkhealth, mainview, records, vulns
+from opendisco import core, linkhealth, mainview, records, vulns, webpane
 from opendisco.i18n import N_, _, tr
 
 # What a device's right-click menu, the Device menu and the device page's Tools tab offer, by the
@@ -581,7 +581,7 @@ RELOADS = 2  # times in a row the page is loaded again before the pane gives up
 WINDOWS, LINUX = sys.platform == "win32", sys.platform.startswith("linux")
 
 
-class Pane:
+class Pane(webpane.Bridge):
     """The device page's web view. show() gives it what to show (model()), of which only what
     changed is sent, so a refresh leaves the tab, the scrolling and a selection alone. said(kind,
     name, key) is called for each click the page reports: ("act", an action's name) or ("cve", a
@@ -598,11 +598,9 @@ class Pane:
     def __init__(self, toga, Pack, said, on_tick=None, showing=None, dark: bool = False, log=None, failed=None):
         self.said, self.on_tick, self.showing, self.log, self.failed = said, on_tick, showing, log, failed
         self.dark = dark
-        self.ready = False  # the page has loaded
+        self._bridge()  # ready (the page has loaded), calls (JavaScript to run once it has), pumping
         self.wanted: dict = {}  # what the page is to show
         self.shown: dict = {}  # what it shows
-        self.calls: list = []  # JavaScript to run once the page is ready
-        self.pumping = False
         self.dead = False  # it never came up: given up on (failed() was called)
         self.failures = 0  # times in a row it stopped answering, or didn't come up
         self.since = 0.0  # when the page was last loaded
@@ -684,9 +682,7 @@ class Pane:
         except Exception:
             pass
         self._send()
-        for code in self.calls:
-            self.view.evaluate_javascript(code)
-        self.calls.clear()
+        self._flush()
 
     def _lost(self, why: str) -> None:
         """The page stopped answering, or didn't come up: load it again and send everything again;
@@ -712,17 +708,8 @@ class Pane:
             self.shown.update(changed)
             self.view.evaluate_javascript(as_script("show", changed))
 
-    def _js(self, code: str) -> None:
-        if self.ready:
-            self.view.evaluate_javascript(code)
-        else:
-            self.calls.append(code)
-            self._start_pump()
-
-    def _start_pump(self) -> None:
-        if not self.pumping and not self.dead:
-            self.pumping = True
-            asyncio.get_event_loop().create_task(self._pump())
+    def _may_pump(self) -> bool:  # (webpane.Bridge's _js and _start_pump: not once it has given up)
+        return not self.dead
 
     async def _ask(self, code: str):
         """What the page answers to some JavaScript, within ANSWER_WITHIN seconds (a page that's
