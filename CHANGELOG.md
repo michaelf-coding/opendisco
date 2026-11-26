@@ -27,6 +27,11 @@ and known issues.
 - **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
   (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
   Enter starts it again.
+- **Terminal: a saved device password is now only typed for SSH's own login prompt.** Before, if
+  SSH got in with a key, the password could be typed into the next password prompt on the device,
+  such as sudo or an SSH connection from there to another device. Once you've typed anything in a
+  session, the app types no password for you until you connect again.
+- **Terminal: links printed by a device can no longer be clicked.**
 - **Windows fit on small laptop screens.** On a short screen (such as 1920×1080 at 150%
   scaling), the main window was taller than the screen, so the Terms of Use page's I agree and
   Quit buttons were under the taskbar and couldn't be clicked. The main window and every other

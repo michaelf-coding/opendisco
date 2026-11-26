@@ -38,11 +38,19 @@ KEY_CHANGED = b"REMOTE HOST IDENTIFICATION HAS CHANGED"
 # Terminal escapes (sshcommon.ANSI), and one cut off at the end. Windows' console (ConPTY) draws ssh's
 # "password: " as "password:" and a cursor move, then sets the window title, so a prompt can end in escapes.
 ESCAPES = re.compile(ANSI.pattern.encode() + rb"|\x1b\][^\x07\x1b]*$|\x1b\[[0-9;?]*$|\x1b$")
+# What the terminal sends that nobody typed: its answers to a program's questions (cursor position,
+# device attributes, its name), focus reports, and the arrow and function keys, which are all escapes.
+UNTYPED = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[P\]X^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO[ -~]|\x1b")
 
 
 def plain(data: bytes) -> bytes:
     """What a terminal shows of data, without its escapes: what a prompt is matched against."""
     return ESCAPES.sub(b"", data)
+
+
+def typed_by_hand(data: bytes) -> bool:
+    """Whether what the terminal sent holds anything a person typed (a character, Enter, Ctrl+C)."""
+    return bool(UNTYPED.sub(b"", data))
 
 if IS_WINDOWS:
     try:  # a real console (ConPTY) for each session
@@ -211,6 +219,7 @@ class Session:
     # -- running ---------------------------------------------------------
     def start(self) -> None:
         self.typed, self.tail = {}, b""
+        self.hands_on = False  # someone has typed in this connection: no password is typed for them now
         env = dict(os.environ, TERM="xterm-256color")
         rows, cols = self.size
         if IS_WINDOWS:
@@ -250,13 +259,16 @@ class Session:
 
     def _watch(self, data: bytes) -> None:
         """Type the password when ssh asks for it, once per connection: if it asks again, the
-        password was wrong, and the prompt is left to answer by hand."""
+        password was wrong, and the prompt is left to answer by hand. Only until someone types:
+        ssh asks before anything can be typed, so a prompt after that is another program's (sudo,
+        su, an ssh from the device to somewhere else) once ssh got in with a key instead, and the
+        device's password isn't that one's to have."""
         seen = self.tail + data  # all of it: ssh's warning can arrive in one long read
         if KEY_CHANGED in seen:
             self.key_changed = True
         self.tail = seen[-300:]
         shown = plain(self.tail)
-        if self.password and PASSWORD_PROMPT.search(shown):
+        if self.password and not self.hands_on and PASSWORD_PROMPT.search(shown):
             who, password = prompt_password(self.password, shown)
             if password and may_type(self.password, who, self.typed, 1):
                 self.typed[who] = 1
@@ -298,6 +310,8 @@ class Session:
     def type(self, data: bytes) -> None:
         """Keystrokes from the terminal: to the program, or Enter to start it again."""
         if self.alive:
+            if typed_by_hand(data):
+                self.hands_on = True
             self.write(data)
         elif b"\r" in data:
             self._emit(b"\r\n")
@@ -455,8 +469,10 @@ function make(id) {
   const el = document.createElement('div');
   el.className = 'term';
   document.body.appendChild(el);
+  // linkHandler: a link the device prints (OSC 8) isn't one to follow from here, so a click does nothing
   const t = new Terminal({fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", monospace', fontSize: 12,
-                          cursorBlink: true, scrollback: 10000, theme: {background: '#1e1e1e'}});
+                          cursorBlink: true, scrollback: 10000, theme: {background: '#1e1e1e'},
+                          linkHandler: {activate() {}}});
   const fit = new FitAddon.FitAddon();
   t.loadAddon(fit);
   t.open(el);
