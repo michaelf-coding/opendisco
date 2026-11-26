@@ -51,9 +51,6 @@ MODES = [
 COLUMNS = list(core.EXPORT_COLUMNS)
 ACCESSORS = [c.lower() for c in COLUMNS]
 HEADINGS = dict(zip(ACCESSORS, COLUMNS))  # a column's English heading, by its accessor
-# The columns that stay whole longest when the list is too narrow for them all (fit_columns):
-# what tells one device from another
-WHOLE = ("Name", "IP", "MAC")
 # Phones: Android's table doesn't scroll sideways, so twelve columns ran off the screen. Three
 # larger ones instead; tapping a device shows the rest in Details.
 PHONE_COLUMNS = [N_("IP"), N_("Model"), N_("Name")]
@@ -200,32 +197,6 @@ def _headed(headings, accessors=None) -> list:
     """A table's columns, headed in the app's language and read by their English accessors."""
     return [AccessorColumn(_(heading), accessor)
             for heading, accessor in zip(headings, accessors or [h.lower() for h in headings])]
-
-
-def fit_columns(need: list, least: list, width: float, keep=()) -> list:
-    """Column widths for a table `width` wide, too narrow for what its columns hold (`need`): the
-    widest columns give up width first, down to a common width, so addresses, MACs and the narrow
-    columns stay whole as long as they can. The columns in `keep` (IP and MAC, by index) stay
-    whole while the others can give up width instead: a common width under an address's or a
-    MAC's (a small screen at 150%) cut them otherwise. None goes below its heading (`least`)
-    unless even the headings don't fit, when they all shrink alike."""
-    kept = sum(need[i] for i in keep)
-    rest = [i for i in range(len(need)) if i not in keep]
-    if keep and kept + sum(least[i] for i in rest) < width:
-        sizes = list(need)
-        for i, size in zip(rest, fit_columns([need[i] for i in rest], [least[i] for i in rest], width - kept)):
-            sizes[i] = size
-        return sizes
-    if sum(least) >= width:
-        return [w * width / sum(least) for w in least]
-    low, high = 0.0, float(max(need))
-    for _ in range(40):  # the common width, found by halving
-        cap = (low + high) / 2
-        if sum(max(head, min(n, cap)) for n, head in zip(need, least)) > width:
-            high = cap
-        else:
-            low = cap
-    return [max(head, min(n, low)) for n, head in zip(need, least)]
 
 
 def _fix_gtk_text_flush():
@@ -757,7 +728,7 @@ class OpenDiscoApp(toga.App):
         """Windows: toga sizes the table's columns once, before the window has its width, which left
         them as slivers with no headings. Each column gets the width its heading and longest text
         need, and what's left of the table's width is shared by weight; when the table is too narrow
-        for that, the widest columns give up width first (fit_columns). Runs as the rows change, but
+        for that, the widest columns give up width first (mainview.column_widths). Runs as the rows change, but
         measures only when the table's width or a column's longest texts have changed. macOS: the
         columns start out equal, which cut the firmware short; weighted once at the start (macOS
         then resizes them evenly with the window, and keeps the widths dragged by hand). Linux:
@@ -797,19 +768,12 @@ class OpenDiscoApp(toga.App):
                     for head, column in zip(least, texts)]
             need[0] += 20  # the first column leaves room for an icon
             least[0] += 20
-            weights = self._column_weights()
-            if sum(need) <= width:
-                spare = width - sum(need)
-                sizes = [n + spare * w / sum(weights) for n, w in zip(need, weights)]
-            else:  # every column keeps a readable width; the list scrolls sideways before they're cut further
-                def letters(count):
-                    return TextRenderer.MeasureText("0" * count, font).Width + pad
 
-                whole = [i for i, title in enumerate(titles) if title in WHOLE]
-                floors, scrolls = mainview.list_floors(
-                    need, least, width, titles.index("Name") if "Name" in titles else None,
-                    letters(NAME_CHARS) + 20, [i for i in whole if titles[i] != "Name"], letters(OTHER_CHARS))
-                sizes = floors if scrolls else fit_columns(need, floors, width, whole)
+            def letters(count):
+                return TextRenderer.MeasureText("0" * count, font).Width + pad
+
+            sizes = mainview.column_widths(need, least, width, self._column_weights(), titles,
+                                           letters(NAME_CHARS) + 20, letters(OTHER_CHARS))
             for column, size in zip(view.Columns, sizes):
                 column.Width = int(size)
         except Exception:
@@ -820,7 +784,7 @@ class OpenDiscoApp(toga.App):
         the last columns (Status among them) ended past the window's edge. Each column gets the
         width its heading or longest text takes in the table's font (typical texts while the list
         is empty) and the free-text ones share what's left; when the table is too narrow for that,
-        the widest columns give up width first (fit_columns), IP and MAC last, and longer text ends
+        the widest columns give up width first (mainview.column_widths), IP and MAC last, and longer text ends
         in "…". Measures only when the table's width or a column's longest texts have changed.
         Toga makes the columns again whenever the rows change (keeping only their widths), so
         _show_devices forgets the last sizing then."""
@@ -848,19 +812,10 @@ class OpenDiscoApp(toga.App):
             least = [measure(t) + 16 for t in titles]
             need = [max(head, max((measure(t) for t in column if t), default=0) + 10)
                     for head, column in zip(least, texts)]
-            if self.dots and "Name" in names:  # room for the status dot
+            if "Name" in names:  # room for the status dot
                 need[names.index("Name")] += 20
-            shares = [self.GTK_FLEXIBLE.get(t, 0) for t in names]
-            if sum(need) <= width and sum(shares):  # the free-text ones share what's left
-                spare = width - sum(need)
-                widths = [n + spare * share / sum(shares) for n, share in zip(need, shares)]
-            else:  # every column keeps a readable width; the list scrolls sideways before they're cut further
-                whole = [i for i, t in enumerate(names) if t in WHOLE]
-                floors, scrolls = mainview.list_floors(
-                    need, least, width, names.index("Name") if "Name" in names else None,
-                    measure("0" * NAME_CHARS) + 10 + (20 if self.dots else 0),
-                    [i for i in whole if names[i] != "Name"], measure("0" * OTHER_CHARS) + 10)
-                widths = floors if scrolls else fit_columns(need, floors, width, whole)
+            widths = mainview.column_widths(need, least, width, [self.GTK_FLEXIBLE.get(t, 0) for t in names], names,
+                                            measure("0" * NAME_CHARS) + 10 + 20, measure("0" * OTHER_CHARS) + 10)
             for column, w in zip(columns, widths):
                 column.set_expand(False)
                 column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)

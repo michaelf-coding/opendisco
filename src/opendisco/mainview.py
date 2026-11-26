@@ -99,6 +99,54 @@ def list_floors(need, least, width, name=None, name_least=0.0, whole=(), other_l
     return floors, sum(floors) >= width
 
 
+def fit_columns(need: list, least: list, width: float, keep=()) -> list:
+    """Column widths for a table `width` wide, too narrow for what its columns hold (`need`): the
+    widest columns give up width first, down to a common width, so addresses, MACs and the narrow
+    columns stay whole as long as they can. The columns in `keep` (IP and MAC, by index) stay
+    whole while the others can give up width instead: a common width under an address's or a
+    MAC's (a small screen at 150%) cut them otherwise. None goes below its heading (`least`)
+    unless even the headings don't fit, when they all shrink alike."""
+    kept = sum(need[i] for i in keep)
+    rest = [i for i in range(len(need)) if i not in keep]
+    if keep and kept + sum(least[i] for i in rest) < width:
+        sizes = list(need)
+        for i, size in zip(rest, fit_columns([need[i] for i in rest], [least[i] for i in rest], width - kept)):
+            sizes[i] = size
+        return sizes
+    if sum(least) >= width:
+        return [w * width / sum(least) for w in least]
+    low, high = 0.0, float(max(need))
+    for _ in range(40):  # the common width, found by halving
+        cap = (low + high) / 2
+        if sum(max(head, min(n, cap)) for n, head in zip(need, least)) > width:
+            high = cap
+        else:
+            low = cap
+    return [max(head, min(n, low)) for n, head in zip(need, least)]
+
+
+# The columns that stay whole longest when the list is too narrow for them all (fit_columns):
+# what tells one device from another
+WHOLE = ("Name", "IP", "MAC")
+
+
+def column_widths(need, least, width, shares, titles, name_least, other_least) -> list:
+    """The list's column widths for a table `width` wide, each platform measuring in its own way
+    what the columns hold (`need`) and their headings (`least`). When everything fits, what's left
+    over goes to the columns by their `shares` (none with a share: as when it doesn't fit). When
+    it doesn't, every column keeps a readable width (list_floors: the name name_least, the
+    address and the MAC whole, the others other_least) and the widest give up width first
+    (fit_columns); if even that is wider than the table, the floors are used as they are and the
+    list scrolls sideways before they're cut further. `titles`: the columns' English headings."""
+    if sum(need) <= width and sum(shares):
+        spare = width - sum(need)
+        return [n + spare * share / sum(shares) for n, share in zip(need, shares)]
+    whole = [i for i, title in enumerate(titles) if title in WHOLE]
+    floors, scrolls = list_floors(need, least, width, titles.index("Name") if "Name" in titles else None,
+                                  name_least, [i for i in whole if titles[i] != "Name"], other_least)
+    return floors if scrolls else fit_columns(need, floors, width, whole)
+
+
 def saved_sort(saved, accessors):
     """(column, descending) from settings.json's "sort" ([column, descending]) when that names one
     of the list's columns, else None: nothing saved, or anything else a hand edit left there."""

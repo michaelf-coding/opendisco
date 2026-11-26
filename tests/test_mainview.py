@@ -409,6 +409,67 @@ class Appearance(unittest.TestCase):
         self.assertFalse(mainview.wants_dark(None, True, follows_system=False))
 
 
+class ColumnWidths(unittest.TestCase):
+    """The widths both the Windows and the Linux list are fitted with (each measures its own way)."""
+    TITLES = ["Name", "IP", "Model", "Firmware", "Status"]
+
+    @staticmethod
+    def as_it_was(need, least, width, shares, titles, name_least, other_least):
+        """The block the two platforms each had, written out, to compare with."""
+        if sum(need) <= width and sum(shares):
+            spare = width - sum(need)
+            return [n + spare * share / sum(shares) for n, share in zip(need, shares)]
+        whole = [i for i, title in enumerate(titles) if title in ("Name", "IP", "MAC")]
+        floors, scrolls = mainview.list_floors(need, least, width, titles.index("Name") if "Name" in titles else None,
+                                               name_least, [i for i in whole if titles[i] != "Name"], other_least)
+        return floors if scrolls else mainview.fit_columns(need, floors, width, whole)
+
+    def test_room_left_over_goes_to_the_columns_by_their_shares(self):
+        widths = mainview.column_widths([100, 90, 80, 70, 60], [40] * 5, 600, [1.5, 0, 1.0, 0, 0], self.TITLES, 150, 80)
+        self.assertEqual(widths, [100 + 200 * 0.6, 90, 80 + 200 * 0.4, 70, 60])
+        self.assertAlmostEqual(sum(widths), 600)
+
+    def test_too_narrow_the_address_stays_whole_and_the_widest_give_way(self):
+        need, least = [300, 110, 200, 180, 400], [50, 30, 50, 70, 50]
+        widths = mainview.column_widths(need, least, 700, [1, 0, 1, 0, 0], self.TITLES, 150, 80)
+        self.assertEqual(widths[1], 110)  # the address
+        self.assertLessEqual(sum(widths), 700 + 1e-6)
+        self.assertTrue(all(w >= floor for w, floor in zip(widths, least)))
+
+    def test_narrower_than_the_floors_they_are_used_as_they_are(self):
+        need, least = [300, 110, 200, 180, 400], [50, 30, 50, 70, 50]
+        widths = mainview.column_widths(need, least, 300, [1, 0, 1, 0, 0], self.TITLES, 150, 80)
+        self.assertEqual(widths, mainview.list_floors(need, least, 300, 0, 150, [1], 80)[0])
+        self.assertGreater(sum(widths), 300)  # the list scrolls sideways
+
+    def test_no_column_with_a_share_is_fitted_not_shared(self):
+        need = [100, 90, 80, 70, 60]
+        self.assertEqual(mainview.column_widths(need, [40] * 5, 600, [0] * 5, self.TITLES, 150, 80),
+                         mainview.fit_columns(need, mainview.list_floors(need, [40] * 5, 600, 0, 150, [1], 80)[0],
+                                              600, [0, 1]))
+
+    def test_it_is_the_block_both_platforms_had(self):
+        import random
+        rng = random.Random(20261126)
+        titles = ["Name", "IP", "VLAN", "Vendor", "MAC", "Model", "Firmware", "Uptime", "Via", "Status"]
+        for _n in range(400):
+            shown = [t for t in titles if t == "Name" or rng.random() < 0.6]
+            least = [rng.randint(20, 90) for _t in shown]
+            need = [head + rng.randint(0, 260) for head in least]
+            shares = [rng.choice((0, 0, 0.6, 1.0, 1.4)) for _t in shown]
+            width = rng.randint(200, 1800)
+            name_least, other_least = rng.randint(100, 200), rng.randint(50, 100)
+            self.assertEqual(mainview.column_widths(need, least, width, shares, shown, name_least, other_least),
+                             self.as_it_was(need, least, width, shares, shown, name_least, other_least))
+
+    def test_fit_columns_gives_way_from_the_widest_down(self):
+        widths = mainview.fit_columns([300, 100, 200], [50, 50, 50], 450)
+        self.assertEqual(widths[1], 100)
+        self.assertAlmostEqual(widths[0], widths[2], places=3)
+        self.assertAlmostEqual(sum(widths), 450, places=3)
+        self.assertEqual(mainview.fit_columns([300, 100], [200, 100], 150), [100, 50])  # even the headings don't fit
+
+
 class Widgets(unittest.TestCase):
     """The one walk of a window's widgets (the dark painter and the scroll bars' theme use it)."""
 
