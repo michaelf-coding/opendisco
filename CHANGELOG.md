@@ -6,6 +6,14 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Two devices on the same IP are both listed, each flagged "IP conflict".** A device seen only
+  through ARP, mDNS, SSDP or listening (one with discovery off, say) at the address of a device
+  already found was folded into it as one of its "Other MACs", so it never showed. A MAC is now
+  taken as the same device's only when it's one of its own (listed for its interfaces or LLDP
+  chassis, or a few numbers away on the same OUI); any other is a device of its own.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and
