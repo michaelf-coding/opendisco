@@ -102,7 +102,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(toolframe.step_of(fw, "Installing: waiting for the device to restart… 12s"), "install")
         self.assertEqual(toolframe.step_of(fw, "Installing: EdgeOS is writing the new image… 40s"), "install")
         self.assertEqual(toolframe.step_of(fw, "Installing: the device is offline while it writes the firmware… 3s"),
-                         "restart")
+                         "install")  # (what the tool calls installing is never marked done while it says so)
         self.assertEqual(toolframe.step_of(fw, "EdgeOS added v3.0.1 as the image it boots; v2.0.9 stays as the "
                                                "backup. Restarting it to run the new one…"), "restart")
         self.assertEqual(toolframe.step_of(toolframe.REBOOT, "Restarting it…"), "restart")
@@ -142,8 +142,9 @@ class Steps(unittest.TestCase):
                                ("Downloading firmware 8.7.25 from Ubiquiti…", "copy"),  # (an earlier step's words)
                                ("Checking the copy on the device…", "check"),
                                ("Installing: waiting for the device to restart… 3s", "install"),
-                               ("Installing: the device is offline while it writes the firmware… 9s", "restart"),
-                               ("Back after 95 s.", "restart")):
+                               ("Installing: the device is offline while it writes the firmware… 9s", "install"),
+                               ("Back after 95 s.", "install"),  # (the window's last line: finish marks them all)
+                               ("Restarting it…", "restart")):
             at = toolframe.advance(fw, at, text)
             self.assertEqual(at, expected, text)
 

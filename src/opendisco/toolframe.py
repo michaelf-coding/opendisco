@@ -59,9 +59,10 @@ FIRMWARE = (
         N_("Starting the installation: EdgeOS writes the new image to its flash, which takes a few minutes. "
            "Don't unplug it."),
         N_("Installing: EdgeOS is writing the new image… {seconds:.0f}s"),
-        N_("Installing: waiting for the device to restart…"))),
+        N_("Installing: waiting for the device to restart…"),
+        # (airOS restarts by itself to write the firmware: while the tool says Installing, Install isn't done)
+        N_("Installing: the device is offline while it writes the firmware…"))),
     ("restart", N_("Restart"), (
-        N_("Installing: the device is offline while it writes the firmware…"),
         N_("EdgeOS added {image} as the image it boots; {backup} stays as the backup. Restarting it to run the new "
            "one…"),
         N_("EdgeOS added {image} as the image it boots. Restarting it to run the new one…"),
