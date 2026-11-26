@@ -12,6 +12,9 @@ and known issues.
   on the command line that is also an interface's own network was listed twice in the Site
   Report's "Networks" line; it's now listed once. And "Not on your subnet" no longer names
   169.254.0.0/16 among this computer's subnets.
+- **Windows: pressing Ctrl+C in the Terminal tab no longer closes OpenDisco.** Stopping a ping
+  (or ssh) with Ctrl+C could close the whole app. Now only the program in the session stops, and
+  Enter starts it again.
 - **airMAX radios no longer show false "Self-assigned IP" and "IP conflict" issues.** airOS keeps
   a 169.254.x.x address next to the one DHCP gave it, so Self-assigned IP now only shows when a
   device has no other address. And airMAX AC radios all announce 192.168.172.1 for their built-in
