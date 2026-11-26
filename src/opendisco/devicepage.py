@@ -7,11 +7,16 @@ Details shows under More details), Issues (each finding by itself, the most seri
 (everything the right-click menu offers) and Packets (the decoded packets, as before).
 
 It's one web page in a web view, like the Terminal: its text wraps to whatever width the pane is
-dragged to and can be selected and copied, and it looks the same on every desktop. The page loads
-nothing from anywhere (its Content-Security-Policy allows only its own script) and has no links to
-follow: a button says which action or which CVE was clicked, and the app, which asks the page for
-its clicks a few times a second (Pane), does only what it knows by that name. Every text a device
-sent (names, SSIDs, firmware strings) is escaped on its way in.
+dragged to and can be selected and copied, and it looks the same on every desktop.
+
+Everything a device says about itself (its name, SSID, model, firmware string, a note written on
+it, an issue's words, its packets) is hostile as far as the page goes. So no markup is ever made
+from any of it: the page is static (page_html has not one word of text in it), and what it shows
+arrives as data (model(), sent as JSON), which the page's own script puts in with textContent,
+node by node. The page loads nothing from anywhere and runs only that script (its
+Content-Security-Policy), has no links and never goes to another address. A button says which
+action or which CVE was clicked; the app, which asks the page for its clicks a few times a second
+(Pane), does only what it knows by that name, and builds a CVE's address itself.
 
 What shows is decided by plain functions over a device (the cards, the sentence, the tools'
 groups), so the tests cover it without a window:
@@ -21,7 +26,6 @@ groups), so the tests cover it without a window:
 from __future__ import annotations
 
 import asyncio
-import html
 import json
 import re
 import secrets
@@ -182,12 +186,13 @@ def _capacity(peer: dict) -> list:
     return bars
 
 
-def cards(d) -> list:
+def cards(d, state: dict | None = None) -> list:
     """The Overview tab, top to bottom, as dicts with a "kind": "summary" (the issues in a
     sentence and the most serious one, or that there are none), then, each only when the device
     has something for it, "firmware", "network", "wireless", "link" (each radio link's numbers),
     "note" and "more" (every row of Details the other cards didn't take). Between them they hold
-    everything Details shows but its Diagnostics, which the Issues tab lists."""
+    everything Details shows but its Diagnostics, which the Issues tab lists. state: the menu's
+    state (app._menu_state), for the firmware card's Update… button."""
     groups = detail_groups(d)
     taken = set()
 
@@ -200,7 +205,7 @@ def cards(d) -> list:
                     found.append((label, lines))
         return found
 
-    out = [{"kind": "summary", "text": issue_summary(d), "top": ordered_issues(d)[0] if d.issues else None,
+    out = [{"kind": "summary", "text": issue_summary(d), "top": _issue(ordered_issues(d)[0]) if d.issues else None,
             "more": len(d.issues) > 1}]
     note = rows(("note",))
     firmware = rows(FIRMWARE_ROWS)
@@ -208,7 +213,8 @@ def cards(d) -> list:
         found = d.health.get("firmware") or {}
         out.append({"kind": "firmware", "title": _("Firmware"), "rows": firmware,
                     "current": found.get("current") or d.firmware,
-                    "latest": found.get("latest", "") if found.get("newer") else ""})
+                    "latest": found.get("latest", "") if found.get("newer") else "",
+                    "update": _button("fw_update", _("Update…"), state) if state and "fw_update" in state else None})
     network = rows(NETWORK_ROWS)
     if network:
         out.append({"kind": "network", "title": _("Network"), "rows": network})
@@ -241,115 +247,65 @@ def cards(d) -> list:
     return out
 
 
-# -- the page's HTML -----------------------------------------------------------------------
-_CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b")  # (core.issue_links' own)
-CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}")  # what the page may name for the app to open
+# -- what the page is given: data, never markup --------------------------------------------
+CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}")  # what the page may name for the app to open (core.issue_links' own form)
 
 
-def _e(text) -> str:
-    return html.escape(str(text), quote=True)
+def _issue(issue) -> dict:
+    """A finding for the page: how serious it is (for its tag's colour), the scanner's tag, what
+    the Status column calls it, and the scanner's own words."""
+    return {"level": issue_level(issue), "tag": issue[1], "title": core.status_label(issue[1]), "text": issue[2]}
 
 
-def _linked(text: str) -> str:
-    """A text for the page: escaped, and each CVE it names a button that opens its NVD page."""
-    out, at = [], 0
-    for found in _CVE.finditer(text):
-        out.append(_e(text[at:found.start()]))
-        out.append(f'<button class="link" data-cve="{found.group()}" title="{_e(vulns.nvd_url(found.group()))}">'
-                   f'{found.group()}</button>')
-        at = found.end()
-    return "".join(out) + _e(text[at:])
-
-
-def _button(name: str, text: str, state: dict) -> str:
-    """An action's button: what the menu calls it now when hovered over, greyed out when the menu
-    greys it out."""
+def _button(name: str, text: str, state: dict) -> dict:
+    """An action's button for the page: its text, what the menu calls the action now (shown when
+    hovered over), and whether the menu has it on."""
     said, enabled = state.get(name, ("", False))
-    return f'<button data-act="{_e(name)}" title="{_e(said)}"{"" if enabled else " disabled"}>{_e(text)}</button>'
+    return {"act": name, "text": text, "tip": said, "on": bool(enabled)}
 
 
-def _rows(rows) -> str:
-    return "<dl>" + "".join(f"<dt>{_e(label)}</dt><dd>{''.join(f'<div>{_linked(line)}</div>' for line in lines)}</dd>"
-                            for label, lines in rows) + "</dl>"
-
-
-def head_html(d, state: dict) -> str:
+def head(d, state: dict) -> dict:
     """The header: the dot and the name, model · role · vendor, the address and MAC, the buttons."""
-    addresses = "".join(f"<span>{_e(value)}</span>" for value in (d.ip, d.mac) if value)
-    quick = "".join(_button(name, _(text), state) for name, text in QUICK if name in state)
-    line = subtitle(d)
-    return (f'<div class="name"><i class="dot {mainview.dot_level(d)}"></i><span>{_e(title(d))}</span></div>'
-            + (f'<div class="sub">{_e(line)}</div>' if line else "")
-            + (f'<div class="addr">{addresses}</div>' if addresses else "")
-            + (f'<div class="quick">{quick}</div>' if quick else ""))
+    return {"dot": mainview.dot_level(d), "name": title(d), "sub": subtitle(d),
+            "addresses": [value for value in (d.ip, d.mac) if value],
+            "quick": [_button(name, _(text), state) for name, text in QUICK if name in state]}
 
 
-def _tag(issue) -> str:
-    return f'<span class="tag {issue_level(issue)}">{_e(issue[1])}</span>'
+def issues(d) -> list:
+    """The Issues tab: a finding each, the most serious first."""
+    return [_issue(issue) for issue in ordered_issues(d)]
 
 
-def _card_html(card: dict, state: dict) -> str:
-    kind = card["kind"]
-    if kind == "summary":
-        if not card["top"]:
-            return f'<p class="quiet">{_e(_("No issues found"))}</p>'
-        more = (f'<button class="link all" data-tab="issues">{_e(_("Show all"))}</button>' if card["more"] else "")
-        return (f'<div class="callout {issue_level(card["top"])}"><div class="sum">{_e(card["text"])}</div>'
-                f'<div class="top">{_tag(card["top"])} {_linked(card["top"][2])}</div>{more}</div>')
-    body = ""
-    if kind == "firmware":
-        newer = f'<span class="new">↑ {_e(card["latest"])}</span>' if card["latest"] else ""
-        update = _button("fw_update", _("Update…"), state) if "fw_update" in state else ""
-        body = f'<div class="fw"><span class="ver">{_e(card["current"])}</span>{newer}{update}</div>'
-    if kind == "link":
-        for peer in card["peers"]:
-            bars = "".join(f'<span>{_e(label)}</span><span class="bar{" low" if low else ""}">'
-                           f'<i style="width:{share * 100:.0f}%"></i></span><span>{_e(text)}</span>'
-                           for label, text, share, low in peer["bars"])
-            body += (f'<div class="peer"><div class="who"><span class="which">{_e(peer["label"])}</span> '
-                     f'{_e(peer["who"])}</div>' + (f'<div class="cap">{bars}</div>' if bars else "")
-                     + "".join(f"<div>{_e(line)}</div>" for line in peer["lines"]) + "</div>")
-    elif kind == "note":
-        body += '<div class="note">' + "".join(f"<div>{_e(line) or '&nbsp;'}</div>" for line in card["lines"]) + "</div>"
-    elif card.get("rows"):
-        body += _rows(card["rows"])
-    return f'<div class="card {kind}"><h2>{_e(card["title"])}</h2>{body}</div>'
+def tools(state: dict) -> list:
+    """The Tools tab: every action the menu has for this device under the four headings, each
+    named and on or off as the menu has it now."""
+    found = [{"heading": _(heading), "buttons": [_button(name, state[name][0], state) for name in names if name in state]}
+             for heading, names in action_groups()]
+    return [group for group in found if group["buttons"]]
 
 
-def overview_html(d, state: dict) -> str:
-    return "".join(_card_html(card, state) for card in cards(d))
-
-
-def issues_html(d) -> str:
-    """The Issues tab: a block a finding (its tag as the scanner names it, what the Status column
-    calls it, and the scanner's own words), the most serious first."""
-    if not d.issues:
-        return f'<p class="quiet">{_e(_("No issues found"))}</p>'
-    return "".join(f'<div class="issue"><h3>{_tag(issue)} {_e(core.status_label(issue[1]))}</h3>'
-                   f'<div>{_linked(issue[2])}</div></div>' for issue in ordered_issues(d))
-
-
-def tools_html(state: dict) -> str:
-    """The Tools tab: every action the menu has for this device, two to a row under the four
-    headings, each named and greyed out as the menu has it now."""
-    out = []
-    for heading, names in action_groups():
-        buttons = "".join(_button(name, state[name][0], state) for name in names if name in state)
-        if buttons:
-            out.append(f'<h2>{_e(_(heading))}</h2><div class="tools">{buttons}</div>')
-    return "".join(out)
+def texts() -> dict:
+    """The page's own few words, in the app's language (the page itself holds none)."""
+    return {"empty": _("Select a device to see its details"), "none": _("No issues found"), "all": _("Show all")}
 
 
 def model(d, state: dict | None = None, packets: str = "") -> dict:
-    """What the page shows for a device (Pane.show takes it): each part's HTML, the tabs' names,
-    and the device's key, by which the page tells a new device from the same one changed. With no
-    device, the hint to select one."""
+    """What the page shows for a device (Pane.show takes it), as data: each part's content, the
+    tabs' names, and the device's key, by which the page tells a new device from the same one
+    changed. With no device, only the page's words: it shows its hint to select one."""
     if d is None:
-        return {"key": "", "empty": _("Select a device to see its details")}
+        return {"key": "", "texts": texts()}
     state = state or {}
-    return {"key": d.key, "head": head_html(d, state), "overview": overview_html(d, state),
-            "issues": issues_html(d), "tools": tools_html(state), "packets": f"<pre>{_e(packets)}</pre>",
+    return {"key": d.key, "texts": texts(), "head": head(d, state), "overview": cards(d, state),
+            "issues": issues(d), "tools": tools(state), "packets": packets,
             "titles": {name: issues_title(d) if name == "issues" else _(text) for name, text in TABS}}
+
+
+def as_script(call: str, value) -> str:
+    """JavaScript that calls one of the page's functions with a value: the value as JSON, with
+    every "<" and non-ASCII character written as an escape, so whatever text is in it stays inside
+    its string."""
+    return f"{call}({json.dumps(value).replace('<', chr(92) + 'u003c')})"
 
 
 _CSS = """
@@ -432,16 +388,148 @@ pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere;
 """
 
 _SCRIPT = """
-const outbox = [], parts = ['head', 'overview', 'issues', 'tools', 'packets'];
-let key = '';
+const outbox = [], LEVELS = {error: 1, warn: 1, note: 1, ok: 1}, CVE = /\\bCVE-\\d{4}-\\d{4,}\\b/g;
+let key = '', T = {};
+// Everything shown is put in as text (textContent, append of strings): nothing is ever parsed as markup.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+function level(x) { return LEVELS[x] === 1 ? x : 'warn'; }
+function linked(parent, text) {  // a text, each CVE it names a button
+  text = String(text);
+  let at = 0;
+  for (const found of text.matchAll(CVE)) {
+    parent.append(text.slice(at, found.index));
+    const b = el('button', 'link', found[0]);
+    b.dataset.cve = found[0];
+    parent.append(b);
+    at = found.index + found[0].length;
+  }
+  parent.append(text.slice(at));
+  return parent;
+}
+function button(b) {
+  const e = el('button', '', b.text);
+  e.dataset.act = b.act;
+  e.title = b.tip || '';
+  e.disabled = !b.on;
+  return e;
+}
+function tag(issue) { return el('span', 'tag ' + level(issue.level), issue.tag); }
+function rows(list) {
+  const dl = el('dl');
+  for (const [label, lines] of list) {
+    const dd = el('dd');
+    for (const line of lines) dd.append(linked(el('div'), line));
+    dl.append(el('dt', '', label), dd);
+  }
+  return dl;
+}
+function card(c) {
+  if (c.kind === 'summary') {
+    if (!c.top) return el('p', 'quiet', T.none);
+    const box = el('div', 'callout ' + level(c.top.level)), top = el('div', 'top');
+    top.append(tag(c.top), ' ');
+    box.append(el('div', 'sum', c.text), linked(top, c.top.text));
+    if (c.more) {
+      const all = el('button', 'link all', T.all);
+      all.dataset.tab = 'issues';
+      box.append(all);
+    }
+    return box;
+  }
+  const box = el('div', 'card');
+  box.dataset.kind = c.kind;
+  box.append(el('h2', '', c.title));
+  if (c.kind === 'firmware') {
+    const fw = el('div', 'fw');
+    fw.append(el('span', 'ver', c.current));
+    if (c.latest) fw.append(el('span', 'new', '\\u2191 ' + c.latest));
+    if (c.update) fw.append(button(c.update));
+    box.append(fw);
+  }
+  if (c.kind === 'link') {
+    for (const p of c.peers) {
+      const peer = el('div', 'peer'), who = el('div', 'who');
+      who.append(el('span', 'which', p.label), ' ' + p.who);
+      peer.append(who);
+      if (p.bars.length) {
+        const cap = el('div', 'cap');
+        for (const [label, text, share, low] of p.bars) {
+          const bar = el('span', low ? 'bar low' : 'bar'), fill = el('i');
+          fill.style.width = Math.round(Math.max(0, Math.min(1, Number(share) || 0)) * 100) + '%';
+          bar.append(fill);
+          cap.append(el('span', '', label), bar, el('span', '', text));
+        }
+        peer.append(cap);
+      }
+      for (const line of p.lines) peer.append(el('div', '', line));
+      box.append(peer);
+    }
+  } else if (c.kind === 'note') {
+    const note = el('div', 'note');
+    for (const line of c.lines) note.append(el('div', '', line || '\\u00a0'));
+    box.append(note);
+  } else if (c.rows && c.rows.length) box.append(rows(c.rows));
+  return box;
+}
+const draw = {
+  head(m) {
+    const name = el('div', 'name'), out = [name];
+    name.append(el('i', 'dot ' + level(m.dot)), el('span', '', m.name));
+    if (m.sub) out.push(el('div', 'sub', m.sub));
+    if (m.addresses.length) {
+      const a = el('div', 'addr');
+      for (const x of m.addresses) a.append(el('span', '', x));
+      out.push(a);
+    }
+    if (m.quick.length) {
+      const q = el('div', 'quick');
+      for (const b of m.quick) q.append(button(b));
+      out.push(q);
+    }
+    return out;
+  },
+  overview(cards) { return cards.map(card); },
+  issues(list) {
+    if (!list.length) return [el('p', 'quiet', T.none)];
+    return list.map(i => {
+      const block = el('div', 'issue'), h = el('h3');
+      h.append(tag(i), ' ' + i.title);
+      block.append(h, linked(el('div'), i.text));
+      return block;
+    });
+  },
+  tools(groups) {
+    const out = [];
+    for (const g of groups) {
+      const t = el('div', 'tools');
+      for (const b of g.buttons) t.append(button(b));
+      out.push(el('h2', '', g.heading), t);
+    }
+    return out;
+  },
+  packets(text) { return [el('pre', '', text)]; },
+};
 function theme(dark) { document.documentElement.classList.toggle('dark', dark); }
 function pick(name) {
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === name);
   for (const s of document.querySelectorAll('main > section')) s.classList.toggle('on', s.id === name);
 }
 function show(m) {
-  if ('empty' in m) document.getElementById('empty').textContent = m.empty;
-  for (const id of parts) if (id in m) document.getElementById(id).innerHTML = m[id];
+  if (m.texts) {
+    T = m.texts;
+    document.getElementById('empty').textContent = T.empty || '';
+  }
+  for (const id in draw) {
+    if (!(id in m)) continue;
+    const part = document.getElementById(id);
+    while (part.firstChild) part.removeChild(part.firstChild);  // (its scrolling stays: the part itself does)
+    part.append(...draw[id](m[id]));
+  }
   if (m.titles) for (const b of document.querySelectorAll('#tabs button'))
     if (b.dataset.tab in m.titles) b.textContent = m.titles[b.dataset.tab];
   if ('key' in m && m.key !== key) {  // another device: each tab from its top (the tab stays)
@@ -452,30 +540,33 @@ function show(m) {
   }
 }
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-tab],[data-act],[data-cve]');
-  if (!el || el.disabled) return;
-  if (el.dataset.tab) pick(el.dataset.tab);
-  else if (el.dataset.act) outbox.push(['act', el.dataset.act]);
-  else outbox.push(['cve', el.dataset.cve]);
+  const b = e.target.closest('[data-tab],[data-act],[data-cve]');
+  if (!b || b.disabled) return;
+  if (b.dataset.tab) pick(b.dataset.tab);
+  else if (b.dataset.act) outbox.push(['act', b.dataset.act]);
+  else outbox.push(['cve', b.dataset.cve]);
 });
 // the web view's own menu (Reload, Back) has no use here: only the one for a selection, to copy it
 document.addEventListener('contextmenu', e => { if (!String(getSelection())) e.preventDefault(); });
+// and nothing dropped on the page (a file, an address) takes it anywhere
+for (const what of ['dragover', 'drop']) document.addEventListener(what, e => e.preventDefault());
 function take() { const s = JSON.stringify(outbox); outbox.length = 0; return s; }
 """
 
 
 def page_html(dark: bool = False) -> str:
-    """The page, empty: show() fills it (Pane.show). Its policy lets nothing load and only this
-    script run, so nothing put into it later can run as script."""
+    """The page, empty and wordless: show() fills it (Pane.show), the tabs' names and the hint
+    included. Nothing here comes from a device or a file. Its policy lets nothing load, only this
+    style sheet apply and only this script run, so nothing put into it later can run as script."""
     nonce = secrets.token_urlsafe(16)
-    tabs = "".join(f'<button data-tab="{name}"{" class=on" if n == 0 else ""}>{_e(_(text))}</button>'
-                   for n, (name, text) in enumerate(TABS))
+    tabs = "".join(f'<button data-tab="{name}"{" class=on" if n == 0 else ""}></button>'
+                   for n, (name, _text) in enumerate(TABS))
     sections = "".join(f'<section id="{name}"{" class=on" if n == 0 else ""}></section>'
                        for n, (name, _text) in enumerate(TABS))
+    policy = f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'"
     return (f'<!doctype html><html{" class=dark" if dark else ""}><head><meta charset="utf-8">'
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; '
-            f'script-src \'nonce-{nonce}\'"><style>{_CSS}</style></head><body>'
-            f'<div id="empty">{_e(_("Select a device to see its details"))}</div>'
+            f'<meta http-equiv="Content-Security-Policy" content="{policy}"><style nonce="{nonce}">{_CSS}</style></head>'
+            f'<body><div id="empty"></div>'
             f'<div id="page" hidden><header id="head"></header><nav id="tabs">{tabs}</nav><main>{sections}</main></div>'
             f'<script nonce="{nonce}">{_SCRIPT}</script></body></html>')
 
@@ -511,12 +602,12 @@ class Pane:
 
     def front(self, tab: str) -> None:
         """Bring a tab to the front (its name in TABS)."""
-        self._js(f"pick({json.dumps(tab)})")
+        self._js(as_script("pick", tab))
 
     def set_theme(self, dark: bool) -> None:
         if dark != self.dark:
             self.dark = dark
-            self._js(f"theme({json.dumps(bool(dark))})")
+            self._js(as_script("theme", bool(dark)))
 
     def _send(self) -> None:
         if not self.ready:
@@ -524,7 +615,7 @@ class Pane:
         changed = {name: value for name, value in self.wanted.items() if self.shown.get(name) != value}
         if changed:
             self.shown.update(changed)
-            self.view.evaluate_javascript(f"show({json.dumps(changed)})")
+            self.view.evaluate_javascript(as_script("show", changed))
 
     def _js(self, code: str) -> None:
         if self.ready:

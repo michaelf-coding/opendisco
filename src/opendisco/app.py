@@ -483,6 +483,7 @@ class OpenDiscoApp(toga.App):
         if not mobile:
             self._add_device_menu()
             self._apply_appearance()  # before the window shows, so it doesn't open light and turn dark
+            self._refresh_device(settled=True)  # the device page's first words: its hint to select a device
         self.main_window.show()
         if not mobile:
             self._install_context_menu()

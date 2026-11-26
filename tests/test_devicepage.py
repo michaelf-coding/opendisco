@@ -1,11 +1,11 @@
 """The desktops' device page (devicepage.py): the header's lines, the sentence that sums up a
-device's issues, which cards the Overview shows and what they hold, the Tools tab's groups, and
-the page's HTML (escaped, with nothing of Details left out).
+device's issues, which cards the Overview shows and what they hold (nothing of Details left out),
+the Tools tab's groups, and how it all reaches the page: as data that the page puts in as text,
+whatever markup a device's name holds.
 
     python3 -m unittest discover -s tests -v
 """
 import asyncio
-import html
 import json
 import re
 import shutil
@@ -81,16 +81,22 @@ class Header(Demo):
 
     def test_header_has_the_dot_the_addresses_and_the_quick_buttons(self):
         d = self.devices["Tower1-Sector-South"]
-        head = devicepage.head_html(d, state(d))
-        self.assertIn('class="dot error"', head)
-        self.assertIn("<span>10.60.12.11</span><span>f4:92:bf:3c:41:22</span>", head)
-        self.assertEqual(re.findall(r'data-act="(\w+)"', head), ["web", "ssh", "ping", "rescan", "note"])
+        head = devicepage.head(d, state(d))
+        self.assertEqual(head["dot"], "error")
+        self.assertEqual(head["name"], "Tower1-Sector-South")
+        self.assertEqual(head["addresses"], ["10.60.12.11", "f4:92:bf:3c:41:22"])
+        self.assertEqual([b["act"] for b in head["quick"]], ["web", "ssh", "ping", "rescan", "note"])
+        self.assertEqual([b["text"] for b in head["quick"]], ["Open Web UI", "SSH…", "Ping", "Rescan", "Note…"])
+        self.assertEqual(head["quick"][0]["tip"], "Open Web UI  (10.60.12.11)")  # what the menu calls it now
 
     def test_quick_buttons_are_off_when_the_menu_has_them_off(self):
         d = self.devices["Tower1-Sector-South"]
-        head = devicepage.head_html(d, state(d, enabled=False))
-        self.assertEqual(head.count(" disabled>"), 5)
-        self.assertNotIn(" disabled>", devicepage.head_html(d, state(d)))
+        self.assertEqual([b["on"] for b in devicepage.head(d, state(d, enabled=False))["quick"]], [False] * 5)
+        self.assertEqual([b["on"] for b in devicepage.head(d, state(d))["quick"]], [True] * 5)
+
+    def test_a_device_with_no_address_or_mac_has_none_in_its_header(self):
+        self.assertEqual(devicepage.head(device(mac=None, ip=""), {})["addresses"], [])
+        self.assertEqual(devicepage.head(device(mac=None), {})["quick"], [])  # (no menu state: no buttons)
 
 
 class Issues(unittest.TestCase):
@@ -127,24 +133,21 @@ class Issues(unittest.TestCase):
 
     def test_issue_blocks_keep_the_scanners_tag_title_and_words(self):
         d = device(issues=[NOTE, CVE], cves=[object()])
-        page = devicepage.issues_html(d)
-        self.assertLess(page.index(">CVE<"), page.index(">WEAK-SIGNAL<"))  # the most serious first
-        self.assertIn('<span class="tag error">CVE</span> CVE risk</h3>', page)
-        self.assertIn('<span class="tag note">WEAK-SIGNAL</span> Weak signal</h3>', page)
-        self.assertIn("Weak signal on its station.", page)
-        self.assertIn("Upgrade to 8.7.21 or later.", page)
+        self.assertEqual(devicepage.issues(d), [  # the most serious first
+            {"level": "error", "tag": "CVE", "title": "CVE risk", "text": CVE[2]},
+            {"level": "note", "tag": "WEAK-SIGNAL", "title": "Weak signal", "text": NOTE[2]}])
 
-    def test_cve_names_are_buttons_to_their_nvd_pages(self):
-        page = devicepage.issues_html(device(issues=[CVE], cves=[object()]))
-        self.assertIn(f'<button class="link" data-cve="CVE-2026-21639" title="{vulns.nvd_url("CVE-2026-21639")}">'
-                      "CVE-2026-21639</button>", page)
-        self.assertNotIn("href", page)  # nothing on the page is a link to follow
+    def test_a_cve_is_opened_by_its_id_alone(self):
+        # the page makes each CVE's name a button and says its id; the app builds the address
+        self.assertIn(r"CVE = /\bCVE-\d{4}-\d{4,}\b/g", devicepage._SCRIPT)
         self.assertTrue(devicepage.CVE_ID.fullmatch("CVE-2026-21639"))
-        for other in ("CVE-2026-21639/../x", "cve-2026-21639", "CVE-26-1", "https://example.invalid/"):
+        for other in ("CVE-2026-21639/../x", "cve-2026-21639", "CVE-26-1", "https://example.invalid/",
+                      "CVE-2026-21639\n", " CVE-2026-21639", "CVE-2026-21639?x=1", "javascript:alert(1)"):
             self.assertIsNone(devicepage.CVE_ID.fullmatch(other), other)
 
-    def test_no_issues_says_so(self):
-        self.assertIn("No issues found", devicepage.issues_html(device()))
+    def test_no_issues_is_an_empty_list_and_the_page_says_so(self):
+        self.assertEqual(devicepage.issues(device()), [])
+        self.assertEqual(devicepage.texts()["none"], "No issues found")
 
 
 class Cards(Demo):
@@ -161,30 +164,31 @@ class Cards(Demo):
     def test_summary_names_the_most_serious_issue_and_offers_the_rest(self):
         card = devicepage.cards(self.devices["Tower1-Sector-South"])[0]
         self.assertEqual(card["text"], "5 issues: 1 CVE, 2 warnings, 2 notices.")
-        self.assertEqual(card["top"][1], "CVE")
-        self.assertTrue(card["more"])
-        page = devicepage.overview_html(self.devices["Tower1-Sector-South"], {})
-        self.assertIn('<button class="link all" data-tab="issues">Show all</button>', page)
+        self.assertEqual((card["top"]["tag"], card["top"]["level"], card["top"]["title"]), ("CVE", "error", "CVE risk"))
+        self.assertIn("CVE-2026-21639", card["top"]["text"])
+        self.assertTrue(card["more"])  # (the page offers Show all, which goes to the Issues tab)
+        self.assertEqual(devicepage.texts()["all"], "Show all")
 
     def test_one_issue_has_nothing_more_to_show(self):
         card = devicepage.cards(device(issues=[WARN]))[0]
         self.assertFalse(card["more"])
-        self.assertNotIn("Show all", devicepage.overview_html(device(issues=[WARN]), {}))
+        self.assertEqual(card["top"], {"level": "warn", "tag": "LOW-SNR", "title": "Low SNR", "text": WARN[2]})
 
     def test_no_issues_is_a_quiet_line(self):
         d = self.devices["BH-Tower1-to-Tower2"]
-        self.assertIsNone(devicepage.cards(d)[0]["top"])
-        self.assertIn('<p class="quiet">No issues found</p>', devicepage.overview_html(d, {}))
+        self.assertEqual(devicepage.cards(d)[0], {"kind": "summary", "text": "", "top": None, "more": False})
 
     def test_firmware_card_has_the_version_the_newer_one_and_the_update_button(self):
         d = self.devices["Tower1-Sector-South"]
         card = next(card for card in devicepage.cards(d) if card["kind"] == "firmware")
         self.assertEqual((card["current"], card["latest"]), ("8.7.11", "8.7.25"))
         self.assertIn("released 2026-08-06", " ".join(line for _label, lines in card["rows"] for line in lines))
-        page = devicepage.overview_html(d, state(d))
-        self.assertIn('<span class="new">↑ 8.7.25</span>', page)
-        self.assertIn('<button data-act="fw_update" title="Update firmware…  (10.60.12.11)">Update…</button>', page)
-        self.assertIn(' disabled>Update…</button>', devicepage.overview_html(d, state(d, enabled=False)))
+        self.assertIsNone(card["update"])  # (no menu state given: no button)
+        card = next(card for card in devicepage.cards(d, state(d)) if card["kind"] == "firmware")
+        self.assertEqual(card["update"], {"act": "fw_update", "text": "Update…", "tip": "Update firmware…  (10.60.12.11)",
+                                          "on": True})
+        card = next(card for card in devicepage.cards(d, state(d, enabled=False)) if card["kind"] == "firmware")
+        self.assertFalse(card["update"]["on"])
 
     def test_no_newer_firmware_no_arrow(self):
         d = self.devices["BH-Tower1-to-Tower2"]
@@ -232,8 +236,8 @@ class Cards(Demo):
         self.assertEqual(lines[1:], vulns.detail_lines(d.cves))
 
     def test_nothing_details_shows_is_left_out(self):
-        """Every row of Details, its CVE lines and its Diagnostics are on the page: in a card of
-        the Overview, or for the Diagnostics on the Issues tab."""
+        """Every row of Details, its CVE lines and its Diagnostics are given to the page: in a card
+        of the Overview, or for the Diagnostics on the Issues tab."""
         for d in self.devices.values():
             cards = devicepage.cards(d)
             rows = [(label, line) for card in cards for label, lines in card.get("rows", ()) for line in lines]
@@ -245,12 +249,10 @@ class Cards(Demo):
                 self.assertIn(value, [line for _label, line in rows], f"{d.name}: {label} {value}")
                 if label:
                     self.assertIn(label, [label for label, _line in rows], f"{d.name}: {label}")
-            overview, issues = devicepage.overview_html(d, {}), devicepage.issues_html(d)
             for line in vulns.detail_lines(d.cves or ()):
-                self.assertIn(html.escape(line[17:]), overview, d.name)
-            for _level, tag, message in d.issues:
-                self.assertIn(f">{tag}</span>", issues, d.name)
-                self.assertIn(html.escape(_CVE.sub("", message)[:40]), _CVE.sub("", _TAGS.sub("", issues)), d.name)
+                self.assertIn(("Known CVEs", line), rows, d.name)
+            self.assertEqual(sorted((issue["tag"], issue["text"]) for issue in devicepage.issues(d)),
+                             sorted((tag, message) for _level, tag, message in d.issues), d.name)
 
     def test_each_details_row_is_in_one_card_only(self):
         for d in self.devices.values():
@@ -260,10 +262,6 @@ class Cards(Demo):
             shown += sum(1 + len(peer["lines"]) for card in cards for peer in card.get("peers", ()))
             cves = 1 + len(d.cves) if d.cves else 0  # (the Known CVEs row: its count, then a line each)
             self.assertEqual(shown - cves, len(core.detail_fields(d)), d.name)
-
-
-_CVE = re.compile(r"CVE-\d{4}-\d{4,}")
-_TAGS = re.compile(r"<[^>]+>")
 
 
 class Tools(Demo):
@@ -297,27 +295,98 @@ class Tools(Demo):
         d = self.devices["Tower1-Sector-South"]
         menu = state(d)
         menu["rescan"] = ("Rescan device  (discovery can't travel over SSH)", False)
-        page = devicepage.tools_html(menu)
-        self.assertEqual(sorted(re.findall(r'data-act="(\w+)"', page)), sorted(devicepage.action_names()))
-        self.assertIn("disabled>Rescan device  (discovery can&#x27;t travel over SSH)</button>", page)
-        self.assertEqual(page.count(" disabled>"), 1)
-        self.assertIn(">Open Web UI  (10.60.12.11)</button>", page)
-        for heading in ("Connect", "Diagnose", "Firmware and config", "Record"):
-            self.assertIn(f"<h2>{heading}</h2>", page)
+        groups = devicepage.tools(menu)
+        self.assertEqual([group["heading"] for group in groups], ["Connect", "Diagnose", "Firmware and config", "Record"])
+        buttons = {b["act"]: b for group in groups for b in group["buttons"]}
+        self.assertEqual(sorted(buttons), sorted(devicepage.action_names()))
+        self.assertEqual(buttons["rescan"], {"act": "rescan", "text": "Rescan device  (discovery can't travel over SSH)",
+                                             "tip": "Rescan device  (discovery can't travel over SSH)", "on": False})
+        self.assertEqual([name for name, b in buttons.items() if not b["on"]], ["rescan"])
+        self.assertEqual(buttons["web"]["text"], "Open Web UI  (10.60.12.11)")
+        for name, (text, enabled) in menu.items():  # the menu's own words and state, every one
+            self.assertEqual((buttons[name]["text"], buttons[name]["on"]), (text, enabled), name)
+
+    def test_a_group_with_nothing_for_this_device_is_left_out(self):
+        groups = devicepage.tools({"web": ("Open Web UI", True)})
+        self.assertEqual([(group["heading"], [b["act"] for b in group["buttons"]]) for group in groups],
+                         [("Connect", ["web"])])
+
+
+HOSTILE = '<img src=x onerror="window.pwned=1"></script><script>window.pwned=1</script>\u2028"\'&'
 
 
 class Page(Demo):
-    def test_what_a_device_sends_is_escaped(self):
-        nasty = '<img src=x onerror=alert(1)>"\'&'
-        d = device(hostname=nasty, essid=nasty, model=nasty, firmware=nasty,
-                   issues=[("warn", nasty, f"{nasty} CVE-2026-21639")])
-        d.note = nasty
-        found = devicepage.model(d, state(d), packets=nasty)
-        for part in ("head", "overview", "issues", "tools", "packets"):
-            self.assertNotIn("<img", found[part], part)
-            self.assertNotIn('"\'&', found[part], part)
-        self.assertIn(html.escape(nasty), found["head"])
-        self.assertIn(html.escape(nasty), found["packets"])
+    def hostile(self):
+        """A device every word of which is markup: an image with an error handler, a closing
+        script tag and a script of its own."""
+        d = device(hostname=HOSTILE, essid=HOSTILE, model=HOSTILE, firmware=HOSTILE, platform=HOSTILE,
+                   issues=[("warn", HOSTILE, f"{HOSTILE} CVE-2026-21639")])
+        d.note = HOSTILE
+        menu = {name: (f"{title} {HOSTILE}", True) for name, title in filter(None, devicepage.ACTIONS)}
+        return d, devicepage.model(d, menu, packets=HOSTILE)
+
+    def test_markup_in_what_a_device_says_is_given_to_the_page_as_text(self):
+        d, found = self.hostile()
+        # it reaches the page as it is, a string among strings: never worked into markup on the way
+        self.assertEqual(found["head"]["name"], HOSTILE)
+        firmware = next(card for card in found["overview"] if card["kind"] == "firmware")
+        self.assertEqual(firmware["current"], HOSTILE)
+        wireless = next(card for card in found["overview"] if card["kind"] == "wireless")
+        self.assertEqual(dict(wireless["rows"])["ESSID"], [HOSTILE])
+        self.assertEqual(found["packets"], HOSTILE)
+        self.assertEqual(found["issues"][0]["tag"], HOSTILE)
+        self.assertEqual(found["issues"][0]["text"], f"{HOSTILE} CVE-2026-21639")
+        note = next(card for card in found["overview"] if card["kind"] == "note")
+        self.assertEqual(note["lines"], HOSTILE.splitlines())
+        self.assertTrue(all(HOSTILE in b["text"] and HOSTILE in b["tip"] for group in found["tools"] for b in group["buttons"]))
+
+        def strings(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for key, inner in value.items():
+                    yield from strings(key)
+                    yield from strings(inner)
+            elif isinstance(value, (list, tuple)):
+                for inner in value:
+                    yield from strings(inner)
+
+        # and nowhere in what the page is given has any of it been turned into something else
+        markup = HOSTILE.split("\u2028")[0]  # (the note is given line by line, and U+2028 ends a line)
+        for text in strings(found):
+            self.assertNotIn("&lt;", text)
+            self.assertEqual(text.count("<img"), text.count(markup), text[:60])
+        json.dumps(found)  # plain data: strings, lists, dicts, numbers
+
+    def test_what_is_sent_to_the_page_cannot_end_its_script_or_open_a_tag(self):
+        d, found = self.hostile()
+        sent = devicepage.as_script("show", found)
+        self.assertTrue(sent.startswith("show({") and sent.endswith("})"))
+        self.assertNotIn("<", sent)  # every one written as \u003c inside its string
+        self.assertTrue(sent.isascii())  # (U+2028, which ends a line of JavaScript, included)
+        self.assertEqual(json.loads(sent[len("show("):-1]), json.loads(json.dumps(found)))  # and it reads back whole
+        self.assertEqual(devicepage.as_script("pick", "issues"), 'pick("issues")')
+        self.assertEqual(devicepage.as_script("theme", True), "theme(true)")
+
+    def test_the_pages_script_only_ever_puts_text_in(self):
+        script = devicepage._SCRIPT
+        for parses in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment",
+                       "srcdoc", "setAttribute", "eval(", "Function(", "setTimeout", "setInterval", "import("):
+            self.assertNotIn(parses, script, parses)
+        for goes in ("location", "href", "window.open", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "<a ", "<form",
+                     "<iframe", "<img", "http:", "https:"):
+            self.assertNotIn(goes, script, goes)
+            self.assertNotIn(goes, devicepage.page_html(), goes)
+        self.assertIn("textContent = text", script)
+
+    def test_the_page_itself_has_no_text_and_nothing_of_a_device(self):
+        d, found = self.hostile()  # (made, and still nothing of it is in the page)
+        page = devicepage.page_html()
+        body = page[page.index("<body>"):page.index("<script")]
+        self.assertEqual(re.sub(r"<[^>]*>", "", body), "")  # tags only: the tabs' names and the hint arrive as data
+        self.assertNotIn("pwned", page)
+        self.assertEqual(re.sub(r"nonce-[\w-]+|nonce=\"[\w-]+\"", "", page),
+                         re.sub(r"nonce-[\w-]+|nonce=\"[\w-]+\"", "", devicepage.page_html()))  # the same page every time
 
     def test_model_for_a_device(self):
         d = self.devices["Tower1-Sector-South"]
@@ -325,20 +394,26 @@ class Page(Demo):
         self.assertEqual(found["key"], d.key)
         self.assertEqual(found["titles"], {"overview": "Overview", "issues": "Issues (5)", "tools": "Tools",
                                            "packets": "Packets"})
-        self.assertEqual(found["packets"], "<pre>the packets</pre>")
+        self.assertEqual(found["packets"], "the packets")
+        self.assertEqual(found["texts"], {"empty": "Select a device to see its details", "none": "No issues found",
+                                          "all": "Show all"})
+        self.assertEqual(sorted(found), ["head", "issues", "key", "overview", "packets", "texts", "titles", "tools"])
+        json.dumps(found)  # (all of it can be sent)
 
     def test_model_with_no_device_is_the_hint(self):
-        self.assertEqual(devicepage.model(None), {"key": "", "empty": "Select a device to see its details"})
+        self.assertEqual(devicepage.model(None), {"key": "", "texts": devicepage.texts()})
 
     def test_the_page_runs_only_its_own_script_and_loads_nothing(self):
         page = devicepage.page_html()
         nonce = re.search(r"script-src 'nonce-([\w-]+)'", page).group(1)
-        self.assertIn("default-src 'none'", page)
+        for rule in ("default-src 'none'", f"style-src 'nonce-{nonce}'", "base-uri 'none'", "form-action 'none'"):
+            self.assertIn(rule, page)
+        self.assertNotIn("unsafe", page)
         self.assertEqual(re.findall(r"<script[^>]*>", page), [f'<script nonce="{nonce}">'])
+        self.assertEqual(re.findall(r"<style[^>]*>", page), [f'<style nonce="{nonce}">'])
         self.assertNotEqual(nonce, re.search(r"script-src 'nonce-([\w-]+)'", devicepage.page_html()).group(1))
-        for loads in ("http://", "src=", "href=", "@import", "url("):
-            self.assertNotIn(loads, page.replace("https://", ""), loads)
-        self.assertNotIn("https://", page)
+        for loads in ("src=", "@import", "url("):
+            self.assertNotIn(loads, page, loads)
 
     def test_the_page_opens_light_or_dark(self):
         self.assertIn("<html class=dark>", devicepage.page_html(dark=True))
