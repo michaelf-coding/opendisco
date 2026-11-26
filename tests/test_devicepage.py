@@ -746,9 +746,23 @@ class Pane(unittest.TestCase):
         self.run_pump(pane, 0.3)
         self.assertEqual(len(self.logged), 1)
         self.assertIn("_allowed_url", self.logged[0])
+        self.assertEqual(pane.lasting, self.logged)  # kept, for the app to write again after the Log is emptied
         pane._load()  # loaded again: not said twice
         self.run_pump(pane, 0.3)
         self.assertEqual(len(self.logged), 1)
+        self.assertEqual(len(pane.lasting), 1)
+
+    def test_on_windows_both_lines_last_when_the_pane_later_gives_up(self):
+        pane = self.windows_pane(SimpleNamespace())
+        pane.wanted = {"key": "a"}
+        self.run_pump(pane, 0.3)
+        for _n in range(devicepage.RELOADS + 1):
+            pane._lost("its page is gone")
+        self.assertTrue(pane.dead)
+        self.assertEqual(len(pane.lasting), 2)
+        self.assertIn("_allowed_url", pane.lasting[0])
+        self.assertEqual(pane.lasting[1], pane.gave_up)
+        self.assertEqual(len(self.logged), 3)  # with "loading it again", which isn't kept
 
     def test_nothing_is_logged_where_the_leave_is_there_or_off_windows(self):
         for impl, windows in ((SimpleNamespace(_allowed_url="about:blank"), True),
@@ -758,6 +772,7 @@ class Pane(unittest.TestCase):
             self.run_pump(pane, 0.3)
             self.assertTrue(pane.ready)
             self.assertEqual(self.logged, [])
+            self.assertEqual(pane.lasting, [])
             self.assertIsNone(getattr(impl, "_allowed_url", None))
 
     # -- why the pane gave way to text stays known ------------------------------------------------
@@ -771,6 +786,7 @@ class Pane(unittest.TestCase):
         self.assertTrue(pane.dead)
         self.assertEqual(pane.gave_up, self.logged[-1])
         self.assertIn("as text", pane.gave_up)
+        self.assertEqual(pane.lasting, [pane.gave_up])  # (not the "loading it again" lines: those pass)
 
     def test_the_app_writes_that_line_again_whenever_it_empties_the_log(self):
         """app.py can't be loaded without Toga, so it's read as text: the Log is emptied in one
@@ -783,8 +799,9 @@ class Pane(unittest.TestCase):
         emptied = [name for name, node in functions.items() for inner in ast.walk(node)
                    if isinstance(inner, ast.Assign) and ast.unparse(inner.targets[0]) == "self.log.value"]
         self.assertEqual(emptied, ["_start_log"])
-        self.assertIn("self.page_gave_up", ast.unparse(functions["_start_log"]))
-        self.assertIn("self.page_gave_up = self.device_page.gave_up", ast.unparse(functions["_page_failed"]))
+        again = ast.unparse(functions["_start_log"])  # the pane's lines while there is one, else the ones kept
+        self.assertIn("self.device_page.lasting if self.device_page is not None else self.page_lasting", again)
+        self.assertIn("self.page_lasting = list(self.device_page.lasting)", ast.unparse(functions["_page_failed"]))
         callers = [name for name, node in functions.items() if "self._start_log(" in ast.unparse(node)]
         self.assertEqual(sorted(callers), ["_show_demo", "on_start"])
 

@@ -593,7 +593,11 @@ class Pane:
     it stops answering, it's loaded again and everything is sent again, with a line for the Log
     (log). When it won't come up at all (a web view that can't run script), failed() is called,
     once, and the pane does nothing more: the app shows the device as text instead; gave_up
-    keeps the Log's line that says why."""
+    keeps the Log's line that says why.
+
+    lasting holds the Log lines of the pane's that stay true for as long as the app runs (that
+    one, and Windows' line about navigation it couldn't close), in the order they were written:
+    a scan's start empties the Log, and the app writes these again under its first line."""
 
     def __init__(self, toga, Pack, said, on_tick=None, showing=None, dark: bool = False, log=None, failed=None):
         self.said, self.on_tick, self.showing, self.log, self.failed = said, on_tick, showing, log, failed
@@ -609,6 +613,7 @@ class Pane:
         self.leave = 0  # Linux: the loads WebKitGTK is still to ask about, each the page's own (_decide)
         self.unguarded = False  # Windows: Toga's leave to navigate couldn't be taken back (said once)
         self.gave_up = ""  # the Log's line on why the pane gave up, once it has
+        self.lasting: list = []  # its Log lines that stay true, for the app to write again (see above)
         self.view = toga.WebView(style=Pack(flex=1))
         self._refuse_navigation()
         self._load()
@@ -677,16 +682,22 @@ class Pane:
                 self.view._impl._allowed_url = None
             elif WINDOWS and not hasattr(self.view._impl, "_allowed_url") and not self.unguarded:
                 self.unguarded = True  # (a Toga that keeps it elsewhere: navigation may be open again)
-                if self.log:
-                    self.log("Device page: this Toga's Windows web view has no _allowed_url, so the leave to "
-                             "navigate its loading had couldn't be taken back. The page may not be asked before "
-                             "it goes to another address.")
+                self._say_for_good("Device page: this Toga's Windows web view has no _allowed_url, so the leave "
+                                   "to navigate its loading had couldn't be taken back. The page may not be asked "
+                                   "before it goes to another address.")
         except Exception:
             pass
         self._send()
         for code in self.calls:
             self.view.evaluate_javascript(code)
         self.calls.clear()
+
+    def _say_for_good(self, line: str) -> None:
+        """A line for the Log that stays true: written now, and kept (lasting) to be written again
+        each time the Log is emptied."""
+        self.lasting.append(line)
+        if self.log:
+            self.log(line)
 
     def _lost(self, why: str) -> None:
         """The page stopped answering, or didn't come up: load it again and send everything again;
@@ -695,8 +706,7 @@ class Pane:
         if self.failures > RELOADS:
             self.dead = True
             self.gave_up = f"The device page's web view doesn't run its page ({why}): showing the device as text."
-            if self.log:
-                self.log(self.gave_up)
+            self._say_for_good(self.gave_up)
             if self.failed:
                 self.failed()
             return
