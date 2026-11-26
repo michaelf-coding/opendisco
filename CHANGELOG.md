@@ -6,6 +6,12 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Trunk VLANs probes a tagged native VLAN.** When the switch reports VLAN 1 (say) as the port's
+  native VLAN but frames also arrive tagged with VLAN 1, a second network is sharing that VLAN id.
+  Trunk VLANs used to skip it; it now probes it through a tagged interface like any other VLAN.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2. This release only changes how OpenDisco's installers are built and

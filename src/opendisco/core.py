@@ -2814,9 +2814,12 @@ class Trunk:
     shared: bool = False  # --direct: several devices talk here, so it's a network rather than one device's wire
 
     def tagged_ids(self) -> list:
-        """Tagged VLANs seen in traffic or listed by the switch (minus the native one)."""
-        ids = {v for v in self.vlans if v} | set(self.lldp.get("vlan_names", {}))
-        return sorted(ids - {0, self.native()})
+        """Tagged VLANs seen in traffic, plus those the switch lists (minus its native one). A frame
+        that really arrived tagged with the native VLAN's id stays: something else tags it (a radio,
+        another switch), so a second network shares that id and only a tagged interface reaches it."""
+        seen = {v for v in self.vlans if v}
+        listed = set(self.lldp.get("vlan_names", {})) - {0, self.native()}
+        return sorted(seen | listed)
 
     def speakers(self) -> list:
         """Devices that announced themselves over LLDP/CDP on this port (not this computer)."""
