@@ -64,6 +64,9 @@ UBNT_V2_PROBE = b"\x02\x08\x00\x00"  # UniFi OS consoles
 MDNS_ADDR = ("224.0.0.251", 5353)
 SSDP_ADDR = ("239.255.255.250", 1900)
 FALLBACK_IP = "192.168.1.20"  # where UniFi/airOS devices sit without a DHCP lease
+# The built-in management Wi-Fi of airMAX AC radios: every radio announces it on its own MAC, so
+# it never conflicts and isn't a sign of a lease.
+AIRMAX_WIFI_IP = "192.168.172.1"
 CHECK_PORTS = (22, 80, 443, 8080, 8443)
 # Where a device can say which port its web UI or SSH is on, best source first.
 PORT_SOURCES = {"discovery": N_("its discovery reply"), "redirect": N_("its HTTP redirect"),
@@ -4637,6 +4640,12 @@ def factory_login_text(user: str, password: str) -> str:
               "on the rest, and adopting a UniFi device gives it its own.", user=user, password=password)
 
 
+def _airmax_wifi_ip(d: Device, ip: str) -> bool:
+    """Whether ip is the airMAX management Wi-Fi address that d announces on a MAC of its own."""
+    return ip == AIRMAX_WIFI_IP and any(
+        isinstance(x, dict) and x.get("ip") == ip and x.get("mac") != d.mac for x in d.info.get("interfaces", []))
+
+
 def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped=(), probed_links=()) -> None:
     """alias_used: (iface, ip) aliases taken. probed_links: interfaces that had their own
     address during the normal scan, so silence there means the device ignored us."""
@@ -4646,7 +4655,8 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
     owners: dict = {}
     for d in inv.devices.values():
         for ip in d.ips:
-            owners.setdefault(ip, set()).add(d.key)
+            if not _airmax_wifi_ip(d, ip):
+                owners.setdefault(ip, set()).add(d.key)
 
     for d in inv.devices.values():
         issues, info = [], d.info
@@ -4663,7 +4673,9 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
             issues.append(("warn" if not d.console else "note", "DEFAULT", msg))
         if d.system.get("isSetup") is False:
             issues.append(("note", "NOT-SET-UP", _("UniFi OS console hasn't been set up yet.")))
-        if any(ip.startswith("169.254.") for ip in d.ips):
+        # airOS keeps a 169.254 address beside its DHCP one, so only one with no other address never got a lease
+        if any(ip.startswith("169.254.") for ip in d.ips) and not any(
+                not ip.startswith("169.254.") and ip != FALLBACK_IP and not _airmax_wifi_ip(d, ip) for ip in d.ips):
             issues.append(("error", "LINK-LOCAL",
                            _("Has a 169.254.x.x self-assigned address: it never got a DHCP lease. "
                              "Check the DHCP server, VLAN/port profile and uplink.")))
