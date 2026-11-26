@@ -333,7 +333,6 @@
  "No discovery reply": "ディスカバリー応答なし",
  "No DHCP lease": "DHCPリースなし",
  "No ports open": "開いているポートなし",
- "Wrong subnet": "サブネットの誤り",
  "Rebooted recently": "最近再起動",
  "WAN down": "WANダウン",
  "HTTPS port problem": "HTTPSポートの問題",
@@ -470,7 +469,6 @@
  ", one digit off": "（1桁違い）",
  "Its {service} is on port {port}, but the other {count} {vendor} consoles here use {usual}{typo}: a typo in its config?": "{service}がポート{port}にありますが、ここにあるほかの{vendor}コンソール{count}台は{usual}を使用しています{typo}：コンフィグの入力ミスではありませんか？",
  "Its {service} is on port {port}, but the other {count} {vendor} devices here use {usual}{typo}: a typo in its config?": "{service}がポート{port}にありますが、ここにあるほかの{vendor}デバイス{count}台は{usual}を使用しています{typo}：コンフィグの入力ミスではありませんか？",
- "Answers discovery from other subnets (older firmware does), but its address isn't in this computer's subnet(s) ({networks}), so its web UI and SSH can't be reached from here. Probe its subnet through a temporary address (its subnet in the networks file, then Probe listed networks and Keep addresses: -a --hold), or fix its IP/VLAN.": "ほかのサブネットからのディスカバリーに応答します（古いファームウェアはそうします）が、アドレスがこのコンピューターのサブネット（{networks}）内にないため、ここからはWeb UIとSSHに到達できません。一時アドレスを介してそのサブネットをプローブする（networksファイルにそのサブネットを記載し、「一覧のネットワークをプローブ」と「アドレスを保持」を使用：-a --hold）か、IP／VLANを修正してください。",
  "WAN port {port} reports no link.": "WANポート{port}はリンクなしと報告しています。",
  "Adding Probe listed networks (-a) probes it through a temporary address in its subnet.": "「一覧のネットワークをプローブ」（-a）を追加すると、そのサブネット内の一時アドレスを介してプローブします。",
  "Gives different {service} ports: {ports}.": "異なる{service}ポートを示しています：{ports}。",
@@ -1494,5 +1492,13 @@
  "On Android: Settings › Network › Wi-Fi › the network › ✎ (or Advanced) › IP settings › Static.": "Androidの場合: 設定 › ネットワーク › Wi-Fi › そのネットワーク › ✎（または詳細設定） › IP設定 › 静的。",
  "Keep addresses (--hold) keeps that address for working on it, and Open Web UI, SSH and Ping put it back when it's needed.": "「アドレスを保持」（--hold）を使うと、そのアドレスを保持してこのデバイスで作業できます。「Web UIを開く」、SSH、Pingは必要なときにそのアドレスを戻します。",
  "{network}: probed through {address}, the temporary address OpenDisco keeps on {interface}.": "{network}: OpenDiscoが{interface}に保持している一時アドレス{address}経由でプローブしました。",
- "Answers discovery from other subnets (older firmware does), but its address isn't in this phone's subnet ({networks}), so its web UI can't be reached from here.": "他のサブネットからの探索に応答します（古いファームウェアはそうします）が、アドレスがこの電話のサブネット（{networks}）にないため、ここからWeb UIに届きません。"
+ "Not on your subnet": "別のサブネット上",
+ "MAC only": "MACのみ",
+ "Answered discovery, but its address is in another subnet than this computer's ({networks}), so its web UI and SSH can't be reached from here as things are. To work on it, probe its subnet through a temporary address (its subnet in the networks file, then Probe listed networks and Keep addresses: -a --hold). If it should be in one of this computer's subnets, check its IP and VLAN.": "ディスカバリーに応答しましたが、アドレスがこのコンピューターのサブネット（{networks}）とは別のサブネットにあるため、このままではここからWeb UIにもSSHにも届きません。作業するには、一時アドレスでそのサブネットをプローブしてください（ネットワークファイルにそのサブネットを書き、リストのネットワークをプローブとアドレスを保持: -a --hold）。このコンピューターのサブネットにあるはずなら、IPとVLANを確認してください。",
+ "Answered discovery, but its address is in another subnet than this phone's ({networks}), so its web UI can't be reached from here.": "ディスカバリーに応答しましたが、アドレスがこの電話のサブネット（{networks}）とは別のサブネットにあるため、ここからWeb UIに届きません。",
+ "Its subnet wasn't probed: Direct to a device only adds temporary addresses on a wire to one device. A Sniff the wire scan with Probe listed networks reaches it.": "そのサブネットはプローブしていません: デバイスに直結は、1台のデバイスにつながるケーブルにだけ一時アドレスを追加します。ワイヤーを傍受のスキャンでリストのネットワークをプローブを使えば届きます。",
+ "This computer is on {network}, which takes in {address}, but the device is probably set up with a smaller subnet such as {subnet}, one this computer's address {own} isn't in. Newer firmware ignores discovery from outside its own subnet: giving this computer an address in {subnet} by hand gets an answer if so.": "このコンピューターは{address}を含む{network}にいますが、デバイスはおそらく{subnet}のような小さいサブネットで設定されていて、このコンピューターのアドレス{own}はそこに入っていません。新しいファームウェアは自分のサブネット外からのディスカバリーを無視します: その場合、このコンピューターに{subnet}のアドレスを手動で付けると応答があります。",
+ "Heard on the wire by its MAC address only: it sent no ARP or IPv4 while listening, so it couldn't be probed and its name, model and firmware aren't known. Nothing about it was checked.": "ワイヤー上でMACアドレスだけが聞こえました: 傍受中にARPもIPv4も送らなかったため、プローブできず、名前・モデル・ファームウェアは不明です。何もチェックしていません。",
+ "Its MAC is close to that of {address} ({mac}): it may be another interface of that device (a radio or an SSID).": "MACが{address}（{mac}）のものに近いため、そのデバイスの別のインターフェース（無線やSSID）かもしれません。",
+ "Its management address may be on a VLAN this port doesn't carry, or it only forwards others' traffic here.": "管理アドレスがこのポートに来ないVLANにあるか、ここでは他の機器のトラフィックを転送しているだけかもしれません。"
 }
