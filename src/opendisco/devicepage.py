@@ -1,0 +1,571 @@
+"""The desktops' device page: the pane beside the device list (app.py puts it there).
+
+A header that stays in view (the status dot and the name, the model, role and vendor, the address
+and MAC, and the buttons used most), over four tabs: Overview (what's wrong in a sentence, then
+cards for the firmware, the network, the radio, its links and its note, and everything else
+Details shows under More details), Issues (each finding by itself, the most serious first), Tools
+(everything the right-click menu offers) and Packets (the decoded packets, as before).
+
+It's one web page in a web view, like the Terminal: its text wraps to whatever width the pane is
+dragged to and can be selected and copied, and it looks the same on every desktop. The page loads
+nothing from anywhere (its Content-Security-Policy allows only its own script) and has no links to
+follow: a button says which action or which CVE was clicked, and the app, which asks the page for
+its clicks a few times a second (Pane), does only what it knows by that name. Every text a device
+sent (names, SSIDs, firmware strings) is escaped on its way in.
+
+What shows is decided by plain functions over a device (the cards, the sentence, the tools'
+groups), so the tests cover it without a window:
+
+    python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import re
+import secrets
+
+from opendisco import core, linkhealth, mainview, records, vulns
+from opendisco.i18n import N_, _, tr
+
+# What a device's right-click menu, the Device menu and the device page's Tools tab offer, by the
+# name app.py does it under; None separates the menus' groups.
+ACTIONS = [("web", N_("Open Web UI")), ("ssh", N_("Open SSH…")), ("ping", N_("Ping")),
+           ("latency", N_("Measure latency")), ("link", N_("Link health…")), ("rescan", N_("Rescan device")),
+           ("scan_from", N_("Scan from device…")), ("issues", N_("Show issues…")), None,
+           ("find_http", N_("Find HTTP port")), ("find_https", N_("Find HTTPS port")),
+           ("find_ssh", N_("Find SSH port")), ("all_ports", N_("Scan all ports")), None,
+           ("fw_check", N_("Check for firmware update")), ("fw_update", N_("Update firmware…")),
+           ("config", N_("Edit config…")), ("login", N_("Change login…")), None,
+           ("backup", N_("Back up config")), ("backups", N_("Config backups…")),
+           ("upload", N_("Upload config…")), None,
+           ("reboot", N_("Reboot…")), ("locate", N_("Locate (blink LED)")), None,
+           ("copy_ip", N_("Copy IP address")), ("copy_mac", N_("Copy MAC address")), None,
+           ("note", N_("Note…")), ("export_device", N_("Export device…")), None,
+           ("forget", N_("Forget SSH key")), ("forget_login", N_("Forget saved login")),
+           ("hide", N_("Hide device"))]
+
+# -- the Tools tab: the menu's actions under four headings ---------------------------------
+GROUPS = ((N_("Connect"), ("web", "ssh", "ping", "latency")),
+          (N_("Diagnose"), ("link", "rescan", "scan_from", "issues", "all_ports", "find_http", "find_https",
+                            "find_ssh")),
+          (N_("Firmware and config"), ("fw_check", "fw_update", "backup", "backups", "config", "upload", "login",
+                                       "reboot", "locate")),
+          (N_("Record"), ("note", "export_device", "copy_ip", "copy_mac", "forget", "forget_login", "hide")))
+# The header's buttons: the menu's action each one does, and its short name there
+QUICK = (("web", N_("Open Web UI")), ("ssh", "SSH…"), ("ping", N_("Ping")), ("rescan", N_("Rescan")),
+         ("note", N_("Note…")))
+TABS = (("overview", N_("Overview")), ("issues", N_("Issues")), ("tools", N_("Tools")), ("packets", N_("Packets")))
+
+
+def action_names(actions=None) -> list:
+    """The names of the menu's actions, in the menu's order."""
+    return [entry[0] for entry in (ACTIONS if actions is None else actions) if entry]
+
+
+def action_groups(actions=None) -> list:
+    """[(heading, [action names])] for the Tools tab: every action the menu has, once, under its
+    heading in that heading's order. One the headings don't know (a later version's) goes at the
+    end of the last heading, so the tab can't lack what the menu offers."""
+    names = action_names(actions)
+    placed = {name for _heading, group in GROUPS for name in group}
+    found = [(heading, [name for name in group if name in names]) for heading, group in GROUPS]
+    found[-1][1].extend(name for name in names if name not in placed)
+    return [(heading, group) for heading, group in found if group]
+
+
+# -- the header ----------------------------------------------------------------------------
+def title(d) -> str:
+    """What the header calls the device: its name, else its model, address or MAC."""
+    return d.name or d.model or d.ip or d.mac or "?"
+
+
+def role(d) -> str:
+    """What the device is, as far as it's known: its product family and, for a radio that says,
+    which end of a link it is ("airMAX AC access point", "EdgeRouter", "station"); "" when
+    neither is known."""
+    family = records.family_name(d)
+    mode = d.info.get("wlan_mode")
+    mode = mode if mode in (core.WLAN_MODES[2], core.WLAN_MODES[3]) else ""  # station, access point
+    if family and mode and not _(family).lower().endswith(_(mode).lower()):  # (not "UniFi access point access point")
+        return tr("{family} {mode}", family=_(family), mode=_(mode))
+    return _(family or mode)
+
+
+def subtitle(d) -> str:
+    """The header's second line: model · role · vendor, without the parts that aren't known (and
+    without the model where it stands in for a name)."""
+    model = d.model if d.model != title(d) else ""
+    return " · ".join(part for part in (model, role(d), d.vendor) if part)
+
+
+# -- the issues ----------------------------------------------------------------------------
+def issue_level(issue) -> str:
+    """How serious a finding is: its own level, or "error" for known CVEs (the red dot's rule)."""
+    level, tag = issue[0], issue[1]
+    if tag == "CVE":
+        return "error"
+    return level if level in core.LEVEL_ORDER else "warn"
+
+
+def ordered_issues(d) -> list:
+    """The device's findings, the most serious first; equally serious ones stay in the scanner's order."""
+    return sorted(d.issues, key=lambda issue: -core.LEVEL_ORDER.index(issue_level(issue)))
+
+
+def issue_counts(d) -> dict:
+    """What the summary sentence counts: the device's known CVEs where the scanner flagged them
+    (one finding names them all), and its other findings by level."""
+    counts = {"cve": 0, "error": 0, "warn": 0, "note": 0}
+    for issue in d.issues:
+        if issue[1] == "CVE":
+            counts["cve"] = max(len(d.cves or ()), 1)
+        else:
+            counts[issue_level(issue)] += 1
+    return counts
+
+
+def _count(count: int, one: str, many: str) -> str:
+    return _(one) if count == 1 else core.shown(many, count=count)
+
+
+def issue_summary(d) -> str:
+    """The Overview's sentence: "5 issues: 1 CVE, 2 warnings, 2 notices." ("" with no issue)."""
+    if not d.issues:
+        return ""
+    counts = issue_counts(d)
+    kinds = [text for text in (
+        _count(counts["cve"], N_("1 CVE"), N_("{count} CVEs")) if counts["cve"] else "",
+        _count(counts["error"], N_("1 error"), N_("{count} errors")) if counts["error"] else "",
+        _count(counts["warn"], N_("1 warning"), N_("{count} warnings")) if counts["warn"] else "",
+        _count(counts["note"], N_("1 notice"), N_("{count} notices")) if counts["note"] else "") if text]
+    return tr("{issues}: {kinds}.", issues=_count(len(d.issues), N_("1 issue"), N_("{count} issues")),
+              kinds=", ".join(kinds))
+
+
+def issues_title(d) -> str:
+    """The Issues tab's name: with the count, or without one when there's nothing to count."""
+    return tr("Issues ({count})", count=len(d.issues)) if d.issues else _("Issues")
+
+
+# -- the Overview's cards ------------------------------------------------------------------
+# Details' rows (core.detail_fields) each card takes, in the card's order; the rest go in More details
+FIRMWARE_ROWS = ("firmware", "version", "latest_firmware")
+NETWORK_ROWS = ("vlan", "seen_via", "found_through", "alias", "answered_on", "ethernet", "latency", "uptime",
+                "port_http", "port_https", "port_ssh", "open_ports", "port_search", "web_url")
+WIRELESS_ROWS = ("essid", "wlan_mode")
+
+
+def detail_groups(d) -> list:
+    """Details' rows as [(key, label, [lines])]: a row and the lines it runs on over, together."""
+    groups = []
+    for key, label, value in core.detail_fields(d):
+        if not label and groups and groups[-1][0] == key:
+            groups[-1][2].append(value)
+        else:
+            groups.append((key, label, [value]))
+    return groups
+
+
+def _capacity(peer: dict) -> list:
+    """A link's capacity beside what was expected of it, down and up: [(label, text, share of the
+    expected, whether that's low)], for the bars. Nothing where airOS names no expected capacity."""
+    bars = []
+    for label, got, expected in ((N_("Down"), "dl_capacity_mbps", "dl_expected_mbps"),
+                                 (N_("Up"), "ul_capacity_mbps", "ul_expected_mbps")):
+        rate, most = peer.get(got), peer.get(expected)
+        if rate and most:
+            share = max(0.0, min(1.0, rate / most))
+            bars.append((_(label), tr("{rate} of {expected} Mbps", rate=f"{rate:.0f}", expected=f"{most:.0f}"),
+                         share, rate < most * linkhealth.LOW_CAPACITY_SHARE))
+    return bars
+
+
+def cards(d) -> list:
+    """The Overview tab, top to bottom, as dicts with a "kind": "summary" (the issues in a
+    sentence and the most serious one, or that there are none), then, each only when the device
+    has something for it, "firmware", "network", "wireless", "link" (each radio link's numbers),
+    "note" and "more" (every row of Details the other cards didn't take). Between them they hold
+    everything Details shows but its Diagnostics, which the Issues tab lists."""
+    groups = detail_groups(d)
+    taken = set()
+
+    def rows(keys) -> list:
+        found = []
+        for wanted in keys:
+            for n, (key, label, lines) in enumerate(groups):
+                if key == wanted and n not in taken:
+                    taken.add(n)
+                    found.append((label, lines))
+        return found
+
+    out = [{"kind": "summary", "text": issue_summary(d), "top": ordered_issues(d)[0] if d.issues else None,
+            "more": len(d.issues) > 1}]
+    note = rows(("note",))
+    firmware = rows(FIRMWARE_ROWS)
+    if firmware or d.firmware:
+        found = d.health.get("firmware") or {}
+        out.append({"kind": "firmware", "title": _("Firmware"), "rows": firmware,
+                    "current": found.get("current") or d.firmware,
+                    "latest": found.get("latest", "") if found.get("newer") else ""})
+    network = rows(NETWORK_ROWS)
+    if network:
+        out.append({"kind": "network", "title": _("Network"), "rows": network})
+    # the radio's own link reading is Details' first Link row; each row after it is one link
+    links = [n for n, (key, _label, _lines) in enumerate(groups) if key == "link"]
+    wireless = rows(WIRELESS_ROWS)
+    if links:
+        taken.add(links[0])
+        wireless.append(groups[links[0]][1:])
+    if wireless:
+        out.append({"kind": "wireless", "title": _("Wireless"), "rows": wireless})
+    if links[1:]:
+        reading = linkhealth.reading_of(d) or {}
+        stations = list(reading.get("stations") or ())
+        peers = []
+        for at, n in enumerate(links[1:]):
+            taken.add(n)
+            _key, label, lines = groups[n]
+            peers.append({"label": label, "who": lines[0], "lines": lines[1:],
+                          "bars": _capacity(stations[at]) if at < len(stations) else []})
+        out.append({"kind": "link", "title": _("Link health"), "peers": peers})
+    if note:
+        out.append({"kind": "note", "title": _("Note"), "lines": note[0][1]})
+    more = [(label, lines) for n, (_key, label, lines) in enumerate(groups) if n not in taken]
+    if d.cves:  # (under Details' rows, a line each)
+        more.append((_("Known CVEs"), [tr("{count}, from the {list}", count=len(d.cves), list=vulns.list_label()),
+                                       *vulns.detail_lines(d.cves)]))
+    if more:
+        out.append({"kind": "more", "title": _("More details"), "rows": more})
+    return out
+
+
+# -- the page's HTML -----------------------------------------------------------------------
+_CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b")  # (core.issue_links' own)
+CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}")  # what the page may name for the app to open
+
+
+def _e(text) -> str:
+    return html.escape(str(text), quote=True)
+
+
+def _linked(text: str) -> str:
+    """A text for the page: escaped, and each CVE it names a button that opens its NVD page."""
+    out, at = [], 0
+    for found in _CVE.finditer(text):
+        out.append(_e(text[at:found.start()]))
+        out.append(f'<button class="link" data-cve="{found.group()}" title="{_e(vulns.nvd_url(found.group()))}">'
+                   f'{found.group()}</button>')
+        at = found.end()
+    return "".join(out) + _e(text[at:])
+
+
+def _button(name: str, text: str, state: dict) -> str:
+    """An action's button: what the menu calls it now when hovered over, greyed out when the menu
+    greys it out."""
+    said, enabled = state.get(name, ("", False))
+    return f'<button data-act="{_e(name)}" title="{_e(said)}"{"" if enabled else " disabled"}>{_e(text)}</button>'
+
+
+def _rows(rows) -> str:
+    return "<dl>" + "".join(f"<dt>{_e(label)}</dt><dd>{''.join(f'<div>{_linked(line)}</div>' for line in lines)}</dd>"
+                            for label, lines in rows) + "</dl>"
+
+
+def head_html(d, state: dict) -> str:
+    """The header: the dot and the name, model · role · vendor, the address and MAC, the buttons."""
+    addresses = "".join(f"<span>{_e(value)}</span>" for value in (d.ip, d.mac) if value)
+    quick = "".join(_button(name, _(text), state) for name, text in QUICK if name in state)
+    line = subtitle(d)
+    return (f'<div class="name"><i class="dot {mainview.dot_level(d)}"></i><span>{_e(title(d))}</span></div>'
+            + (f'<div class="sub">{_e(line)}</div>' if line else "")
+            + (f'<div class="addr">{addresses}</div>' if addresses else "")
+            + (f'<div class="quick">{quick}</div>' if quick else ""))
+
+
+def _tag(issue) -> str:
+    return f'<span class="tag {issue_level(issue)}">{_e(issue[1])}</span>'
+
+
+def _card_html(card: dict, state: dict) -> str:
+    kind = card["kind"]
+    if kind == "summary":
+        if not card["top"]:
+            return f'<p class="quiet">{_e(_("No issues found"))}</p>'
+        more = (f'<button class="link all" data-tab="issues">{_e(_("Show all"))}</button>' if card["more"] else "")
+        return (f'<div class="callout {issue_level(card["top"])}"><div class="sum">{_e(card["text"])}</div>'
+                f'<div class="top">{_tag(card["top"])} {_linked(card["top"][2])}</div>{more}</div>')
+    body = ""
+    if kind == "firmware":
+        newer = f'<span class="new">↑ {_e(card["latest"])}</span>' if card["latest"] else ""
+        update = _button("fw_update", _("Update…"), state) if "fw_update" in state else ""
+        body = f'<div class="fw"><span class="ver">{_e(card["current"])}</span>{newer}{update}</div>'
+    if kind == "link":
+        for peer in card["peers"]:
+            bars = "".join(f'<span>{_e(label)}</span><span class="bar{" low" if low else ""}">'
+                           f'<i style="width:{share * 100:.0f}%"></i></span><span>{_e(text)}</span>'
+                           for label, text, share, low in peer["bars"])
+            body += (f'<div class="peer"><div class="who"><span class="which">{_e(peer["label"])}</span> '
+                     f'{_e(peer["who"])}</div>' + (f'<div class="cap">{bars}</div>' if bars else "")
+                     + "".join(f"<div>{_e(line)}</div>" for line in peer["lines"]) + "</div>")
+    elif kind == "note":
+        body += '<div class="note">' + "".join(f"<div>{_e(line) or '&nbsp;'}</div>" for line in card["lines"]) + "</div>"
+    elif card.get("rows"):
+        body += _rows(card["rows"])
+    return f'<div class="card {kind}"><h2>{_e(card["title"])}</h2>{body}</div>'
+
+
+def overview_html(d, state: dict) -> str:
+    return "".join(_card_html(card, state) for card in cards(d))
+
+
+def issues_html(d) -> str:
+    """The Issues tab: a block a finding (its tag as the scanner names it, what the Status column
+    calls it, and the scanner's own words), the most serious first."""
+    if not d.issues:
+        return f'<p class="quiet">{_e(_("No issues found"))}</p>'
+    return "".join(f'<div class="issue"><h3>{_tag(issue)} {_e(core.status_label(issue[1]))}</h3>'
+                   f'<div>{_linked(issue[2])}</div></div>' for issue in ordered_issues(d))
+
+
+def tools_html(state: dict) -> str:
+    """The Tools tab: every action the menu has for this device, two to a row under the four
+    headings, each named and greyed out as the menu has it now."""
+    out = []
+    for heading, names in action_groups():
+        buttons = "".join(_button(name, state[name][0], state) for name in names if name in state)
+        if buttons:
+            out.append(f'<h2>{_e(_(heading))}</h2><div class="tools">{buttons}</div>')
+    return "".join(out)
+
+
+def model(d, state: dict | None = None, packets: str = "") -> dict:
+    """What the page shows for a device (Pane.show takes it): each part's HTML, the tabs' names,
+    and the device's key, by which the page tells a new device from the same one changed. With no
+    device, the hint to select one."""
+    if d is None:
+        return {"key": "", "empty": _("Select a device to see its details")}
+    state = state or {}
+    return {"key": d.key, "head": head_html(d, state), "overview": overview_html(d, state),
+            "issues": issues_html(d), "tools": tools_html(state), "packets": f"<pre>{_e(packets)}</pre>",
+            "titles": {name: issues_title(d) if name == "issues" else _(text) for name, text in TABS}}
+
+
+_CSS = """
+:root { --bg:#ffffff; --fg:#1d1d1f; --muted:#6e6e73; --line:#d9d9de; --card:#f5f5f7; --button:#ffffff;
+  --edge:#c7c7cc; --hover:#ececf0; --accent:#0b57d0; --error:#c62828; --warn:#a15c00; --note:#1565c0;
+  --ok:#2e7d32; --error-bg:#fdecea; --warn-bg:#fff4e0; --note-bg:#e8f1fd; --thumb:#c1c1c1; }
+:root.dark { --bg:#1e1e1e; --fg:#e8e8ea; --muted:#9a9aa0; --line:#3a3a3c; --card:#2a2a2c; --button:#343437;
+  --edge:#4d4d52; --hover:#414145; --accent:#8ab4f8; --error:#ef5350; --warn:#ffb74d; --note:#64b5f6;
+  --ok:#81c784; --error-bg:#3b1f1e; --warn-bg:#3a2d12; --note-bg:#1a2c44; --thumb:#4a4a4a; }
+html, body { height:100%; margin:0; background:var(--bg); color:var(--fg); }
+body { display:flex; flex-direction:column; overflow:hidden;
+  font:13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+[hidden] { display:none !important; }
+::-webkit-scrollbar { width:10px; height:10px; }
+::-webkit-scrollbar-track { background:var(--bg); }
+::-webkit-scrollbar-thumb { background:var(--thumb); border-radius:5px; }
+#empty { flex:1; display:flex; align-items:center; justify-content:center; padding:0 24px; text-align:center;
+  color:var(--muted); }
+#page { flex:1; min-height:0; display:flex; flex-direction:column; }
+#head { padding:8px 12px 7px; }
+.name { display:flex; align-items:center; gap:8px; font-size:16px; font-weight:700; overflow-wrap:anywhere; }
+.dot { flex:none; width:11px; height:11px; border-radius:50%; background:#1e8e3e; }
+.dot.error { background:#d93025; } .dot.warn { background:#f29900; } .dot.note { background:#1a73e8; }
+.sub { color:var(--muted); margin-top:1px; overflow-wrap:anywhere; }
+.addr { display:flex; flex-wrap:wrap; gap:0 14px; margin-top:3px;
+  font:12px ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+.quick { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; }
+.quick button { padding:3px 8px; }
+button { font:inherit; color:var(--fg); background:var(--button); border:1px solid var(--edge); border-radius:5px;
+  padding:4px 10px; user-select:none; -webkit-user-select:none; }
+button:hover:not(:disabled) { background:var(--hover); }
+button:disabled { color:var(--muted); opacity:.65; }
+button.link { border:0; background:none; padding:0; color:var(--accent); text-decoration:underline; cursor:pointer; }
+button.link:hover:not(:disabled) { background:none; }
+#tabs { display:flex; flex-wrap:wrap; gap:0 2px; padding:0 8px; border-bottom:1px solid var(--line); }
+#tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; padding:6px 8px;
+  color:var(--muted); }
+#tabs button.on { color:var(--fg); border-bottom-color:var(--accent); font-weight:600; }
+main { flex:1; min-height:0; position:relative; }
+main > section { position:absolute; inset:0; overflow:auto; padding:10px 12px 14px; visibility:hidden; }
+main > section.on { visibility:visible; }
+h2 { font-size:13px; font-weight:600; margin:0 0 6px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:9px 11px; margin:0 0 10px; }
+dl { display:grid; grid-template-columns:minmax(76px, 32%) 1fr; gap:3px 10px; margin:0; }
+dt { color:var(--muted); overflow-wrap:anywhere; }
+dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+.quiet { color:var(--muted); margin:2px 0 10px; }
+.callout { border-left:4px solid var(--warn); background:var(--warn-bg); border-radius:6px; padding:8px 10px;
+  margin:0 0 10px; overflow-wrap:anywhere; }
+.callout.error { border-left-color:var(--error); background:var(--error-bg); }
+.callout.note { border-left-color:var(--note); background:var(--note-bg); }
+.callout .sum { font-weight:600; margin-bottom:4px; }
+.callout .all { display:block; margin-top:6px; }
+.tag { display:inline-block; font-size:11px; font-weight:700; padding:0 6px; border:1px solid currentColor;
+  border-radius:4px; color:var(--warn); vertical-align:1px; }
+.tag.error { color:var(--error); } .tag.note { color:var(--note); }
+.fw { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-bottom:6px; }
+.fw .ver { font-size:16px; font-weight:600; overflow-wrap:anywhere; min-width:0; }
+.fw .new { color:var(--warn); font-weight:600; }
+.fw button { margin-left:auto; }
+.peer { padding:7px 0 0; margin-top:7px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.peer:first-of-type { border-top:0; padding-top:0; margin-top:0; }
+.peer .who { font-weight:600; }
+.peer .which { color:var(--muted); font-weight:400; }
+.cap { display:grid; grid-template-columns:auto minmax(40px, 1fr) auto; gap:2px 8px; align-items:center; margin:4px 0; }
+.bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; }
+.bar i { display:block; height:100%; background:var(--ok); }
+.bar.low i { background:var(--warn); }
+.note { white-space:pre-wrap; overflow-wrap:anywhere; }
+.issue { padding:10px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.issue:first-child { padding-top:0; } .issue:last-child { border-bottom:0; }
+.issue h3 { font-size:13px; margin:0 0 3px; }
+.issue h3 .tag { margin-right:4px; }
+#tools h2 { color:var(--muted); margin:12px 0 5px; }
+#tools h2:first-child { margin-top:0; }
+.tools { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.tools button { min-width:0; overflow-wrap:anywhere; }
+pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere;
+  font:11.5px/1.35 ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+"""
+
+_SCRIPT = """
+const outbox = [], parts = ['head', 'overview', 'issues', 'tools', 'packets'];
+let key = '';
+function theme(dark) { document.documentElement.classList.toggle('dark', dark); }
+function pick(name) {
+  for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === name);
+  for (const s of document.querySelectorAll('main > section')) s.classList.toggle('on', s.id === name);
+}
+function show(m) {
+  if ('empty' in m) document.getElementById('empty').textContent = m.empty;
+  for (const id of parts) if (id in m) document.getElementById(id).innerHTML = m[id];
+  if (m.titles) for (const b of document.querySelectorAll('#tabs button'))
+    if (b.dataset.tab in m.titles) b.textContent = m.titles[b.dataset.tab];
+  if ('key' in m && m.key !== key) {  // another device: each tab from its top (the tab stays)
+    key = m.key;
+    document.getElementById('page').hidden = !key;
+    document.getElementById('empty').hidden = !!key;
+    for (const s of document.querySelectorAll('main > section')) s.scrollTop = 0;
+  }
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-tab],[data-act],[data-cve]');
+  if (!el || el.disabled) return;
+  if (el.dataset.tab) pick(el.dataset.tab);
+  else if (el.dataset.act) outbox.push(['act', el.dataset.act]);
+  else outbox.push(['cve', el.dataset.cve]);
+});
+// the web view's own menu (Reload, Back) has no use here: only the one for a selection, to copy it
+document.addEventListener('contextmenu', e => { if (!String(getSelection())) e.preventDefault(); });
+function take() { const s = JSON.stringify(outbox); outbox.length = 0; return s; }
+"""
+
+
+def page_html(dark: bool = False) -> str:
+    """The page, empty: show() fills it (Pane.show). Its policy lets nothing load and only this
+    script run, so nothing put into it later can run as script."""
+    nonce = secrets.token_urlsafe(16)
+    tabs = "".join(f'<button data-tab="{name}"{" class=on" if n == 0 else ""}>{_e(_(text))}</button>'
+                   for n, (name, text) in enumerate(TABS))
+    sections = "".join(f'<section id="{name}"{" class=on" if n == 0 else ""}></section>'
+                       for n, (name, _text) in enumerate(TABS))
+    return (f'<!doctype html><html{" class=dark" if dark else ""}><head><meta charset="utf-8">'
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; '
+            f'script-src \'nonce-{nonce}\'"><style>{_CSS}</style></head><body>'
+            f'<div id="empty">{_e(_("Select a device to see its details"))}</div>'
+            f'<div id="page" hidden><header id="head"></header><nav id="tabs">{tabs}</nav><main>{sections}</main></div>'
+            f'<script nonce="{nonce}">{_SCRIPT}</script></body></html>')
+
+
+# -- the web view --------------------------------------------------------------------------
+POLL = 0.15  # seconds between asking the page for its clicks, while it shows a device
+TICK = 1.0  # seconds between on_tick calls, for what changes with no word to the app (a tool that's busy)
+
+
+class Pane:
+    """The device page's web view. show() gives it what to show (model()), of which only what
+    changed is sent, so a refresh leaves the tab, the scrolling and a selection alone. said(kind,
+    name) is called for each click the page reports: ("act", an action's name) or ("cve", a CVE's
+    id); the app checks both against what it knows. on_tick() is called about once a second while
+    a device shows; showing() says whether the pane is in view (hidden, its page isn't asked for
+    clicks it can't have had)."""
+
+    def __init__(self, toga, Pack, said, on_tick=None, showing=None, dark: bool = False):
+        self.said, self.on_tick, self.showing = said, on_tick, showing
+        self.dark = dark
+        self.ready = False  # the page has loaded
+        self.wanted: dict = {}  # what the page is to show
+        self.shown: dict = {}  # what it shows
+        self.calls: list = []  # JavaScript to run once the page is ready
+        self.pumping = False
+        self.view = toga.WebView(style=Pack(flex=1))
+        self.view.set_content("https://device.invalid/", page_html(dark))
+
+    def show(self, wanted: dict) -> None:
+        self.wanted = wanted
+        self._send()
+        self._start_pump()
+
+    def front(self, tab: str) -> None:
+        """Bring a tab to the front (its name in TABS)."""
+        self._js(f"pick({json.dumps(tab)})")
+
+    def set_theme(self, dark: bool) -> None:
+        if dark != self.dark:
+            self.dark = dark
+            self._js(f"theme({json.dumps(bool(dark))})")
+
+    def _send(self) -> None:
+        if not self.ready:
+            return
+        changed = {name: value for name, value in self.wanted.items() if self.shown.get(name) != value}
+        if changed:
+            self.shown.update(changed)
+            self.view.evaluate_javascript(f"show({json.dumps(changed)})")
+
+    def _js(self, code: str) -> None:
+        if self.ready:
+            self.view.evaluate_javascript(code)
+        else:
+            self.calls.append(code)
+            self._start_pump()
+
+    def _start_pump(self) -> None:
+        if not self.pumping:
+            self.pumping = True
+            asyncio.get_event_loop().create_task(self._pump())
+
+    async def _pump(self) -> None:
+        """Until the page has loaded, wait for it; then send what's wanted, and while a device
+        shows, ask for the page's clicks every POLL seconds and call on_tick every TICK."""
+        since = 0.0
+        try:
+            while True:
+                if not self.ready:
+                    self.ready = str(await self.view.evaluate_javascript("typeof take")) == "function"
+                    if not self.ready:
+                        await asyncio.sleep(0.1)
+                        continue
+                    self._send()
+                    for code in self.calls:
+                        self.view.evaluate_javascript(code)
+                    self.calls.clear()
+                if not self.wanted.get("key"):  # the hint has nothing to click
+                    return  # (show() starts this again)
+                if self.showing and not self.showing():
+                    await asyncio.sleep(TICK)
+                    continue
+                raw = await self.view.evaluate_javascript("take()")
+                for item in json.loads(str(raw) if raw else "[]"):
+                    if isinstance(item, list) and len(item) == 2 and all(isinstance(x, str) for x in item):
+                        self.said(item[0], item[1])
+                await asyncio.sleep(POLL)
+                since += POLL
+                if since >= TICK and self.on_tick:
+                    since = 0.0
+                    self.on_tick()
+        finally:  # (ended by an error too: the next show() starts it again)
+            self.pumping = False
