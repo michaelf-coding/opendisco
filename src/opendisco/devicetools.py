@@ -47,7 +47,7 @@ import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from opendisco import core, i18n, linkhealth, tls
+from opendisco import core, ethlink, i18n, linkhealth, tls
 from opendisco.i18n import _, N_, sentences, tr
 
 if core.platform_name() in ("ios", "android"):  # no ssh program there: asyncssh, with the same calls
@@ -1692,6 +1692,13 @@ class Sighting:
     model: str = ""
     firmware: str = ""
     port: str = ""  # the finder's interface it's on
+    ether: dict | None = None  # its port's speed and duplex, as it announced them over LLDP (ethlink)
+
+
+class Sightings(list):
+    """parse_scan's sightings, with the finder's own wired ports (ethlink) and the scan's text."""
+    ports: list = []
+    text: str = ""
 
 
 def scan_command(fam: str) -> str:
@@ -1708,7 +1715,18 @@ def scan_command(fam: str) -> str:
               " || sudo -n lldpcli -f keyvalue show neighbors details; fi",
               "echo @@self", "uname -n",
               "for i in /sys/class/net/*; do echo link ${i##*/} $(cat $i/address 2>/dev/null); done",
-              "ip -o -4 addr show 2>/dev/null || ifconfig", "echo @@end"]
+              "ip -o -4 addr show 2>/dev/null || ifconfig",
+              # its wired ports' speed, duplex, link drops and CRC errors (ethlink), and what ethtool adds
+              "echo @@ether",
+              "for i in /sys/class/net/*; do echo ether ${i##*/} $(cat $i/speed 2>/dev/null || echo -)"
+              " $(cat $i/duplex 2>/dev/null || echo -) $(cat $i/carrier 2>/dev/null || echo -)"
+              " $(cat $i/carrier_changes 2>/dev/null || echo -) $(cat $i/statistics/rx_crc_errors 2>/dev/null"
+              " || echo -); done",
+              "echo @@ethtool",
+              "if command -v ethtool >/dev/null; then for i in /sys/class/net/*; do"
+              " [ \"$(cat $i/carrier 2>/dev/null)\" = 1 ] && [ ! -d $i/wireless ] && [ ! -d $i/bridge ]"
+              " && echo \"== ${i##*/}\" && ethtool ${i##*/} 2>/dev/null; done; fi",
+              "echo @@end"]
     return "sh -c '" + "; ".join(f"{p} 2>/dev/null" if not p.startswith(("echo", "if", "for")) else p
                                  for p in parts) + \
            f"' >{SCAN_FILE} 2>/dev/null"
@@ -1749,9 +1767,11 @@ def sections(text: str) -> dict:
 
 def parse_scan(text: str) -> list:
     parts = sections(text)
-    found = _arp_sightings(parts.get("arp", []))
+    found = Sightings(_arp_sightings(parts.get("arp", [])))
     found += _station_sightings("\n".join(parts.get("stations", [])))
     found += _lldp_sightings(parts.get("lldp", []))
+    found.ports = ethlink.parse_ports(parts.get("ether", []), parts.get("ethtool", []))
+    found.text = text
     return found
 
 
@@ -1791,15 +1811,23 @@ def _station_sightings(text: str) -> list:
 def _lldp_sightings(lines) -> list:
     """lldpcli -f keyvalue: lldp.<port>.via=LLDP starts each neighbour, then chassis.mac,
     chassis.name, chassis.descr, chassis.mgmt-ip (IPv4 and IPv6), port.descr..."""
-    found, current = [], None
+    found, current, values = [], None, {}
+
+    def link():  # what the neighbour said of its port's speed and duplex
+        if current is not None:
+            current.ether = ethlink.from_lldpcli(values)
+
     for line in lines:
         m = re.match(r"lldp\.([^.=]+)\.([^=]+)=(.*)", line)
         if not m:
             continue
         port, key, value = m.groups()
         if key == "via" or current is None:
-            current = Sighting("lldp", port=port)
+            link()
+            current, values = Sighting("lldp", port=port), {}
             found.append(current)
+        if key.startswith("port."):
+            values[key] = value
         if key in ("chassis.mac", "chassis.id") and _MAC.fullmatch(value):  # (a MAC names folders and host keys)
             current.mac = current.mac or value.lower()
         elif key == "chassis.name":
@@ -1808,6 +1836,7 @@ def _lldp_sightings(lines) -> list:
             current.model = value
         elif key == "chassis.mgmt-ip" and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", value) and not current.ip:
             current.ip = value
+    link()
     return [s for s in found if s.mac or s.ip]
 
 
@@ -1818,6 +1847,7 @@ class Identity:
     name: str = ""
     mac: str = ""
     macs: tuple = ()
+    port: str = ""  # the interface with that address
 
 
 def parse_self(text: str, ip: str) -> Identity:
@@ -1848,7 +1878,8 @@ def parse_self(text: str, ip: str) -> Identity:
     owner = owner.split("@")[0]  # "eth0.10@eth0"
     name = lines[0].strip() if lines and not lines[0].startswith("link ") else ""
     mac = links.get(owner) or links.get(owner.split(":")[0], "")  # an alias such as "eth0:1"
-    return Identity(name, core.norm_mac(mac) if mac else "", tuple(sorted({core.norm_mac(m) for m in links.values()})))
+    return Identity(name, core.norm_mac(mac) if mac else "", tuple(sorted({core.norm_mac(m) for m in links.values()})),
+                    owner)
 
 
 def scan_from_address(res, login: sshrun.Login, local: set = frozenset()) -> tuple:
@@ -1898,6 +1929,21 @@ def relink(res, old_key: str, d) -> None:
         res.devices = core.sorted_devices(res.inv)
 
 
+def _own_ethernet(finder, sightings) -> None:
+    """The finder's own wired ports (ethlink), each with the LLDP neighbour on it as its other end;
+    its main one is the port with the address it was logged in to."""
+    ports = getattr(sightings, "ports", None)
+    if not ports:
+        return
+    text = getattr(sightings, "text", "")
+    owner = next((me.port for me in (parse_self(text, ip) for ip in finder.ips) if me.port), "")
+    partners = {}
+    for s in sightings:
+        if s.how == "lldp" and s.ether and s.port not in partners:
+            partners[s.port] = {**s.ether, "name": s.name or s.ip or s.mac, "partner": None}
+    ethlink.keep(finder, ethlink.device_reading([dict(p) for p in ports], owner, partners), remember=True)
+
+
 def merge_scan(res, finder, sightings: list, local: set = frozenset()) -> tuple:
     """Add what the finder knows of to the scan's inventory, seen via "from-device". A device
     this computer hadn't found itself is listed under the finder (found_by), and so is one
@@ -1910,6 +1956,7 @@ def merge_scan(res, finder, sightings: list, local: set = frozenset()) -> tuple:
     while up and up.found_by.get("key") and up.found_by["key"] not in above:
         above.add(up.found_by["key"])
         up = res.inv.devices.get(up.found_by["key"])
+    own_ports = {p["port"]: p for p in getattr(sightings, "ports", None) or []}
     order = {"stations": 0, "lldp": 1, "arp": 2}  # the most telling first
     seen, new = [], []
     for s in sorted(sightings, key=lambda s: order[s.how]):
@@ -1930,6 +1977,12 @@ def merge_scan(res, finder, sightings: list, local: set = frozenset()) -> tuple:
         dev.via.add(FROM_DEVICE)
         if (not dev.found_by and dev.key not in above and (not known or s.how != "arp")):
             dev.found_by = {"key": finder.key, "ip": finder.ip, "how": SCAN_HOW[s.how]}
+        if s.how == "lldp" and s.ether:  # its port, with the finder's port it's plugged into as the other end
+            mine = own_ports.get(s.port)
+            port = dict(s.ether)
+            if mine:
+                port["partner"] = {**mine, "who": "neighbor", "name": finder.name or finder.ip, "partner": None}
+            ethlink.keep(dev, ethlink.single(port), remember=True)
         if s.how == "lldp" and not dev.lldp:
             dev.lldp = {k: v for k, v in (("system", s.name), ("description", s.model), ("chassis_mac", mac)) if v}
         elif s.how == "stations":
@@ -1938,6 +1991,7 @@ def merge_scan(res, finder, sightings: list, local: set = frozenset()) -> tuple:
                     dev.info.setdefault(key, value)
         if dev not in seen:
             seen.append(dev)
+    _own_ethernet(finder, sightings)
     res.devices = core.sorted_devices(res.inv)
     if res.diag_args:
         core.diagnose(res.inv, *res.diag_args)

@@ -382,6 +382,8 @@ class Gear:
     link: dict = field(default_factory=dict)  # a radio link: signal, noise, ccq, distance, capacity...
     host_key: str = ""  # its SSH host key, as known_hosts files it ("ssh-ed25519 AAAA...")
     images: list = field(default_factory=list)  # EdgeOS: {"name", "running", "default"} for its two images
+    # its wired ports with link: name -> (speed, duplex, carrier_changes, rx_crc_errors, advertised, partner's)
+    ether: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.network = None
@@ -465,7 +467,9 @@ class Gear:
         return sorted({*self.files, *self.programs, *self._virtual()})
 
     def _virtual(self) -> list:
-        return ["/proc/uptime", "/proc/net/arp", *(f"/sys/class/net/{n}/address" for n in self.interfaces)]
+        return ["/proc/uptime", "/proc/net/arp", *(f"/sys/class/net/{n}/address" for n in self.interfaces),
+                *(f"/sys/class/net/{n}/{f}" for n in self.ether
+                  for f in ("speed", "duplex", "carrier", "carrier_changes", "statistics/rx_crc_errors"))]
 
     def _made_up(self, path: str) -> str | None:
         if path == "/proc/uptime":
@@ -478,6 +482,10 @@ class Gear:
         m = re.fullmatch(r"/sys/class/net/([^/]+)/address", path)
         if m and m.group(1) in self.interfaces:
             return self.interfaces[m.group(1)] + "\n"
+        m = re.fullmatch(r"/sys/class/net/([^/]+)/(speed|duplex|carrier|carrier_changes|statistics/rx_crc_errors)", path)
+        if m and m.group(1) in self.ether:
+            speed, duplex, changes, crc = self.ether[m.group(1)][:4]
+            return f"{dict(speed=speed, duplex=duplex, carrier=1, carrier_changes=changes)[m.group(2)] if m.group(2) != 'statistics/rx_crc_errors' else crc}\n"
         if path == "/etc/version":
             return self.firmware + "\n"
         if path == "/etc/board.info" and self.kind in ("airos", "isp"):
@@ -1718,12 +1726,36 @@ def _df(shell, argv, stdin, out, err):
     return 0
 
 
+def _ethtool(shell, argv, stdin, out, err):
+    port = shell.gear.ether.get(argv[-1]) if len(argv) > 1 else None
+    if port is None:
+        err("Cannot get device settings: No such device\n")
+        return 75
+    speed, duplex, _changes, _crc, best, theirs = port
+
+    def modes(top):
+        return " ".join(f"{s}baseT/{dx}" for s in (10, 100, 1000) if s <= top for dx in ("Half", "Full")
+                        if not (s == 1000 and dx == "Half"))
+    out(f"Settings for {argv[-1]}:\n\tAdvertised link modes:  {modes(best)}\n"
+        f"\tLink partner advertised link modes:  {modes(theirs)}\n\tSpeed: {speed}Mb/s\n"
+        f"\tDuplex: {duplex.capitalize()}\n\tAuto-negotiation: on\n\tLink detected: yes\n")
+    return 0
+
+
 def _lldpcli(shell, argv, stdin, out, err):
     lines = []
     for port, g in shell.gear.lldp:
         lines += [f"lldp.{port}.via=LLDP", f"lldp.{port}.chassis.mac={g.mac}", f"lldp.{port}.chassis.name={g.name}",
                   f"lldp.{port}.chassis.descr={g.platform} {g.firmware}", f"lldp.{port}.chassis.mgmt-ip={g.ip}",
                   f"lldp.{port}.port.descr=eth0"]
+        if "eth0" in g.ether:  # what its port announces of its speed and duplex
+            speed, duplex, _changes, _crc, best = g.ether["eth0"][:5]
+            lines += [f"lldp.{port}.port.auto-negotiation.supported=yes", f"lldp.{port}.port.auto-negotiation.enabled=yes"]
+            lines += [f"lldp.{port}.port.auto-negotiation.{mode}.{dx}={'yes' if fast <= best else 'no'}"
+                      for mode, fast in (("10Base-T", 10), ("100Base-TX", 100), ("1000Base-T", 1000)) for dx in ("hd", "fd")]
+            lines.append(f"lldp.{port}.port.auto-negotiation.current="
+                         + {10: "10BaseT", 100: "100BaseTX", 1000: "1000BaseT"}[speed] + ("FD" if duplex == "full" else "HD")
+                         + f" - {duplex} duplex mode")
     out("\n".join(lines) + ("\n" if lines else ""))
     return 0
 
@@ -1904,7 +1936,7 @@ BUILTINS = {"echo": _echo, "printf": _printf, "test": _test, "[": _test, "exit":
             "chmod": _true, "mkdir": _true, "sync": _true, "umask": _true, "df": _df}
 COMMANDS = {"ip": _ip, "ifconfig": _ifconfig, "cfgmtd": _cfgmtd, "softrestart": _softrestart,
             "fwupdate": _fwupdate, "reboot": _reboot, "wstalist": _wstalist, "mca-status": _mca_status,
-            "ubntbox": _ubntbox, "lldpcli": _lldpcli, "vyatta": _vyatta, "vyatta-op": _vyatta_op,
+            "ubntbox": _ubntbox, "lldpcli": _lldpcli, "ethtool": _ethtool, "vyatta": _vyatta, "vyatta-op": _vyatta_op,
             "cli-shell-api": _cli_shell_api}
 # Where each kind of device keeps its programs: path -> COMMANDS' name.
 COMMON = {"/sbin/ip": "ip", "/sbin/ifconfig": "ifconfig", "/sbin/reboot": "reboot"}
@@ -1915,7 +1947,7 @@ PROGRAMS = {
             "/usr/bin/mca-status": "mca-status"},
     "edgeos": {"/opt/vyatta/sbin/vyatta-cfg-cmd-wrapper": "vyatta",
                "/opt/vyatta/bin/vyatta-op-cmd-wrapper": "vyatta-op", "/opt/vyatta/bin/cli-shell-api": "cli-shell-api",
-               "/usr/sbin/lldpcli": "lldpcli"},
+               "/usr/sbin/lldpcli": "lldpcli", "/sbin/ethtool": "ethtool"},
 }
 
 
