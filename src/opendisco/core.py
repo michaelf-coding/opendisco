@@ -3637,7 +3637,7 @@ def alias_candidates(target: AliasTarget) -> list:
 LINK_LOCAL = ipaddress.IPv4Network("169.254.0.0/16")
 AIRMAX_WIFI_NET = ipaddress.IPv4Network("192.168.172.0/24")
 PRIVATE_NETS = [ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-DISCOVERED_LIMIT = 16  # subnets per scan: each one takes a probing round of its own
+SUBNETS_PER_VLAN = 16  # --max-subnets: subnets probed per VLAN (heard, and discovered): each takes a round
 
 
 def subnet_clash(iface: "Iface", net: ipaddress.IPv4Network) -> bool:
@@ -3652,13 +3652,13 @@ def subnet_clash(iface: "Iface", net: ipaddress.IPv4Network) -> bool:
     return True
 
 
-def discovered_targets(inv: "Inventory", all_ifaces, known=(), routed=(), limit: int = DISCOVERED_LIMIT):
+def discovered_targets(inv: "Inventory", all_ifaces, known=(), routed=()) -> list:
     """Subnets that devices found so far have addresses in and this computer doesn't: the /24 around
     each address, private ranges only, plus 169.254 for a device that has no other address. Left
     out: subnets this computer (or one of its kept temporary addresses) is in, anything already in
     known (the networks file's targets), and the routed or VPN subnets in routed (scan targets),
-    where a temporary address would take the route away. Returns (targets, how many more there
-    were past limit)."""
+    where a temporary address would take the route away. Returns (target, device) pairs, the
+    device being the first one found in that subnet (where it was heard picks the VLAN to probe)."""
     out = []
     for d in sorted_devices(inv):
         addrs = []
@@ -3671,10 +3671,38 @@ def discovered_targets(inv: "Inventory", all_ifaces, known=(), routed=(), limit:
         for addr in real or [a for a in addrs if a in LINK_LOCAL]:
             net = ipaddress.IPv4Network(f"{addr}/24", strict=False)
             if (any(subnet_clash(i, net) for i in all_ifaces) or any(net.overlaps(n) for n in routed)
-                    or any(addr in t.network for t in known) or any(o.network == net for o in out)):
+                    or any(addr in t.network for t in known) or any(o.network == net for o, _d in out)):
                 continue
-            out.append(AliasTarget(net))
-    return out[:limit], max(0, len(out) - limit)
+            out.append((AliasTarget(net), d))
+    return out
+
+
+def place_discovered(found, trunks, plans, cap: int = SUBNETS_PER_VLAN):
+    """Group discovered (target, device) pairs by the (VLAN, port) to probe each on, (0, None) being
+    untagged: a tagged VLAN where an address in the subnet was heard on one of trunks (the ports
+    being probed), else the VLAN its device answered on or was reached through. A VLAN no plan
+    tags (a mode without tagged interfaces) falls back to untagged. At most cap a group; returns
+    (groups, how many were left out)."""
+    def home(net, dev):
+        for trunk in trunks:
+            for vid, stats in sorted(trunk.vlans.items()):
+                if vid and any(_in_any(ip, [net]) for ip in stats["ips"]):
+                    return vid, trunk.link.name
+        where = dev.alias or {}
+        vid = where.get("vlan") if where else dev.vlan
+        return (vid, where.get("parent") or dev.vlan_parent) if vid else (0, None)
+
+    groups, left = {}, 0
+    for t, dev in found:
+        key = home(t.network, dev)
+        if key[0] and not any(p["link"].vlan == key[0] and p["link"].parent == key[1] for p in plans):
+            key = (0, None)
+        group = groups.setdefault(key, [])
+        if len(group) < cap:
+            group.append(t)
+        else:
+            left += 1
+    return groups, left
 
 
 def sudo_uses_touch_id() -> bool:
@@ -5610,6 +5638,9 @@ def parse_args(argv=None):
                    help="probe these VLANs on wired interfaces, e.g. 20 or 20,30,100-105 (repeatable)")
     v.add_argument("--vlan-listen", type=float, metavar="SEC",
                    help="how long --sniff/--vlans/--direct listen (default 20, 45 for --direct; 35+ catches LLDP)")
+    v.add_argument("--max-subnets", type=int, default=SUBNETS_PER_VLAN, metavar="N",
+                   help=f"subnets probed through temporary addresses per VLAN (untagged counts as one): of those "
+                        f"heard there, and with --discovered, of those discovered (default {SUBNETS_PER_VLAN})")
     v.add_argument("--sniff", action="store_true",
                    help="listen passively on every active interface (Wi-Fi too) for ARP, LLDP/CDP and broadcasts: "
                         "finds gear on subnets this computer isn't on. With -a, also probes what it heard")
@@ -5628,6 +5659,8 @@ def parse_args(argv=None):
     opts.use_networks_file = opts.aliases or ((opts.vlans or bool(opts.vlan_ids) or opts.direct) and not opts.alias)
     if opts.sniff and opts.watch:
         p.error("--sniff can't be combined with --watch")
+    if opts.max_subnets < 1:
+        p.error("--max-subnets must be 1 or more")
     if opts.vlan_listen is None:
         opts.vlan_listen = 45.0 if opts.direct else 20.0
     if (opts.hold or opts.dry_run) and not opts.alias_mode:
@@ -6177,49 +6210,66 @@ def run_scan(opts, log, progress=None, on_inventory=None):
             # do they on a port that couldn't be listened to, unless it was named
             probed = [l for l in ports if l.name not in deaf and not (by_link.get(l.name) and by_link[l.name].shared)]
 
-            def discovered(known, what="Discovered networks to probe") -> list:
-                """Probe discovered networks: subnets that devices found so far are in, this computer isn't."""
-                if not opts.discovered:
-                    return []
-                found, more = discovered_targets(inv, all_ifaces, known, scan_nets)
-                if found:
-                    log(f"{what}: " + ", ".join(str(t.network) for t in found)
-                        + (f" ({more} more left out: {DISCOVERED_LIMIT} per scan)" if more else ""))
-                return found
+            cap = getattr(opts, "max_subnets", SUBNETS_PER_VLAN)
 
-            found = discovered(base_targets)
-            if opts.discovered and not found:
-                log("Probe discovered networks: no new subnet to probe (every device found is in a subnet this "
-                    "computer is on, the networks file lists, or a scan target names).")
+            def discovered(known, what="Discovered networks to probe") -> dict:
+                """Probe discovered networks: subnets that devices found so far are in, this computer isn't,
+                grouped by (VLAN, port), 0 and None for untagged; at most cap a VLAN."""
+                if not opts.discovered:
+                    return {}
+                groups, left = place_discovered(discovered_targets(inv, all_ifaces, known, scan_nets),
+                                                [by_link[l.name] for l in probed if l.name in by_link], plans, cap)
+                if groups:
+                    log(f"{what}: " + "; ".join(", ".join(str(t.network) for t in ts) + " " + _on_vlan(vid)
+                                                for (vid, _port), ts in sorted(groups.items(), key=lambda g: g[0][0]))
+                        + (f" ({left} more left out: {cap} a VLAN)" if left else ""))
+                return groups
+
+            def add_found(groups, into) -> list:
+                """Put each group's subnets on the plans for its VLAN (a copy of each plan, in into)."""
+                for p in into:
+                    link = p["link"]
+                    key = (link.vlan, link.parent) if link.vlan else (0, None)
+                    p["targets"] = merged(p["targets"], groups.get(key, []))
+                return [p for p in into if p["targets"]]
+
             plans = []
             for link in (probed if opts.direct else links):  # untagged, plus subnets heard untagged
                 heard, pairs, wants = heard_on(by_link.get(link.name), 0)
                 plans.append({"link": link, "busy": set(heard) | wants,  # never borrow a gateway's address
-                              "targets": merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct)),
-                                                base_targets, found)})
+                              "targets": merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct,
+                                                                            cap)), base_targets)})
             for link in probed:  # then every VLAN found on the port or asked for
                 trunk = by_link.get(link.name)
                 for vid in sorted(set(opts.vlan_ids) | set(trunk.tagged_ids() if trunk else [])):
                     existing = next((n for n, (v, p) in sc.vlan_map.items() if v == vid and p == link.name), "")
                     heard, pairs, wants = heard_on(trunk, vid)
-                    targets = merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct)), base_targets)
-                    if not targets:
-                        extra_notes.append(("note", i18n.tr("VLAN {vlan} on {interface}: no subnets heard and "
-                                                            "nothing in the networks file to try, so it wasn't "
-                                                            "probed.", vlan=vid, interface=link.name)))
+                    targets = merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct, cap)),
+                                     base_targets)
                     plans.append({"link": Link(existing, f"VLAN {vid}", vlan=vid, parent=link.name),
                                   "targets": targets, "busy": set(heard) | wants})
+            found = discovered(base_targets + [t for p in plans for t in p["targets"]])  # new subnets only
+            if opts.discovered and not found:
+                log("Probe discovered networks: no new subnet to probe (every device found is in a subnet this "
+                    "computer is on, one already being probed, the networks file, or a scan target).")
+            add_found(found, plans)
+            for p in plans:
+                if p["link"].vlan and not p["targets"]:
+                    extra_notes.append(("note", i18n.tr("VLAN {vlan} on {interface}: no subnets heard and "
+                                                        "nothing in the networks file to try, so it wasn't "
+                                                        "probed.", vlan=p["link"].vlan, interface=p["link"].parent)))
             vlans = sorted({p["link"].vlan for p in plans if p["link"].vlan and p["targets"]})
             if plans:
                 log("Probing through temporary aliases on " + ", ".join(str(l) for l in (probed if opts.direct else links))
                     + (f", and tagged VLAN {', '.join(map(str, vlans))}" if vlans else ""))
                 alias_result = {}  # (kept when Stop ends the rounds early)
                 run_alias_rounds(sc, inv, mgr, plans, opts, log, alias_result)
-                # Gear those rounds reached can be in more subnets still: one more round for those
+                # Gear those rounds reached can be in more subnets still: one more round for those, each
+                # on the VLAN it was found on
                 tried = [t for p in plans for t in p["targets"]]
                 more = discovered(tried, "Gear found through those is in more subnets, probing them too")
-                if more:
-                    again = [{"link": p["link"], "busy": p["busy"], "targets": more} for p in plans if not p["link"].vlan]
+                again = add_found(more, [{"link": p["link"], "busy": p["busy"], "targets": []} for p in plans])
+                if again:
                     extra = {}
                     try:
                         run_alias_rounds(sc, inv, mgr, again, opts, log, extra)

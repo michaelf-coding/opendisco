@@ -1501,5 +1501,7 @@
  "This computer is on {network}, which takes in {address}, but the device is probably set up with a smaller subnet such as {subnet}, one this computer's address {own} isn't in. Newer firmware ignores discovery from outside its own subnet: giving this computer an address in {subnet} by hand gets an answer if so.": "このコンピューターは{address}を含む{network}にいますが、デバイスはおそらく{subnet}のような小さいサブネットで設定されていて、このコンピューターのアドレス{own}はそこに入っていません。新しいファームウェアは自分のサブネット外からのディスカバリーを無視します: その場合、このコンピューターに{subnet}のアドレスを手動で付けると応答があります。",
  "Heard on the wire by its MAC address only: it sent no ARP or IPv4 while listening, so it couldn't be probed and its name, model and firmware aren't known. Nothing about it was checked.": "ワイヤー上でMACアドレスだけが聞こえました: 傍受中にARPもIPv4も送らなかったため、プローブできず、名前・モデル・ファームウェアは不明です。何もチェックしていません。",
  "Its MAC is close to that of {address} ({mac}): it may be another interface of that device (a radio or an SSID).": "MACが{address}（{mac}）のものに近いため、そのデバイスの別のインターフェース（無線やSSID）かもしれません。",
- "Its management address may be on a VLAN this port doesn't carry, or it only forwards others' traffic here.": "管理アドレスがこのポートに来ないVLANにあるか、ここでは他の機器のトラフィックを転送しているだけかもしれません。"
+ "Its management address may be on a VLAN this port doesn't carry, or it only forwards others' traffic here.": "管理アドレスがこのポートに来ないVLANにあるか、ここでは他の機器のトラフィックを転送しているだけかもしれません。",
+ "Subnets probed per VLAN": "VLANごとにプローブするサブネット数",
+ "Trunk VLANs, Direct and Probe discovered networks probe at most this many subnets on each VLAN (untagged counts as one), each through a temporary address. More finds more, but each one adds a few seconds.": "トランクのVLAN、デバイスに直結、検出したネットワークをプローブは、各VLAN（タグなしは1つと数えます）でこの数までのサブネットを、それぞれ一時アドレスでプローブします。多いほど見つかりますが、1つごとに数秒かかります。"
 }

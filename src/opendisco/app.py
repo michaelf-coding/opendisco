@@ -52,6 +52,7 @@ WHOLE = ("IP", "MAC")
 # larger ones instead; tapping a device shows the rest in Details.
 PHONE_COLUMNS = [N_("IP"), N_("Model"), N_("Name")]
 ANY_PORT = N_("Any interface")
+SUBNETS_KEY = "subnets_per_vlan"  # Settings: subnets probed per VLAN (--max-subnets)
 # What a device's right-click menu (and the Device menu) offers; None separates groups.
 DEVICE_ACTIONS = [("web", N_("Open Web UI")), ("ssh", N_("Open SSH…")), ("ping", N_("Ping")),
                   ("latency", N_("Measure latency")), ("link", N_("Link health…")), ("rescan", N_("Rescan device")),
@@ -960,6 +961,9 @@ class OpenDiscoApp(toga.App):
             args.append("--discovered")
         if self.deep.value:
             args.append("--deep")
+        subnets = self._subnets_per_vlan()
+        if subnets != core.SUBNETS_PER_VLAN:
+            args += ["--max-subnets", str(subnets)]
         if needs in ("listen", "vlans"):
             args += ["--vlan-listen", str(int(self.listen.value or 20))]
         port = self.port_names.get(self.port.value)
@@ -970,6 +974,14 @@ class OpenDiscoApp(toga.App):
         if name != "Direct to a device":  # Settings' routed and VPN subnets (Direct is about one device)
             args += records.sweep_targets(self.settings.get(records.SWEEP_KEY))
         return args
+
+    def _subnets_per_vlan(self) -> int:
+        """Settings' subnets probed per VLAN through temporary addresses (Trunk VLANs, Direct, Probe
+        discovered networks)."""
+        try:
+            return max(1, min(64, int(self.settings.get(SUBNETS_KEY, core.SUBNETS_PER_VLAN))))
+        except (TypeError, ValueError):
+            return core.SUBNETS_PER_VLAN
 
     async def _windows_ready(self) -> bool:
         """Windows: Npcap for the listening modes, administrator rights for temporary addresses.
@@ -2786,7 +2798,21 @@ class OpenDiscoApp(toga.App):
             self.networks = toga.MultilineTextInput(value=self.networks_path.read_text(encoding="utf-8"),
                                                     style=Pack(flex=2, font_family="monospace", font_size=11))
             saved["networks"] = self.networks.value
-            lists += [toga.Label(_("Networks probed through temporary addresses"), style=heading),
+            subnets = toga.NumberInput(min=1, max=64, step=1, value=self._subnets_per_vlan(),
+                                       style=Pack() if self.caps["platform"] == "linux" else Pack(width=70))
+
+            def subnets_changed(widget, **kwargs):
+                if widget.value is not None:
+                    self.settings[SUBNETS_KEY] = int(widget.value)
+                    self._save_settings()
+
+            subnets.on_change = subnets_changed
+            lists += [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, margin_top=6), children=[
+                          toga.Label(_("Subnets probed per VLAN"), style=Pack(font_weight="bold")), subnets]),
+                      toga.Label(self._wrap(_("Trunk VLANs, Direct and Probe discovered networks probe at most this "
+                                              "many subnets on each VLAN (untagged counts as one), each through a "
+                                              "temporary address. More finds more, but each one adds a few seconds."))),
+                      toga.Label(_("Networks probed through temporary addresses"), style=heading),
                       toga.Label(self._wrap(tr("With Probe listed networks on, a scan gives this computer an address "
                                                "in each for a moment. Kept in {path}", path=self.networks_path))),
                       self.networks,
