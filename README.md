@@ -336,7 +336,8 @@ tag VLANs, so the app only offers the modes the platform supports:
   Wireshark installs Npcap too. Npcap's free license covers 5 computers (virtual machines
   count); more need Npcap OEM from the Nmap Project. Leaving "Restrict Npcap driver's access
   to Administrators only" unticked lets sniffing work without administrator rights.
-- **Temporary addresses** ("Probe listed networks", Keep addresses, Trunk VLANs, Direct) change the
+- **Temporary addresses** ("Probe listed networks", "Probe discovered networks", Keep addresses, Trunk
+  VLANs, Direct) change the
   network adapter's settings, which Windows only lets administrators do. The app offers to
   restart as administrator (one UAC prompt, which Windows Hello can approve). On the command
   line, use an Administrator terminal. Addresses are added with `netsh`, alongside DHCP's
@@ -855,6 +856,19 @@ any manual IP setup:
 ```
 
 Networks can also be given on the command line: `--alias 10.0.0.0/24` (repeatable).
+
+**Probe discovered networks (`--discovered`):** instead of (or as well as) listing networks,
+let the scan's own findings pick them. A device the scan finds at an address outside this
+computer's subnets (one that also reports 192.168.5.23 while the computer is on
+192.168.1.0/24, say, or one heard on the wire with `--sniff`) gets its /24 probed through a
+temporary address, the same rounds as above. Gear found that way can be in more subnets
+still, so those get one more round. A self-assigned 169.254.x.x address is probed only when
+it's the device's only address (no DHCP); radios that have a lease often report one as well,
+and that one is ignored. Left out: public addresses (private ranges only), airMAX's
+192.168.172.x wireless management address (every radio has 192.168.172.1), subnets the
+networks file already lists, and scan targets (routed or VPN subnets, where a temporary
+address would take the route away). At most 16 subnets per scan.
+In the app it's the **Probe discovered networks** switch next to Probe listed networks.
 
 **Rounds per interface:**
 
