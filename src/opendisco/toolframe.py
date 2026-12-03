@@ -90,6 +90,10 @@ NEW_LOGIN = (
                                      N_("Committing and saving it…"))),
     ("login", N_("Log in with the new login"), (N_("Logging in with the new login…"),)),
 )
+# EdgeOS, to a new name: the old login is deleted afterwards, logged in as the new one (change_edgeos_login)
+NEW_LOGIN_RENAMED = NEW_LOGIN + (
+    ("delete", N_("Delete the old login"), (N_("Deleting the old login {old}, logged in as {new}…"),)),
+)
 
 
 def _matches(template: str, text: str) -> bool:
@@ -153,4 +157,4 @@ def status_text(text: str, percent=None) -> str:
     text = (text or "").strip()
     if percent is None or not text or not 0 <= percent < 100:
         return text
-    return f"{text} {percent:.0f}%"
+    return f"{text} {int(percent)}%"  # (not rounded: 99.7 isn't done)

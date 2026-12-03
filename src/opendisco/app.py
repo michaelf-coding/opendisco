@@ -3906,7 +3906,14 @@ class OpenDiscoApp(toga.App):
                 button.style.font_weight = "bold" if name == section else "normal"
             pane.clear()
             pane.add(pages[section])
-            self._repaint()
+            if self.ever_painted:  # Windows: a page not shown when the look last changed gets it now
+                try:
+                    self._paint_tree(pages[section], self.painted)
+                except Exception:
+                    pass
+            window = getattr(self.close_settings, "window", None)
+            if window is not None:  # macOS: room for the section now shown
+                self._fit_window(window)
 
         for section, title, shown in settingsview.offered(self.caps, SETTINGS):
             pages[section] = toga.Box(style=Pack(direction=COLUMN, flex=1, gap=8),
@@ -3930,7 +3937,10 @@ class OpenDiscoApp(toga.App):
         def apply() -> bool:
             """Every section's changes at once: the changed settings into settings.json, the
             networks file, the look. False when the networks file couldn't be written."""
-            ok = True
+            if self.networks is not None and self.networks.value != opened["networks"]:
+                if not self.on_save_networks():  # first: if it can't be written, nothing else is saved yet
+                    return False
+                opened["networks"] = self.networks.value
             if sweep.value != opened["sweep"]:
                 changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
                 opened["sweep"] = sweep.value
@@ -3939,13 +3949,9 @@ class OpenDiscoApp(toga.App):
                 self.settings.update(changes)
                 self._save_settings()
                 changes.clear()
-            if self.networks is not None and self.networks.value != opened["networks"]:
-                ok = self.on_save_networks()
-                if ok:
-                    opened["networks"] = self.networks.value
             if turns:
                 self._apply_appearance()
-            return ok
+            return True
 
         def leave():
             close, self.close_settings, self.networks = self.close_settings, None, None
@@ -3959,7 +3965,7 @@ class OpenDiscoApp(toga.App):
             if wrong:  # stays open on the first list with a mistake, saying what's wrong; nothing is saved yet
                 show(wrong[0][0])
                 return
-            if not apply():  # the networks file couldn't be written: the rest is saved
+            if not apply():  # the networks file couldn't be written: nothing is saved yet
                 networks_said.text = self._wrap(self.status.text)
                 show(settingsview.NETWORKS)
                 return
@@ -3979,8 +3985,8 @@ class OpenDiscoApp(toga.App):
             toga.Box(style=Pack(direction=ROW, flex=1, gap=16), children=[
                 toga.Box(style=Pack(direction=COLUMN, width=listed, gap=4), children=list(buttons.values())), pane]),
             finish])
+        show(next(iter(pages)))  # (before the window is made, so it's sized for the first section)
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
-        show(next(iter(pages)))
 
     def _offers_setting(self, key) -> bool:
         """Whether Settings shows this switch: not one for what this platform doesn't do."""

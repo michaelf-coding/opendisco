@@ -1136,14 +1136,16 @@ async def _install(app, d, check, login, warning=""):
     text = tr("Back after {seconds:.0f} s.", seconds=outcome["offline"])
     progress.finish(i18n.sentences(text, _("Reading its firmware again…")))
     now = await _reread(app, d)
+    wrong = False
     if now is None:
         text = i18n.sentences(text, _("Rescan it to see the version it runs."))
     elif devicetools.version_key(now) == devicetools.version_key(check.latest):
         text = i18n.sentences(tr("Updated: it runs {version}.", version=now), text)
     else:
+        wrong = True  # (it restarted, but on another version: the steps don't say it all went well)
         text = i18n.sentences(tr("It's back, but reports firmware {version}, not {latest}.",
                                  version=now or _("unknown"), latest=check.latest), text)
-    progress.finish(text)
+    progress.finish(text, failed=wrong)
     app.status.text = f"{d.ip}: {text}"
 
 
@@ -1361,7 +1363,8 @@ async def login_flow(app, d):
         new = sshrun.Login(login.ip, login.port, new_user, new_password, login.alias, login.known_hosts,
                            login.via, login.nested)
         progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{login.user} → {new_user}", d,
-                            toolframe.NEW_LOGIN)
+                            toolframe.NEW_LOGIN_RENAMED if kind == "edgeos" and new_user != login.user
+                            else toolframe.NEW_LOGIN)
         progress.no_cancel()
         outcome = {}
 
