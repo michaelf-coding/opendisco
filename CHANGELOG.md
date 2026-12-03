@@ -59,7 +59,7 @@ and known issues.
     the moment they were flipped and the lists had Save buttons of their own.
   - Saved logins is the exception, as before: adding, editing and removing a login take effect
     straight away, each through its own window.
-  - Closing the window from its title bar still saves what can be saved.
+  - Closing the window from its title bar is the same as Cancel: nothing is saved.
 
 ## 2.0.0 (2026-11-26)
 

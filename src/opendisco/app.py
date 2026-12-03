@@ -3802,7 +3802,7 @@ class OpenDiscoApp(toga.App):
         Save, which checks the two lists first and then applies what was changed in every section
         at once; Cancel leaves everything as it was. Saved logins is the exception, as it always
         was: its list is kept as it's edited, each change through its own window. Closed from the
-        title bar, what can be saved is, as before."""
+        title bar, it's as Cancel: nothing is saved."""
         from opendisco import devicegui
         changes = {}  # settings.json's key -> what Save puts there (only what was changed here)
         parts = {}  # settingsview's name for a thing offered -> its widgets, top to bottom
@@ -3927,12 +3927,11 @@ class OpenDiscoApp(toga.App):
                     found.append((settingsview.NETWORKS, networks_said, wrong))
             return found
 
-        def apply(skip=()) -> bool:
+        def apply() -> bool:
             """Every section's changes at once: the changed settings into settings.json, the
-            networks file, the look. (skip: the sections whose list can't be used.) False when the
-            networks file couldn't be written."""
+            networks file, the look. False when the networks file couldn't be written."""
             ok = True
-            if sweep.value != opened["sweep"] and settingsview.SCANNING not in skip:
+            if sweep.value != opened["sweep"]:
                 changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
                 opened["sweep"] = sweep.value
             turns = mainview.APPEARANCE_KEY in changes
@@ -3940,8 +3939,7 @@ class OpenDiscoApp(toga.App):
                 self.settings.update(changes)
                 self._save_settings()
                 changes.clear()
-            if (self.networks is not None and self.networks.value != opened["networks"]
-                    and settingsview.NETWORKS not in skip):
+            if self.networks is not None and self.networks.value != opened["networks"]:
                 ok = self.on_save_networks()
                 if ok:
                     opened["networks"] = self.networks.value
@@ -3967,10 +3965,7 @@ class OpenDiscoApp(toga.App):
                 return
             leave()
 
-        def closed():  # from the title bar: what can be saved is
-            wrong = mistakes()
-            if not apply({section for section, _said, _text in wrong}) or wrong:
-                self.status.text = _("Settings: a list with a mistake wasn't saved.")
+        def closed():  # from the title bar: like Cancel, nothing is saved
             self.close_settings = self.networks = None
 
         finish = toga.Box(style=Pack(direction=ROW, gap=8), children=[
