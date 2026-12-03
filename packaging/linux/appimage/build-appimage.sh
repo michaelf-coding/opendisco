@@ -68,7 +68,7 @@ Metadata-Version: 2.1
 Name: opendisco
 Version: $VERSION
 Summary: Open Discovery Tool for Ubiquiti Devices: find and diagnose Ubiquiti and other WISP gear
-Home-page: https://github.com/Nekobyte-Coding/opendisco
+Home-page: https://github.com/michaelf-coding/opendisco
 Author: Michael Froehlke
 License: Apache-2.0
 Formal-Name: OpenDisco
