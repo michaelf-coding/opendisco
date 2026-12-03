@@ -8,6 +8,11 @@ and known issues.
 
 ## Unreleased
 
+- **README and the GitHub page show 2.0**: new pictures of the main window (light and dark),
+  Search, Settings and a tool's login window, all on the Demo network, and the main window's
+  description brought up to date. The copyright reads "© 2026 Michael Froehlke" in the docs
+  and the Mac app's About box.
+
 - **The device page runs the full height of the window** (Mac, Windows and Linux). The drawer
   (Terminal, On the wire, Scan notes and Log) now sits under the device list in the left column,
   instead of under both, so the device page on the right has room for more of its cards. Its
