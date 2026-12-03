@@ -469,8 +469,6 @@ class OpenDiscoApp(toga.App):
             self._apply_appearance()  # before the window shows, so it doesn't open light and turn dark
             self._refresh_device(settled=True)  # the device page's first words: its hint to select a device
         self.main_window.show()
-        if self.loop is not None:
-            self.loop.call_later(0.3, self._outline_parts)
         if not mobile:
             self._install_context_menu()
             self._install_status_tips()
@@ -493,8 +491,9 @@ class OpenDiscoApp(toga.App):
             self._ask_terms()
 
     def _opened(self):
-        """Once this version's terms of use are agreed to: the columns' first sizes, and the
-        checks made when opening."""
+        """Once this version's terms of use are agreed to: the parts' outlines and the columns'
+        first sizes, now that they're on screen, and the checks made when opening."""
+        self.loop.call_later(0.3, self._outline_parts)
         self.loop.call_later(0.5, lambda: self._size_columns(first=True))
         self.loop.call_later(1.0, self._launch_checks)
 
@@ -1514,13 +1513,9 @@ class OpenDiscoApp(toga.App):
                 graphics.CGColorCreateSRGB.argtypes = [ctypes.c_double] * 4
                 self._edge_colours[colour] = graphics.CGColorCreateSRGB(
                     *(int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)), 1.0)
-            if isinstance(self.table, toga.Table):
-                self.table._impl.native.setBorderType(0)  # NSNoBorder
-                # full width, as it was: without its frame, "automatic" turns to inset rows
-                self.table._impl.native_table.setStyle(1)  # NSTableViewStyleFullWidth
-            for layer in list(self.drawer._impl.native.layer.sublayers or ()):  # the tab view's grey box
-                if str(layer.name) == "NSTabViewBezel":
-                    layer.setHidden(True)
+            tab_layer = self.drawer._impl.native.layer
+            if tab_layer is None:  # (not on screen yet: done again once it is, _opened)
+                return
             for box in (self.list_area, self.drawer_area):
                 view = box._impl.native
                 view.setWantsLayer(True)
@@ -1529,6 +1524,13 @@ class OpenDiscoApp(toga.App):
                 layer.setCornerRadius(6.0)
                 layer.setMasksToBounds(True)
                 layer.setBorderColor(ctypes.cast(self._edge_colours[colour], type(layer.borderColor)))
+            for layer in list(tab_layer.sublayers or ()):  # the tab view's grey box
+                if str(layer.name) == "NSTabViewBezel":
+                    layer.setHidden(True)
+            if isinstance(self.table, toga.Table):
+                self.table._impl.native.setBorderType(0)  # NSNoBorder
+                # full width, as it was: without its frame, "automatic" turns to inset rows
+                self.table._impl.native_table.setStyle(1)  # NSTableViewStyleFullWidth
         except Exception:
             self._append_log("Couldn't outline the window's parts:\n" + traceback.format_exc(), False)
 
