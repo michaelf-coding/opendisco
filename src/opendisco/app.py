@@ -341,8 +341,10 @@ class OpenDiscoApp(toga.App):
         self.discovered = toga.Switch(_("Probe discovered networks"), enabled=self.caps["aliases"])
         # (desktops' options row is short of room: there it's the two words, and Details says the rest)
         self.check_default_login = toga.Switch(_("Check for Default Login"))
-        self.use_credentials = toga.Switch(_("Use credentials"))
-        self.saved_login_selection = toga.Selection(items=[_("None")], style=Pack(width=200))
+        self.use_credentials = toga.Switch(_("Use credentials"), enabled=False,
+                                           on_change=lambda widget, **kwargs: self._credential_options_changed())
+        self.check_default_login.on_change = lambda widget, **kwargs: self._credential_options_changed()
+        self.saved_login_selection = toga.Selection(items=[_("None")], style=Pack(width=200), enabled=False)
         self._refresh_saved_login_dropdown()
         self.deep = toga.Switch(_("Deep checks (ports, console API)") if mobile else _("Deep checks"),
                                 value=phone_ui and bool(self.settings.get("deep_checks")))  # phones: in Settings
@@ -1176,6 +1178,8 @@ class OpenDiscoApp(toga.App):
             return []
         wanted = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
         wanted.append(self.deep)
+        # the default-login check, and a saved login it tries as well
+        wanted += [self.check_default_login, self.use_credentials, self.saved_login_selection]
         if self.offers_listening and needs in ("listen", "vlans"):
             wanted += [self.listen_label, self.listen]
         return wanted
@@ -1819,9 +1823,21 @@ class OpenDiscoApp(toga.App):
             from opendisco import savedlogins
             entries = savedlogins.entries(self.settings)
             items = [_("None")] + [e.get("label") or e.get("user") or e["id"] for e in entries[:8]]
+            picked = self.saved_login_selection.value
             self.saved_login_selection.items = items
+            if picked in items:  # (the login picked before stays picked)
+                self.saved_login_selection.value = picked
         except Exception:
             self.saved_login_selection.items = [_("None")]
+
+    def _credential_options_changed(self):
+        """Use credentials and its picker only count with the default-login check on (the probe
+        tries the picked login alongside the factory ones), so they follow its switch."""
+        checking = self.check_default_login.value
+        self.use_credentials.enabled = checking
+        if checking and self.use_credentials.value:
+            self._refresh_saved_login_dropdown()  # (logins saved since the window opened)
+        self.saved_login_selection.enabled = checking and self.use_credentials.value
 
     def _selected_saved_logins(self) -> list:
         """Return up to 3 (user, password) pairs from the dropdown selection and saved logins."""
