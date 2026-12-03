@@ -39,6 +39,32 @@ and known issues.
   - The page follows the selected device and keeps its tab and place as a scan or a tool changes
     what it shows. Its text wraps to the pane's width, narrow or wide, and can be selected and
     copied. It turns light and dark with the app.
+- **The device tools' windows all look the same** (Mac, Windows and Linux). Update firmware, the
+  config editor, config backups and their comparison, uploading a config, changing the login,
+  rebooting, the login window and Scan from a device now share one layout. What each of them does,
+  asks and warns about is unchanged; only where things sit has changed.
+  - **At the top**: the device's status dot and name, and under it its model and address.
+  - **In the middle**: what's about to happen in one line (for firmware: "8.7.11 → 8.7.25
+    (released 2026-08-06)"), then, where the device goes offline or the change can't be undone,
+    the warning the window already had, now in a band of its own.
+  - **A job's steps by name**: a firmware update shows Download, Copy to the device, Check the
+    copy, Install and Restart, each marked done (✓), in progress (▸) or still to do (○); a
+    reboot, a config upload and a login change show theirs. The log under them still has every
+    line the tool says.
+  - **At the bottom**: what's happening now on the left ("Copying the firmware… 46%"), and the
+    buttons on the right, in the same place in every window, the main one last.
+  - The login windows' field names are no longer cut short where they're long (Spanish's
+    "Nombre de usuario", Japanese's "保存したログイン").
+- **Settings is in sections** (Mac, Windows and Linux; phones keep their one page). General,
+  Scanning, Networks, Saved logins and Updates are listed on the left; the one picked shows
+  beside the list. Every setting the one long window had is in one of them, worded as before.
+  - **Cancel and Save**: nothing changes until Save, which applies what was changed in every
+    section at once. If one of the two lists has a mistake, Save shows that section, says what's
+    wrong and saves nothing yet. Cancel leaves everything as it was. Before, switches took effect
+    the moment they were flipped and the lists had Save buttons of their own.
+  - Saved logins is the exception, as before: adding, editing and removing a login take effect
+    straight away, each through its own window.
+  - Closing the window from its title bar is the same as Cancel: nothing is saved.
 
 ## 2.0.0 (2026-11-26)
 

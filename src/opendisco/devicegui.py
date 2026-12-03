@@ -27,7 +27,8 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, credstore, devicetools, fullexport, i18n, linkhealth, savedlogins, terminal, terms
+from opendisco import (core, credstore, devicetools, fullexport, i18n, linkhealth, mainview, savedlogins, terminal,
+                       terms, toolframe)
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
@@ -139,6 +140,89 @@ def _fill(text: str, width: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The frame every tool window is built in (toolframe.py has its words)
+# ---------------------------------------------------------------------------
+# A header (the device's status dot and name, and under it its model and address), the tool's own
+# content, and a footer: the status line on the left, the buttons on the right, the main action
+# last. Only the layout: what each window asks, says and does is its own, as before.
+MUTED = "#808080"  # a grey that reads on a light window and on a dark one
+WARNING = {False: ("#fff4e0", "#4a3200"), True: ("#3a2d12", "#f3e3c3")}  # a callout's band and text, light and dark
+
+
+def _own(widget, colours=None):
+    """A widget whose colours are the frame's own (the grey lines, the warning band): Windows'
+    painted dark look, which gives every label and box its colours, leaves these as they are
+    (app._paint_tree). colours: {dark: (background, text)} for one whose colours turn with the
+    look, set again by the app whenever it does (app._own_colours)."""
+    widget.own_colours = colours or True
+    return widget
+
+
+def _header(app, d=None, title: str = "") -> list:
+    """The top of a tool window, as widgets: for a device, its status dot and name in bold and,
+    under it, its model and address; for a window about no device yet, its title."""
+    name, line = (title, "") if d is None else toolframe.header(d)
+    heading = toga.Label(name, style=Pack(flex=1, font_weight="bold", font_size=13))
+    app._let_shrink(heading)  # a long name is cut short, it doesn't widen the window
+    top = [heading]
+    if d is not None:
+        try:
+            image = toga.Image(Path(__file__).parent / "resources" / f"dot-{mainview.dot_level(d)}.png")
+            top.insert(0, toga.ImageView(image, style=Pack(width=16, height=16)))
+        except Exception:
+            pass  # (the name says which device it is)
+    head = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=6), children=top)]
+    if line:
+        under = _own(toga.Label(line, style=Pack(color=MUTED)))
+        app._let_shrink(under)
+        head.append(under)
+    return head
+
+
+def _label_width(picker, *texts) -> int:
+    """The width of a login window's field labels, wide enough for the longest in the app's
+    language ("Nombre de usuario" was cut short at the 80 they all had); the Saved login row's
+    label, when the window has that row (picker), is given the same, so the fields line up."""
+    width = toolframe.label_width([*texts, *([_("Saved login")] if picker else [])])
+    if picker:
+        picker.label.style.width = width
+    return width
+
+
+def _status(text: str = "") -> toga.Label:
+    """A footer's status line: muted, taking the room the buttons leave."""
+    return _own(toga.Label(text, style=Pack(flex=1, color=MUTED)))
+
+
+def _footer(status, buttons) -> toga.Box:
+    """The bottom of a tool window: its status line on the left (or nothing), its buttons on the
+    right, in the order given: the main action last."""
+    return toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
+                    children=[status if status is not None else toga.Box(style=Pack(flex=1)), *buttons])
+
+
+def _callout(app, text: str, width: int) -> toga.Box:
+    """A warning set apart from the rest: on a band of its own, behind a warning sign."""
+    band, ink = WARNING[bool(getattr(app, "dark", False))]
+    bands = {dark: (pair[0], None) for dark, pair in WARNING.items()}
+    inks = {dark: (None, pair[1]) for dark, pair in WARNING.items()}
+    return _own(toga.Box(style=Pack(direction=COLUMN, background_color=band), children=[
+        _own(toga.Box(style=Pack(direction=ROW, margin=8, gap=8), children=[
+            _own(toga.Label("\u26a0", style=Pack(color=ink, font_weight="bold")), inks),
+            _own(toga.Label(_fill(text, width), style=Pack(flex=1, color=ink)), inks)]))]), bands)
+
+
+def _framed(app, size, head: list, body: list, footer: toga.Box, fields: bool = True):
+    """A tool window's content: the header, the tool's own content, the footer. fields: the
+    content is a column of fields and texts, which scrolls over the footer when the screen is too
+    short for the window (app._fit_content); else it has a text area or a list that takes the
+    room there is."""
+    if fields:
+        return app._fit_content(size, [*head, *body, footer])
+    return toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[*head, *body, footer])
+
+
+# ---------------------------------------------------------------------------
 # Logins
 # ---------------------------------------------------------------------------
 
@@ -194,8 +278,9 @@ class SavedLoginPicker:
                                         self.selection.items[0])
         self.shown = self.picked()  # what the boxes hold: Type it in clears only what a saved login put there
         self.selection.on_change = self._changed
-        self.row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-            toga.Label(_("Saved login"), style=Pack(width=80)), self.selection])
+        self.label = toga.Label(_("Saved login"), style=Pack(width=80))  # (as wide as the window's others: _label_width)
+        self.row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
+                            children=[self.label, self.selection])
 
     def picked(self) -> dict | None:
         row = self.selection.value
@@ -499,7 +584,7 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
     password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
     picker = saved_login_picker(app, user_box, password_box, chosen)
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
-    trouble = toga.Label(_fill(problem, 46), style=Pack(flex=1))
+    trouble = _status(_fill(problem, 46))  # the footer's status line: what was wrong with the last try
     can_remember = bool(d.mac) and credstore.available()
     remember = toga.Switch(tr("Remember for this device (in {store})", store=credstore.store_name()),
                            value=remembered and can_remember, enabled=can_remember)
@@ -535,29 +620,26 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
 
     password_box.on_confirm = lambda widget: finish(True)
     user_box.on_confirm = lambda widget: password_box.focus()
-    label = Pack(width=80)
+    label = Pack(width=_label_width(picker, _("Username"), _("Password"), _("Port")))
     row = Pack(direction=ROW, align_items="center", gap=8)
     note = i18n.sentences(
         _("The password goes only to the device.") if devicetools.OWN_SSH
         else _("The password goes only to ssh and scp."),
         tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()) if can_remember
         else _("This computer has no credential store the app can use, so it isn't remembered."))
-    size = (560, 340 if picker else 300)
+    size = (560, 370 if picker else 330)
     window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), on_close=closing,
                          **app._window_frame(size, resizable=False))
-    window.content = app._fit_content(size, [
-        toga.Label(_label(d)),
+    window.content = _framed(app, size, _header(app, d), [
         toga.Label(_fill(purpose, 72)),
         *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
-        toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box, trouble]),
+        toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box]),
         remember,
-        toga.Label(_fill(note, 72)),
-        toga.Box(style=Pack(direction=ROW, gap=8), children=[
-            toga.Box(style=Pack(flex=1)),
-            toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
-            toga.Button(_("Log in"), on_press=lambda w: finish(True))])])
+        toga.Label(_fill(note, 72))],
+        _footer(trouble, [toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
+                          toga.Button(_("Log in"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
     (password_box if user_box.value else user_box).focus()
     app.cancel_ssh_login = lambda: finish(False)  # quitting must not leave it waiting
@@ -572,24 +654,31 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
 # ---------------------------------------------------------------------------
 
 class Progress:
-    """A window showing what a long job is doing, with a bar and a log; Cancel while it may. The
-    log's lines are also kept by device (d) for the Full Export (fullexport.keep_activity)."""
+    """A window showing what a long job is doing: what it's for, a warning where there is one, its
+    steps by name where the tool's reports tell them apart (steps: one of toolframe's lists), a
+    bar and a log, with the tool's own words in the status line; Cancel while it may. The log's
+    lines are also kept by device (d) for the Full Export (fullexport.keep_activity)."""
 
-    def __init__(self, app, title: str, heading: str, d=None):
+    def __init__(self, app, title: str, what: str, d=None, steps=None, warning: str = ""):
         self.app, self.d, self.title = app, d, title
         self.stop = threading.Event()
         self.closed = False
         self.said = ""  # the step as it was said, before it was broken into lines
-        self.heading = toga.Label(_fill(heading, 84))
-        self.step = toga.Label("", style=Pack(flex=1))
+        self.percent = None  # how far along what's said now is, when the tool says
+        self.steps, self.at = steps, None  # the named steps, and the one the job is at
+        self.list = toga.Label(toolframe.step_lines(steps, None)) if steps else None
+        self.step = _status()
         self.bar = toga.ProgressBar(max=100, value=0, style=Pack(flex=1))
         self.log = toga.MultilineTextInput(readonly=True, style=Pack(flex=1, font_family="monospace", font_size=11))
         self.button = toga.Button(_("Cancel"), on_press=self._pressed)
-        size = (640, 360)
+        # (room for the steps' lines and the warning over the log; fitted to the screen like every window)
+        size = (640, 400 + (20 * len(steps) + 10 if steps else 0) + (60 if warning else 0))
         self.window = toga.Window(title=title, closable=False, **app._window_frame(size))
-        self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=8), children=[
-            self.heading, self.step, self.bar, self.log,
-            toga.Box(style=Pack(direction=ROW, gap=8), children=[toga.Box(style=Pack(flex=1)), self.button])])
+        self.window.content = _framed(app, size, _header(app, d, title), [
+            *([toga.Label(_fill(what, 84))] if what else []),
+            *([_callout(app, warning, 80)] if warning else []),
+            *([self.list] if steps else []),
+            self.bar, self.log], _footer(self.step, [self.button]), fields=False)
         app._show_over_main(self.window)
 
     def _pressed(self, widget, **kwargs):
@@ -605,21 +694,33 @@ class Progress:
         """From any thread."""
         self.app._from_worker(self._show, text, percent)
 
-    def _show(self, text, percent):
+    def _show(self, text, percent, finished=False, failed=False):
         if text:
             if text.split("…")[0] != self.said.split("…")[0]:
                 self.log.value += time.strftime("%H:%M:%S  ") + text.rstrip(" 0123456789s") + "\n"
                 fullexport.keep_activity(self.app, self.d, self.title, text.rstrip(" 0123456789s"))
                 self.log.scroll_to_bottom()
-            self.said, self.step.text = text, _fill(text, 84)
+            self.said, self.percent = text, None
+            if self.steps and not finished:
+                self.at = toolframe.advance(self.steps, self.at, text)
         if percent is not None:
             self.bar.value = max(0, min(100, percent))
+            self.percent = percent
+        status = _fill(toolframe.status_text(self.said, self.percent), 70)
+        if self.step.text != status:  # (a download's percentages come often: each new text is a new layout)
+            self.step.text = status
+        if self.steps:
+            lines = toolframe.step_lines(self.steps, self.at, finished, failed)
+            if self.list.text != lines:
+                self.list.text = lines
 
     def no_cancel(self) -> None:
         self.app._from_worker(setattr, self.button, "enabled", False)
 
-    def finish(self, text: str) -> None:
-        self._show(text, None)
+    def finish(self, text: str, failed: bool = False) -> None:
+        """The job is over: what came of it in the status line, and the steps marked done, or the
+        one it failed at."""
+        self._show(text, None, finished=True, failed=failed)
         self.button.text, self.button.enabled = _("Close"), True
 
 
@@ -983,17 +1084,19 @@ async def update_flow(app, d, check=None):
         if devicetools.family(d) in ("unifi", "unifi-os"):
             message += "\n\n" + _("Ubiquiti's help center describes updating over SSH as a last resort, for when the "
                                   "UniFi app can't update the device.")
+        # (the paragraph that says what happens to the device, for the progress window's warning)
+        warning = message.split("\n\n")[1] if message.count("\n\n") else ""
         message += "\n\n" + terms.risk("firmware")
         if not await app.main_window.dialog(toga.QuestionDialog(_("Install firmware?"), message)):
             return
-        await _install(app, d, check, login)
+        await _install(app, d, check, login, warning)
     finally:
         _busy.pop(d.key, None)
 
 
-async def _install(app, d, check, login):
-    progress = Progress(app, tr("Firmware update: {ip}", ip=d.ip), f"{_label(d)}: {check.current} → {check.latest}",
-                        d)
+async def _install(app, d, check, login, warning=""):
+    what = f"{check.current} → {check.latest}" + (" " + tr("(released {date})", date=check.date) if check.date else "")
+    progress = Progress(app, tr("Firmware update: {ip}", ip=d.ip), what, d, toolframe.FIRMWARE, warning)
     folder = Path(app.paths.cache) / "firmware"
     outcome = {}
 
@@ -1032,20 +1135,22 @@ async def _install(app, d, check, login):
         text = outcome["error"]
         if progress.stop.is_set() and ("Cancelled" in text or _("Cancelled.") in text):  # (ToolError's, translated)
             text = _("Cancelled. Nothing was installed.")
-        progress.finish(text)
+        progress.finish(text, failed=True)
         app.status.text = tr("Firmware update of {ip}: {error}", ip=d.ip, error=text)
         return
     text = tr("Back after {seconds:.0f} s.", seconds=outcome["offline"])
     progress.finish(i18n.sentences(text, _("Reading its firmware again…")))
     now = await _reread(app, d)
+    wrong = False
     if now is None:
         text = i18n.sentences(text, _("Rescan it to see the version it runs."))
     elif devicetools.version_key(now) == devicetools.version_key(check.latest):
         text = i18n.sentences(tr("Updated: it runs {version}.", version=now), text)
     else:
+        wrong = True  # (it restarted, but on another version: the steps don't say it all went well)
         text = i18n.sentences(tr("It's back, but reports firmware {version}, not {latest}.",
                                  version=now or _("unknown"), latest=check.latest), text)
-    progress.finish(text)
+    progress.finish(text, failed=wrong)
     app.status.text = f"{d.ip}: {text}"
 
 
@@ -1098,7 +1203,7 @@ class ConfigEditor:
         self.tools = tools or {"save": True, "apply": True, "why": ""}
         self.saved = text  # as the device has it
         self.box = toga.MultilineTextInput(value=text, style=Pack(flex=1, font_family="monospace", font_size=11))
-        self.state = toga.Label("", style=Pack(flex=1))
+        self.state = _status()
         self.save_button = toga.Button(_("Save"), on_press=self.save)
         self.apply_button = toga.Button(_("Apply"), on_press=self.apply)
         self.buttons = [toga.Button(_("Reload"), on_press=self.reload), self.save_button, self.apply_button]
@@ -1109,10 +1214,9 @@ class ConfigEditor:
         size = (900, 680)
         self.window = toga.Window(title=tr("Config: {device}", device=_label(d)), on_close=self.closing,
                                   **app._window_frame(size))
-        self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
-            toga.Label(_fill(about, 118)), self.box,
-            toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-                self.state, *self.buttons, toga.Button(_("Close"), on_press=lambda w: self.window.on_close())])])  # (asks about edits)
+        self.window.content = _framed(app, size, _header(app, d), [toga.Label(_fill(about, 118)), self.box], _footer(
+            self.state, [*self.buttons, toga.Button(_("Close"), on_press=lambda w: self.window.on_close())]),  # (asks about edits)
+            fields=False)
         self._pending(pending)
         self._enable(True)
         app._show_over_main(self.window)
@@ -1263,7 +1367,9 @@ async def login_flow(app, d):
             return
         new = sshrun.Login(login.ip, login.port, new_user, new_password, login.alias, login.known_hosts,
                            login.via, login.nested)
-        progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{_label(d)}: {login.user} → {new_user}", d)
+        progress = Progress(app, tr("Changing login: {ip}", ip=d.ip), f"{login.user} → {new_user}", d,
+                            toolframe.NEW_LOGIN_RENAMED if kind == "edgeos" and new_user != login.user
+                            else toolframe.NEW_LOGIN)
         progress.no_cancel()
         outcome = {}
 
@@ -1285,7 +1391,7 @@ async def login_flow(app, d):
         await _work(work)
         if "error" in outcome:
             progress.finish(outcome["error"] + "\n" + _("If the device no longer takes either login, its web UI or a "
-                                                        "reset to factory defaults gets it back."))
+                                                        "reset to factory defaults gets it back."), failed=True)
             return
         if _remembered(app, d):
             await _work(credstore.save, d.mac, new_user, new_password)
@@ -1308,7 +1414,7 @@ async def _new_login_window(app, d, login, text):
     user_box = toga.TextInput(value=login.user, style=Pack(flex=1))
     first = toga.PasswordInput(style=Pack(flex=1))
     second = toga.PasswordInput(style=Pack(flex=1))
-    trouble = toga.Label("", style=Pack(flex=1))
+    trouble = _status()  # the footer's status line: what's wrong with what was typed
 
     def finish(ok):
         if answer.done():
@@ -1320,7 +1426,7 @@ async def _new_login_window(app, d, login, text):
             try:
                 new_text, scheme = devicetools.new_login(d, login, text, user_box.value.strip(), first.value)
             except devicetools.ToolError as e:
-                trouble.text = _fill(e, 76)
+                trouble.text = _fill(e, 52)
                 return
             answer.set_result((new_text, user_box.value.strip(), first.value, scheme))
         else:
@@ -1336,20 +1442,16 @@ async def _new_login_window(app, d, login, text):
     first.on_confirm = lambda widget: second.focus()
     label = Pack(width=120)
     row = Pack(direction=ROW, align_items="center", gap=8)
-    size = (600, 300)
+    size = (600, 320)
     window = toga.Window(title=tr("New login: {ip}", ip=d.ip), on_close=closing,
                          **app._window_frame(size, resizable=False))
-    window.content = app._fit_content(size, [
-        toga.Label(_label(d)),
+    window.content = _framed(app, size, _header(app, d), [
         toga.Label(_fill(devicetools.new_login_note(d), 76)),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("New password"), style=label), first]),
-        toga.Box(style=row, children=[toga.Label(_("Again"), style=label), second]),
-        trouble,
-        toga.Box(style=Pack(direction=ROW, gap=8), children=[
-            toga.Box(style=Pack(flex=1)),
-            toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
-            toga.Button(_("Change"), on_press=lambda w: finish(True))])])
+        toga.Box(style=row, children=[toga.Label(_("Again"), style=label), second])],
+        _footer(trouble, [toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
+                          toga.Button(_("Change"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
     first.focus()
     app.cancel_ssh_login = lambda: finish(False)
@@ -1447,7 +1549,7 @@ async def compare_flow(app, d, backup, other=None):
         latest = devicetools.list_backups(d.mac)
         same = bool(latest) and latest[0].holds(new)
         buttons.insert(0, (_("Same as its last backup") if same else _("Keep it as a backup"), "keep", not same))
-    if await _diff_view(app, tr("Compare configs: {ip}", ip=d.ip), heading, diff, note, buttons) != "keep":
+    if await _diff_view(app, tr("Compare configs: {ip}", ip=d.ip), heading, diff, note, buttons, d) != "keep":
         return
     try:
         kept = devicetools.save_backup(d, new, kind, N_("backup"))
@@ -1497,7 +1599,7 @@ class BackupsWindow:
                                          AccessorColumn(_("Firmware"), "firmware"), AccessorColumn(_("Size"), "size")],
                                 on_select=self.selected, multiple_select=True, style=Pack(flex=1))
         self.text = toga.MultilineTextInput(readonly=True, style=Pack(flex=2, font_family="monospace", font_size=11))
-        self.state = toga.Label("", style=Pack(flex=1))
+        self.state = _status()
         offered = devicetools.offers(d, "backup")[0] and bool(d.ip) and sshrun.available()
         self.compare_button = toga.Button(_("Compare…"), on_press=self.compare, enabled=False)
         self.restore_button = toga.Button(_("Restore…"), on_press=self.restore, enabled=False)
@@ -1512,14 +1614,12 @@ class BackupsWindow:
         size = (860, 620)
         self.window = toga.Window(title=tr("Config backups: {device}", device=_label(d)),
                                   on_close=self.closing, **app._window_frame(size))
-        self.window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
-            toga.Label(_fill(about, 112)), self.table, self.text,
-            toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-                self.state,
+        self.window.content = _framed(app, size, _header(app, d), [
+            toga.Label(_fill(about, 112)), self.table, self.text], _footer(self.state, [
                 toga.Button(_("Back up now"), on_press=self.backup_now, enabled=offered),
                 self.compare_button, self.restore_button, self.copy_button, self.delete_button,
                 toga.Button(_("Show folder"), on_press=lambda w: _show_folder(devicetools.backup_folder(d.mac))),
-                toga.Button(_("Close"), on_press=lambda w: self.closing(w) and self.window.close())])])
+                toga.Button(_("Close"), on_press=lambda w: self.closing(w) and self.window.close())]), fields=False)
         _backup_windows[d.mac] = self
         self.refresh()
         app._show_over_main(self.window)
@@ -1837,7 +1937,7 @@ async def upload_flow(app, d, backup=None):
         if not choice:
             return
         apply = choice == "apply"
-        progress = Progress(app, tr("Uploading a config: {ip}", ip=d.ip), f"{_label(d)}: {source}", d)
+        progress = Progress(app, tr("Uploading a config: {ip}", ip=d.ip), source, d, toolframe.UPLOAD)
         progress.no_cancel()
         outcome = {}
 
@@ -1854,7 +1954,7 @@ async def upload_flow(app, d, backup=None):
 
         await _work(work)
         message = outcome.get("said") or outcome.get("error", "")
-        progress.finish(message)
+        progress.finish(message, failed=not outcome.get("said"))
         app.status.text = f"{d.ip}: {message}"
     finally:
         _busy.pop(d.key, None)
@@ -1879,13 +1979,14 @@ async def _diff_window(app, d, kind, current, text, source, tools):
         note += f"\n{tools['why']}"
     return await _diff_view(app, tr("Upload config: {ip}", ip=d.ip), heading, diff, note, [
         (_("Cancel"), None, True), (_("Save (next boot)") if edgeos else _("Save (to flash)"), "save", tools["save"]),
-        (_("Apply now"), "apply", tools["apply"])])
+        (_("Apply now"), "apply", tools["apply"])], d, warns=True)
 
 
-async def _diff_view(app, title, heading, diff, note, buttons):
+async def _diff_view(app, title, heading, diff, note, buttons, d=None, warns=False):
     """A diff in a window of its own, under its heading and over a note, with a button for each
     (text, answer, enabled) in buttons. Returns the answer of the one pressed; None when it's
-    closed."""
+    closed. d: the device it's about, for the header; warns: the note says what the buttons do
+    to the device, and is set apart as a warning."""
     answer = app.loop.create_future()
 
     def finish(choice):
@@ -1902,12 +2003,11 @@ async def _diff_view(app, title, heading, diff, note, buttons):
                                    style=Pack(flex=1, font_family="monospace", font_size=11))
     size = (900, 640)
     window = toga.Window(title=title, on_close=closing, **app._window_frame(size))
-    window.content = toga.Box(style=Pack(direction=COLUMN, margin=12, gap=8), children=[
-        toga.Label(_fill(heading, 118)), view, toga.Label(_fill(note, 118)),
-        toga.Box(style=Pack(direction=ROW, gap=8), children=[
-            toga.Box(style=Pack(flex=1)),
-            *(toga.Button(text, on_press=lambda w, choice=choice: finish(choice), enabled=enabled)
-              for text, choice, enabled in buttons)])])
+    window.content = _framed(app, size, _header(app, d, title), [
+        toga.Label(_fill(heading, 118)), view,
+        _callout(app, note, 112) if warns else toga.Label(_fill(note, 118))], _footer(None, [
+            toga.Button(text, on_press=lambda w, choice=choice: finish(choice), enabled=enabled)
+            for text, choice, enabled in buttons]), fields=False)
     app._show_over_main(window)
     app.cancel_ssh_login = lambda: finish(None)
     try:
@@ -1928,6 +2028,7 @@ async def reboot_flow(app, d):
               "stops meanwhile.", device=_label(d))
     if hops:
         text = i18n.sentences(text, tr("It's reached through {route}.", route=_through(hops)))
+    warning = text  # (what happens to the device, for the progress window too)
     text += "\n\n" + terms.risk("reboot")
     if not await app.main_window.dialog(toga.QuestionDialog(tr("Reboot {ip}?", ip=d.ip), text)):
         return
@@ -1936,7 +2037,7 @@ async def reboot_flow(app, d):
         return
     _busy[d.key] = N_("rebooting")
     try:
-        progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), _label(d), d)
+        progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), "", d, toolframe.REBOOT, warning)
         outcome = {}
 
         def work():
@@ -1947,7 +2048,7 @@ async def reboot_flow(app, d):
 
         await _work(work)
         message = outcome.get("error") or tr("Rebooted: back after {seconds:.0f} s.", seconds=outcome["took"])
-        progress.finish(message)
+        progress.finish(message, failed="error" in outcome)
         app.status.text = f"{d.ip}: {message}"
     finally:
         _busy.pop(d.key, None)
@@ -2069,7 +2170,7 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
     user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
     password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
     picker = saved_login_picker(app, user_box, password_box, chosen)
-    trouble = toga.Label(_fill(problem, 46), style=Pack(flex=1))
+    trouble = _status(_fill(problem, 46))  # the footer's status line
     can_remember = credstore.available()
     keep = toga.Switch(tr("Remember for this device (in {store})", store=credstore.store_name()),
                        value=remember and can_remember, enabled=can_remember)
@@ -2109,25 +2210,23 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
     password_box.on_confirm = lambda widget: finish(True)
     user_box.on_confirm = lambda widget: password_box.focus()
     ip_box.on_confirm = lambda widget: user_box.focus()
-    label = Pack(width=80)
+    label = Pack(width=_label_width(picker, _("Address"), _("Port"), _("Username"), _("Password")))
     row = Pack(direction=ROW, align_items="center", gap=8)
-    size = (580, 380 if picker else 340)
+    size = (580, 410 if picker else 370)
     window = toga.Window(title=_("Scan from a device"), on_close=closing,
                          **app._window_frame(size, resizable=False))
-    window.content = app._fit_content(size, [
+    window.content = _framed(app, size, _header(app, None, _("Scan from a device")), [
         toga.Label(_fill(_("Log in to a device by its address, one the scan didn't find (over a VPN, say), to list "
                            "what it sees: its ARP table, LLDP neighbours and, on airOS, its stations. They're listed "
                            "under it, and the device tools reach them through it."), 74)),
         toga.Box(style=row, children=[toga.Label(_("Address"), style=label), ip_box]),
-        toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box, trouble]),
+        toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box]),
         *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
-        keep,
-        toga.Box(style=Pack(direction=ROW, gap=8), children=[
-            toga.Box(style=Pack(flex=1)),
-            toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
-            toga.Button(_("Log in and scan"), on_press=lambda w: finish(True))])])
+        keep],
+        _footer(trouble, [toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
+                          toga.Button(_("Log in and scan"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
     ip_box.focus()
     app.cancel_ssh_login = lambda: finish(False)

@@ -1669,5 +1669,18 @@
  "{count} warnings": "{count} avisos",
  "1 notice": "1 observação",
  "{count} notices": "{count} observações",
- "Show all": "Mostrar tudo"
+ "Show all": "Mostrar tudo",
+ "Download": "Baixar",
+ "Copy to the device": "Copiar para o dispositivo",
+ "Check the copy": "Verificar a cópia",
+ "Restart": "Reiniciar",
+ "Wait for it to come back": "Aguardar ele voltar",
+ "Keep its config as a backup": "Guardar a configuração como backup",
+ "Save or apply": "Salvar ou aplicar",
+ "Apply and save": "Aplicar e salvar",
+ "Log in with the new login": "Entrar com o novo login",
+ "Delete the old login": "Excluir o login antigo",
+ "General": "Geral",
+ "Scanning": "Escaneamento",
+ "Updates": "Atualizações"
 }

@@ -29,6 +29,7 @@ from opendisco import (FULL_NAME, __version__, core, datafolder, fullexport, hea
 from opendisco.i18n import _, N_, tr
 from opendisco import mainview  # the desktop main window's list: its columns, filters and status dots
 from opendisco import devicepage  # and its device page, beside the list
+from opendisco import settingsview  # the desktops' Settings window: its sections
 
 if core.platform_name() != "ios":  # left out of the iOS app (packaging/ios/build_ios.py)
     from opendisco import update
@@ -314,6 +315,7 @@ class OpenDiscoApp(toga.App):
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
+        self.settings_pages = []  # Settings' sections while it's open: painted too, shown or not (_paint_roots)
         self.system_dark = False
         self.theme_look = None  # Linux: the look a theme fixes, dark or light (_theme_look)
         self.look_picker = None  # Settings' Appearance list, while Settings is open
@@ -1445,6 +1447,9 @@ class OpenDiscoApp(toga.App):
         except Exception:
             self._append_log("Couldn't switch between light and dark:\n" + traceback.format_exc(), False)
         self.dark = self.painted if platform in PAINTS_APPEARANCE else self._wants_dark()
+        if platform not in PAINTS_APPEARANCE:
+            for root in self._paint_roots():
+                self._own_colours(root, self.dark)
         # the bar's button, a sun or a moon: the look it switches to, named when hovered over
         self.theme_button.text = "☀" if self.dark else "☾"
         self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
@@ -1490,12 +1495,17 @@ class OpenDiscoApp(toga.App):
         doesn't use, the main content behind the terms of use)."""
         held = [getattr(self, name, None) for name in ("main_content", "table", "start_screen", "aliases",
                                                        "discovered", "deep", "listen", "listen_label")]
+        held += getattr(self, "settings_pages", [])  # Settings' sections not shown at the moment
         contents = [window.content for window in self.windows if not window.closed]
         return [widget for widget in [*contents, *held] if widget is not None]
 
     def _paint_tree(self, widget, dark: bool):
         kind = type(widget).__name__
-        if kind not in DARK_SKIPPED:
+        # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
+        own = getattr(widget, "own_colours", False)
+        if isinstance(own, dict):
+            self._set_own_colours(widget, own, dark)
+        elif kind not in DARK_SKIPPED and not own:
             if not dark:  # the system's own again (the app sets no colours anywhere else)
                 del widget.style.background_color
                 del widget.style.color
@@ -1504,6 +1514,13 @@ class OpenDiscoApp(toga.App):
                 if kind != "Label":  # (a label shows what's behind it)
                     widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
                                                      DARK["button"] if kind == "Button" else DARK["window"])
+        for child in self._inside(widget):
+            self._paint_tree(child, dark)
+
+    @staticmethod
+    def _inside(widget) -> list:
+        """The widgets a widget holds, whatever kind of container it is."""
+        kind = type(widget).__name__
         if kind == "OptionContainer":
             inner = [item.content for item in widget.content]
         elif kind == "SplitContainer":
@@ -1512,9 +1529,24 @@ class OpenDiscoApp(toga.App):
             inner = [widget.content]
         else:
             inner = list(widget.children)
-        for child in inner:
-            if child is not None:
-                self._paint_tree(child, dark)
+        return [child for child in inner if child is not None]
+
+    @staticmethod
+    def _set_own_colours(widget, colours: dict, dark: bool) -> None:
+        background, text = colours[dark]
+        if background:
+            widget.style.background_color = background
+        if text:
+            widget.style.color = text
+
+    def _own_colours(self, widget, dark: bool) -> None:
+        """Where the app doesn't paint (macOS, Linux: the system turns the rest), the widgets with
+        colours of their own for light and dark (a tool window's warning band) turn with the look."""
+        own = getattr(widget, "own_colours", False)
+        if isinstance(own, dict):
+            self._set_own_colours(widget, own, dark)
+        for child in self._inside(widget):
+            self._own_colours(child, dark)
 
     def _paint_native(self, dark: bool):
         """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
@@ -3530,16 +3562,24 @@ class OpenDiscoApp(toga.App):
         self.status.text = _("Temporary addresses removed.")
 
     # -- networks file (in Settings) ---------------------------------------------------
-    def on_save_networks(self, widget=None, **kwargs) -> bool:
-        """Check Settings' networks list and save it; False, with the line that's wrong on the
-        status line, when it can't be used."""
+    def _networks_problem(self) -> str:
+        """What's wrong with Settings' networks list as it's typed: the first line that can't be
+        used, or "" when it can be saved."""
         try:
             for n, line in enumerate(self.networks.value.splitlines(), 1):
                 line = line.split("#", 1)[0].strip()
                 if line:
                     core.parse_alias_spec(line)
         except ValueError as e:
-            self.status.text = tr("Networks line {line}: {error}", line=n, error=e)
+            return tr("Networks line {line}: {error}", line=n, error=e)
+        return ""
+
+    def on_save_networks(self, widget=None, **kwargs) -> bool:
+        """Check Settings' networks list and save it; False, with the line that's wrong on the
+        status line, when it can't be used."""
+        problem = self._networks_problem()
+        if problem:
+            self.status.text = problem
             return False
         try:
             self.networks_path.write_text(self.networks.value, encoding="utf-8")
@@ -3671,20 +3711,23 @@ class OpenDiscoApp(toga.App):
         return "\n".join(i18n.fill(part, width) for part in text.split("\n"))
 
     def preferences(self, *args, **kwargs):
-        """The Settings window: the language, the switches, the subnets every scan also sweeps, and
-        where temporary addresses work, the networks probed through them. Toga's standard Settings…
-        command calls this."""
+        """Settings. Desktops: a window in sections (_settings_window). Phones: one page with the
+        language, the switches and the subnets every scan also sweeps, each kept as it's changed
+        (the list by its Save, or by Done). Toga's standard Settings… command calls this."""
         if self.close_settings:  # open already: bring it back to the front
             window = getattr(self.close_settings, "window", None)
             if window is not None and not window.closed:
                 window.show()  # (closing it lost what was typed and not saved yet)
                 return
             self.close_settings()
-        mono = Pack(flex=1, font_family="monospace", font_size=12 if self.caps["mobile"] else 11)
+        if not self.caps["mobile"]:  # desktops: in sections
+            self._settings_window()
+            return
+        mono = Pack(flex=1, font_family="monospace", font_size=12)
         sweep = toga.MultilineTextInput(value="\n".join(map(str, self.settings.get(records.SWEEP_KEY) or [])),
                                         placeholder=_("10.20.0.0/24   # a subnet or an address a line"), style=mono)
-        sweep_said, networks_said = toga.Label("", style=Pack(flex=1)), toga.Label("", style=Pack(flex=1))
-        saved = {"sweep": sweep.value, "networks": None}
+        sweep_said = toga.Label("", style=Pack(flex=1))
+        saved = {"sweep": sweep.value}
         swept = records.sweep_targets(self.settings.get(records.SWEEP_KEY))
         if swept:
             sweep_said.text = self._wrap(tr("Every scan also sweeps {targets}.",
@@ -3703,31 +3746,20 @@ class OpenDiscoApp(toga.App):
                                          if targets else _("Saved: no extra subnets."))
             return True
 
-        def save_networks(*args, **kwargs) -> bool:
-            ok = self.on_save_networks()
-            networks_said.text = self._wrap(self.status.text)
-            if ok:
-                saved["networks"] = self.networks.value
-            return ok
-
         def save_changed() -> bool:
-            ok = sweep.value == saved["sweep"] or save_sweep()
-            if self.networks is not None and self.networks.value != saved["networks"]:
-                ok = save_networks() and ok
-            return ok
+            return sweep.value == saved["sweep"] or save_sweep()
 
         def done(*args, **kwargs):
             if not save_changed():  # stays open, saying what's wrong
                 return
-            close, self.close_settings, self.networks = self.close_settings, None, None
+            close, self.close_settings = self.close_settings, None
             if close:
                 close()
 
-        def closed():  # from the title bar (phones: Back): what can be saved is
+        def closed():  # Back: what can be saved is
             self.close_settings = None
             if not save_changed():
                 self.status.text = _("Settings: a list with a mistake wasn't saved.")
-            self.networks = None
 
         def changed(widget, key, **kwargs):
             self.settings[key] = widget.value
@@ -3748,28 +3780,10 @@ class OpenDiscoApp(toga.App):
 
         language = toga.Selection(items=list(names.values()),
                                   value=names.get(self.settings.get(i18n.SETTING), names[i18n.SYSTEM]),
-                                  style=Pack(flex=1) if self.caps["mobile"] else Pack(width=220))
+                                  style=Pack(flex=1))
         language.on_change = language_changed
         languages = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
                          toga.Label(_("Language")), language]), language_said]
-        if not self.caps["mobile"]:  # desktops: light or dark, the bar's button, or as the system has it
-            looks = {code: _(name) for code, name in mainview.APPEARANCES.items()}
-
-            def appearance_changed(widget, **kwargs):
-                self.settings[mainview.APPEARANCE_KEY] = next(code for code, name in looks.items()
-                                                              if name == widget.value)
-                self._save_settings()
-                self._apply_appearance()
-
-            look = toga.Selection(items=list(looks.values()), style=Pack(width=160),
-                                  value=looks[mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))])
-            look.on_change = appearance_changed
-            self.look_picker = look  # (the bar's button changes it too: _apply_appearance)
-            if self.caps["aliases"]:  # the wide Settings window: beside Language, taking no height
-                languages[0].add(toga.Label(_("Appearance"), style=Pack(margin_left=16)), look)
-            else:
-                languages.insert(1, toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-                    toga.Label(_("Appearance")), look]))
 
         switches = [toga.Switch(_(text), value=self.settings.get(key, True),
                                 on_change=lambda widget, key=key, **kwargs: changed(widget, key))
@@ -3790,63 +3804,214 @@ class OpenDiscoApp(toga.App):
                  sweep,
                  toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
                      sweep_said, toga.Button(_("Save"), on_press=save_sweep)])]
-        if self.caps["aliases"]:  # desktops: Probe listed networks
-            self.networks = toga.MultilineTextInput(value=self.networks_path.read_text(encoding="utf-8"),
-                                                    style=Pack(flex=2, font_family="monospace", font_size=11))
-            saved["networks"] = self.networks.value
-            subnets = toga.NumberInput(min=1, max=64, step=1, value=self._subnets_per_vlan(),
-                                       style=Pack() if self.caps["platform"] == "linux" else Pack(width=70))
-
-            def subnets_changed(widget, **kwargs):
-                if widget.value is not None:
-                    self.settings[SUBNETS_KEY] = int(widget.value)
-                    self._save_settings()
-
-            subnets.on_change = subnets_changed
-            lists += [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, margin_top=6), children=[
-                          toga.Label(_("Subnets probed per VLAN"), style=Pack(font_weight="bold")), subnets]),
-                      toga.Label(self._wrap(_("Trunk VLANs, Direct and Probe discovered networks probe at most this "
-                                              "many subnets on each VLAN (untagged counts as one), each through a "
-                                              "temporary address. More finds more, but each one adds a few seconds."))),
-                      toga.Label(_("Networks probed through temporary addresses"), style=heading),
-                      toga.Label(self._wrap(tr("With Probe listed networks on, a scan gives this computer an address "
-                                               "in each for a moment. Kept in {path}", path=self.networks_path))),
-                      self.networks,
-                      toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-                          networks_said, toga.Button(_("Restore defaults"), on_press=self.on_reset_networks),
-                          toga.Button(_("Save"), on_press=save_networks)])]
-        if not self.caps["mobile"]:  # desktops: Saved logins (phones keep no passwords yet)
-            from opendisco import devicegui
-            lists.insert(0, devicegui.saved_logins_section(self))
         if self.caps["updates"]:
             switches.append(toga.Label(self._update_summary(), style=Pack(font_size=10)))
         options = [*languages, *switches, toga.Label(i18n.fill(_(vulns.NVD_NOTICE), 60), style=Pack(font_size=10)),
                    *lists]
         finish = toga.Box(style=Pack(direction=ROW), children=[toga.Box(style=Pack(flex=1)),
                                                               toga.Button(_("Done"), on_press=done)])
-        if self.caps["mobile"]:  # (desktops: beside About)
-            options.append(toga.Button(_("Try the demo network"),
-                                       on_press=lambda widget, **kwargs: (done(), self.try_demo())))
-            reading = [toga.Button(_("Terms of Use"), on_press=self.show_terms),
-                       toga.Button(_("Open-source licenses"), on_press=self.show_licenses)]
-            if getattr(self, "wide", False):  # an Android tablet: beside Done, or in landscape Done is off the page
-                finish.style.gap = 8
-                for button in reversed(reading):
-                    finish.insert(0, button)
-            elif i18n.width(_("Terms of Use") + _("Open-source licenses")) > 34:  # too long side by side (es, pt-BR)
-                options += [toga.Box(style=Pack(direction=ROW), children=[button]) for button in reading]
-            else:
-                options.append(toga.Box(style=Pack(direction=ROW, gap=8), children=reading))
-        size = (760, 790) if self.caps["aliases"] else (560, 530)
-        if not self.caps["mobile"]:  # room for Saved logins
-            size = (size[0], size[1] + 230)
-        # A short screen (or one at 150%) can't show it all: the options scroll, Done stays in view.
-        content = self._fit_content(size, [*options, finish])
+        options.append(toga.Button(_("Try the demo network"),  # (desktops: beside About)
+                                   on_press=lambda widget, **kwargs: (done(), self.try_demo())))
+        reading = [toga.Button(_("Terms of Use"), on_press=self.show_terms),
+                   toga.Button(_("Open-source licenses"), on_press=self.show_licenses)]
+        if getattr(self, "wide", False):  # an Android tablet: beside Done, or in landscape Done is off the page
+            finish.style.gap = 8
+            for button in reversed(reading):
+                finish.insert(0, button)
+        elif i18n.width(_("Terms of Use") + _("Open-source licenses")) > 34:  # too long side by side (es, pt-BR)
+            options += [toga.Box(style=Pack(direction=ROW), children=[button]) for button in reading]
+        else:
+            options.append(toga.Box(style=Pack(direction=ROW, gap=8), children=reading))
+        size = (560, 530)
+        content = self._fit_content(size, [*options, finish])  # (phones have no work area: a plain column)
+        self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
+
+    def _settings_window(self):
+        """Desktops' Settings: the sections listed on the left (settingsview.py says what is in
+        which), the chosen one beside the list, Cancel and Save under both. Nothing changes until
+        Save, which checks the two lists first and then applies what was changed in every section
+        at once; Cancel leaves everything as it was. Saved logins is the exception, as it always
+        was: its list is kept as it's edited, each change through its own window. Closed from the
+        title bar, it's as Cancel: nothing is saved."""
+        from opendisco import devicegui
+        changes = {}  # settings.json's key -> what Save puts there (only what was changed here)
+        parts = {}  # settingsview's name for a thing offered -> its widgets, top to bottom
+        row = Pack(direction=ROW, align_items="center", gap=8)
+        heading, small = Pack(font_weight="bold", margin_top=6), Pack(font_size=10)
+
+        # General: the language (from the next start: the windows and menus are made in it at
+        # startup), light or dark, and the checks made when opening
+        names = {i18n.SYSTEM: _("System"), **i18n.LANGUAGES}
+        later = N_("A new language takes effect the next time OpenDisco opens.")
+        language_said = toga.Label(self._wrap(_(later)), style=small)
+
+        def language_changed(widget, **kwargs):
+            code = next(code for code, name in names.items() if name == widget.value)
+            changes[i18n.SETTING] = code
+            coming = i18n.choose(code)
+            said = [_(later)] + ([i18n.catalog(coming).get(later, later)] if coming != i18n.language else [])
+            language_said.text = self._wrap("\n".join(dict.fromkeys(said)))
+
+        language = toga.Selection(items=list(names.values()), style=Pack(width=220),
+                                  value=names.get(self.settings.get(i18n.SETTING), names[i18n.SYSTEM]))
+        language.on_change = language_changed
+        parts["language"] = [toga.Box(style=row, children=[toga.Label(_("Language")), language]), language_said]
+        looks = {code: _(name) for code, name in mainview.APPEARANCES.items()}
+
+        def appearance_changed(widget, **kwargs):
+            changes[mainview.APPEARANCE_KEY] = next(code for code, name in looks.items() if name == widget.value)
+
+        look = toga.Selection(items=list(looks.values()), style=Pack(width=160),
+                              value=looks[mainview.appearance(self.settings.get(mainview.APPEARANCE_KEY))])
+        look.on_change = appearance_changed
+        self.look_picker = look  # (the bar's button changes it too: _apply_appearance)
+        parts["appearance"] = [toga.Box(style=row, children=[toga.Label(_("Appearance")), look])]
+        for key, text in SETTINGS.items():  # the switches: when opening (General), during scans (Scanning)
+            if self._offers_setting(key):
+                parts[key] = [toga.Switch(_(text), value=self.settings.get(key, True),
+                                          on_change=lambda widget, key=key, **kwargs:
+                                          changes.__setitem__(key, widget.value))]
+        parts["nvd_notice"] = [toga.Label(i18n.fill(_(vulns.NVD_NOTICE), 60), style=small)]
+
+        # Scanning: the subnets every scan also sweeps, and how many subnets a VLAN is probed for
+        sweep = toga.MultilineTextInput(value="\n".join(map(str, self.settings.get(records.SWEEP_KEY) or [])),
+                                        placeholder=_("10.20.0.0/24   # a subnet or an address a line"),
+                                        style=Pack(flex=1, font_family="monospace", font_size=11))
+        sweep_said, networks_said = toga.Label("", style=Pack(flex=1)), toga.Label("", style=Pack(flex=1))
+        opened = {"sweep": sweep.value, "networks": None}  # the lists as they were, to tell a change
+        swept = records.sweep_targets(self.settings.get(records.SWEEP_KEY))
+        if swept:
+            sweep_said.text = self._wrap(tr("Every scan also sweeps {targets}.",
+                                            targets=records.describe_targets(swept)))
+        parts["sweep_subnets"] = [
+            toga.Label(_("Also sweep these subnets"), style=heading),
+            toga.Label(self._wrap(tr("Routed or VPN subnets that every scan also probes with UBNT discovery, so "
+                                     "gear there turns up from here: a subnet or an address a line, # starts a "
+                                     "comment. Up to {limit:,} addresses in all, about {seconds:.0f}{unit} more "
+                                     "per scan.", limit=records.SWEEP_LIMIT,
+                                     seconds=records.sweep_seconds(records.SWEEP_LIMIT), unit=records.SECONDS))),
+            sweep, toga.Box(style=row, children=[sweep_said])]
+        if self._offers_setting("subnets_per_vlan"):
+            subnets = toga.NumberInput(min=1, max=64, step=1, value=self._subnets_per_vlan(),
+                                       style=Pack() if self.caps["platform"] == "linux" else Pack(width=70))
+
+            def subnets_changed(widget, **kwargs):
+                if widget.value is not None:
+                    changes[SUBNETS_KEY] = int(widget.value)
+
+            subnets.on_change = subnets_changed
+            parts["subnets_per_vlan"] = [
+                toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, margin_top=6), children=[
+                    toga.Label(_("Subnets probed per VLAN"), style=Pack(font_weight="bold")), subnets]),
+                toga.Label(self._wrap(_("Trunk VLANs, Direct and Probe discovered networks probe at most this "
+                                        "many subnets on each VLAN (untagged counts as one), each through a "
+                                        "temporary address. More finds more, but each one adds a few seconds.")))]
+
+        # Networks: the list Probe listed networks goes through (its own file, not settings.json)
+        if self._offers_setting("networks"):
+            self.networks = toga.MultilineTextInput(value=self.networks_path.read_text(encoding="utf-8"),
+                                                    style=Pack(flex=1, font_family="monospace", font_size=11))
+            opened["networks"] = self.networks.value
+            parts["networks"] = [
+                toga.Label(_("Networks probed through temporary addresses"), style=heading),
+                toga.Label(self._wrap(tr("With Probe listed networks on, a scan gives this computer an address "
+                                         "in each for a moment. Kept in {path}", path=self.networks_path))),
+                self.networks,
+                toga.Box(style=row, children=[
+                    networks_said, toga.Button(_("Restore defaults"), on_press=self.on_reset_networks)])]
+
+        parts["saved_logins"] = [devicegui.saved_logins_section(self)]  # (saves itself, as it's edited)
+        if self._offers_setting("update_status"):
+            parts["update_status"] = [toga.Label(self._update_summary(), style=small)]
+
+        # The sections on the left, the chosen one beside them
+        pane = toga.Box(style=Pack(direction=COLUMN, flex=1))
+        pages, buttons = {}, {}
+
+        def show(section):
+            for name, button in buttons.items():
+                button.style.font_weight = "bold" if name == section else "normal"
+            pane.clear()
+            pane.add(pages[section])
+            window = getattr(self.close_settings, "window", None)
+            if window is not None:  # macOS: room for the section now shown
+                self._fit_window(window)
+
+        for section, title, shown in settingsview.offered(self.caps, SETTINGS):
+            pages[section] = toga.Box(style=Pack(direction=COLUMN, flex=1, gap=8),
+                                      children=[widget for name in shown for widget in parts[name]])
+            buttons[section] = toga.Button(_(title), on_press=lambda widget, section=section, **kwargs: show(section))
+
+        def mistakes() -> list:
+            """[(section, where it says so, what's wrong)] for each list that was changed into
+            something that can't be used."""
+            found = []
+            if sweep.value != opened["sweep"]:
+                wrong = records.parse_sweep_list(sweep.value)[1]
+                if wrong:
+                    found.append((settingsview.SCANNING, sweep_said, wrong[0]))
+            if self.networks is not None and self.networks.value != opened["networks"]:
+                wrong = self._networks_problem()
+                if wrong:
+                    found.append((settingsview.NETWORKS, networks_said, wrong))
+            return found
+
+        def apply() -> bool:
+            """Every section's changes at once: the changed settings into settings.json, the
+            networks file, the look. False when the networks file couldn't be written."""
+            if self.networks is not None and self.networks.value != opened["networks"]:
+                if not self.on_save_networks():  # first: if it can't be written, nothing else is saved yet
+                    return False
+            if sweep.value != opened["sweep"]:
+                changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
+            turns = mainview.APPEARANCE_KEY in changes
+            if changes:
+                self.settings.update(changes)
+                self._save_settings()
+            if turns:
+                self._apply_appearance()
+            return True
+
+        def leave():
+            close, self.close_settings, self.networks, self.settings_pages = self.close_settings, None, None, []
+            if close:
+                close()
+
+        def save(widget, **kwargs):
+            wrong = mistakes()
+            for _section, said, text in wrong:
+                said.text = self._wrap(text)
+            if wrong:  # stays open on the first list with a mistake, saying what's wrong; nothing is saved yet
+                show(wrong[0][0])
+                return
+            if not apply():  # the networks file couldn't be written: nothing is saved yet
+                networks_said.text = self._wrap(self.status.text)
+                show(settingsview.NETWORKS)
+                return
+            leave()
+
+        def closed():  # from the title bar: like Cancel, nothing is saved
+            self.close_settings = self.networks = None
+            self.settings_pages = []
+
+        finish = toga.Box(style=Pack(direction=ROW, gap=8), children=[
+            toga.Box(style=Pack(flex=1)), toga.Button(_("Cancel"), on_press=lambda widget, **kwargs: leave()),
+            toga.Button(_("Save"), on_press=save)])
+        # The list is as wide as its longest name needs in bold ("Credenciales guardadas"), the window with it
+        listed = max(180, round(8.5 * max(i18n.width(button.text) for button in buttons.values())) + 40)
+        size = (620 + listed, 560)
+        # A short screen (or one at 150%) can't show it all: the sections scroll, Cancel and Save stay in view.
+        content = self._fit_content(size, [
+            toga.Box(style=Pack(direction=ROW, flex=1, gap=16), children=[
+                toga.Box(style=Pack(direction=COLUMN, width=listed, gap=4), children=list(buttons.values())), pane]),
+            finish])
+        self.settings_pages = list(pages.values())  # (painted with the rest while they don't show: _paint_roots)
+        show(next(iter(pages)))  # (before the window is made, so it's sized for the first section)
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
 
     def _offers_setting(self, key) -> bool:
         """Whether Settings shows this switch: not one for what this platform doesn't do."""
-        return {"check_app_updates": self.caps["updates"], "keep_addresses": self.caps["aliases"]}.get(key, True)
+        return settingsview.offers(key, self.caps)
 
     def _launch_checks(self):
         if self.caps["updates"]:
