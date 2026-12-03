@@ -13,6 +13,27 @@ and known issues.
   whose status changed level, after Rescan device say, stopped the list being brought up to date,
   with "'Icon' object has no attribute 'path'" in the Log. The installers carry Toga 0.5.7 and
   weren't affected.
+- **A page for each device, beside the list** (Mac, Windows and Linux; phones are as before). It
+  takes the place of the Details and Packets tabs that 2.0.0 put there.
+  - **At the top, always in view**: the device's status dot and name, its model, what it is and
+    who makes it ("Rocket Prism 5AC · airMAX AC access point · Ubiquiti"), its address and MAC,
+    and the buttons used most: Open Web UI, SSH…, Ping, Rescan and Note…. They do what the
+    right-click menu does, and are greyed out when the menu's are.
+  - **Overview**: what's wrong in a sentence ("5 issues: 1 CVE, 2 warnings, 2 notices.") with the
+    most serious issue under it and Show all for the rest, or "No issues found". Then a card
+    each, where the device has something for it, for its firmware (the version, "↑ 8.7.25" when
+    a newer release is out, and Update…), its network (VLAN, how it was seen, Ethernet speed and
+    duplex, latency, uptime, open ports), its radio, each radio link (signal, SNR and CINR, and
+    the capacity beside what was expected, with a bar) and its note. Everything else Details
+    showed is under More details: nothing was dropped.
+  - **Issues**: each finding by itself, the most serious first, with its tag coloured by how
+    serious it is. The count is on the tab ("Issues (5)"). A CVE's name opens its NVD page.
+  - **Tools**: everything the right-click menu offers, as buttons under Connect, Diagnose, Firmware
+    and config, and Record, named and greyed out exactly as the menu has them.
+  - **Packets**: the decoded packets, as before.
+  - The page follows the selected device and keeps its tab and place as a scan or a tool changes
+    what it shows. Its text wraps to the pane's width, narrow or wide, and can be selected and
+    copied. It turns light and dark with the app.
 
 ## 2.0.0 (2026-11-26)
 

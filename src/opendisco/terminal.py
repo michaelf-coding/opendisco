@@ -545,6 +545,7 @@ class TerminalPane:
         self.pumping = False
         self.on_close = on_close
         self.dark = dark  # the page's look: dark as a terminal usually is, or light with the app (set_theme)
+        self.device = None  # the device show_device last showed for
         self.view = toga.WebView(style=Pack(flex=1))
         self.view.set_content("https://terminal.invalid/", page_html(dark))
         self.choice = toga.Selection(items=[], on_change=self._chosen, style=Pack(width=360))
@@ -586,7 +587,12 @@ class TerminalPane:
             self._show(session)
 
     def show_device(self, device_key: str, label: str) -> None:
-        """Show the device's latest session, or say it has none (the others keep running)."""
+        """Show the device's latest session, or say it has none (the others keep running). Asked
+        again for the device it last showed for (its row in the list was replaced under the
+        selection), it leaves what shows alone: a session picked since stays."""
+        if device_key == self.device:
+            return
+        self.device = device_key
         session = next((self.sessions[sid] for sid in reversed(self.order)
                         if self.sessions[sid].device_key == device_key), None)
         if session:
