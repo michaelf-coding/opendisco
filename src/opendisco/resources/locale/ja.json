@@ -1686,5 +1686,9 @@
  "Hide the drawer": "下部パネルを隠す",
  "Hide the device pane": "デバイスパネルを隠す",
  "Show the drawer": "下部パネルを表示",
- "Show the device pane": "デバイスパネルを表示"
+ "Show the device pane": "デバイスパネルを表示",
+ "Check for Default Login": "初期ログインを確認",
+ "Use credentials": "認証情報を使う",
+ "None": "なし",
+ "Save credentials for devices (by MAC)": "デバイスの認証情報を保存 (MAC ごと)"
 }

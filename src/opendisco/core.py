@@ -5248,15 +5248,19 @@ def web_url(d: Device, fallback: bool = False) -> str:
     return f"https://{d.ip}/" if fallback else ""
 
 
-def render_details(d: Device) -> str:
-    title = "  ".join(x for x in (d.ip, d.mac or "", d.model) if x)
-    out = [Style.bold(f"== {title} " + "=" * max(4, 74 - len(title)))]
+def detail_fields(d: Device) -> list:
+    """Details' rows, top to bottom, as (key, label, value): the label and the value as Details
+    shows them, in the app's language, and a key that says what the row is (a discovery field's
+    own, "seen_via", "open_ports"...), the same for the lines a row runs on over (their label is
+    ""). Details prints them (render_details); the desktops' device page sorts them into its
+    cards by their keys, so the two can't differ in what they show."""
+    out = []
 
-    def row(label, value):  # padded by display width: a Japanese character takes two columns
-        out.append(f"  {label}{' ' * max(0, 22 - i18n.width(label))} {value}")
+    def row(key, label, value):
+        out.append((key, label, value))
 
     for n, line in enumerate(d.note.splitlines()):
-        row(_("Note") if n == 0 else "", line)
+        row("note", _("Note") if n == 0 else "", line)
     for spec in TLV.values():
         key = spec[0]
         value = d.info.get(key)
@@ -5264,71 +5268,71 @@ def render_details(d: Device) -> str:
             continue
         if isinstance(value, list):
             for n, v in enumerate(value):
-                row(_(spec[1]) if n == 0 else "", _fmt_value(key, v))
+                row(key, _(spec[1]) if n == 0 else "", _fmt_value(key, v))
         else:
-            row(_(spec[1]), _fmt_value(key, value))
+            row(key, _(spec[1]), _fmt_value(key, value))
     if len(d.ips) > 1:
-        row(_("All IPs"), ", ".join(d.ips))
+        row("all_ips", _("All IPs"), ", ".join(d.ips))
     if d.other_macs:
-        row(_("Other MACs"), ", ".join(sorted(d.other_macs)))
-    row(_("Seen via"), ", ".join(v for v in VIA_ORDER if v in d.via))
+        row("other_macs", _("Other MACs"), ", ".join(sorted(d.other_macs)))
+    row("seen_via", _("Seen via"), ", ".join(v for v in VIA_ORDER if v in d.via))
     if d.vlan is not None:
         how = (tr("tagged, on {interface}", interface=d.vlan_parent) if d.vlan
                else tr("untagged on {interface}", interface=d.vlan_parent))
-        row("VLAN", f"{d.vlan_label} ({how})")
+        row("vlan", "VLAN", f"{d.vlan_label} ({how})")
     if d.seen_on:
-        row(_("Answered on"), ", ".join(sorted(d.seen_on)))
+        row("answered_on", _("Answered on"), ", ".join(sorted(d.seen_on)))
     if d.found_by:
-        row(_("Found through"), f"{d.found_by.get('ip', '?')}"
+        row("found_through", _("Found through"), f"{d.found_by.get('ip', '?')}"
             + (f" ({_(d.found_by['how'])})" if d.found_by.get("how") else ""))
     if d.lldp:
         bits = [d.lldp.get(k) for k in ("system", "description") if d.lldp.get(k)]
         if d.lldp.get("mgmt_ip"):
             bits.append(tr("mgmt {ip}", ip=d.lldp["mgmt_ip"]))
-        row("LLDP", "  ".join(bits) or _("(announced, no identity)"))
+        row("lldp", "LLDP", "  ".join(bits) or _("(announced, no identity)"))
     if d.alias:
         a = d.alias
-        row(_("Reached via alias"), tr("{alias}/{prefix} on {interface}", alias=a["alias"], prefix=a["prefix"],
+        row("alias", _("Reached via alias"), tr("{alias}/{prefix} on {interface}", alias=a["alias"], prefix=a["prefix"],
                                        interface=a["interface"])
             + ("  " + _("(also answered without it)") if d.direct else ""))
     if d.protocols:
         n = d.ubnt_packets
-        row(_("UBNT protocol"), ", ".join(sorted(d.protocols)) + "  "
+        row("protocol", _("UBNT protocol"), ", ".join(sorted(d.protocols)) + "  "
             + (tr("({count} packet)", count=n) if n == 1 else tr("({count} packets)", count=n)))
     if d.mac:
-        row(_("Vendor (MAC)"), vendor_of(d.mac) or _("not in the built-in lists"))
+        row("mac_vendor", _("Vendor (MAC)"), vendor_of(d.mac) or _("not in the built-in lists"))
     if d.mdns:
         if d.mdns.get("hostnames"):
-            row(_("mDNS hostnames"), ", ".join(d.mdns["hostnames"]))
+            row("mdns", _("mDNS hostnames"), ", ".join(d.mdns["hostnames"]))
         if d.mdns.get("services"):
-            row(_("mDNS services"), ", ".join(d.mdns["services"]))
+            row("mdns", _("mDNS services"), ", ".join(d.mdns["services"]))
         for inst, txt in list(d.mdns.get("txt", {}).items())[:6]:
-            row(_("mDNS TXT"), f"{inst}: {' '.join(txt)[:120]}")
+            row("mdns", _("mDNS TXT"), f"{inst}: {' '.join(txt)[:120]}")
     if d.ssdp:
         desc = " / ".join(d.ssdp[k] for k in ("friendlyName", "manufacturer", "modelName", "modelDescription")
                           if d.ssdp.get(k))
         if desc:
-            row("SSDP", desc)
+            row("ssdp", "SSDP", desc)
         if d.ssdp.get("server"):
-            row(_("SSDP server"), d.ssdp["server"])
+            row("ssdp", _("SSDP server"), d.ssdp["server"])
     if d.api:
         s = d.system
         hw = s.get("hardware") if isinstance(s.get("hardware"), dict) else {}
         bits = [f"{k}={v}" for k, v in (("name", s.get("name")), ("hardware", hw.get("shortname")),
                                         ("isSetup", s.get("isSetup")), ("mac", s.get("mac"))) if v is not None]
         if bits:
-            row(_("Console API"), "  ".join(bits))
+            row("console", _("Console API"), "  ".join(bits))
         if d.api.get("apps"):
-            row(_("Console apps"), ", ".join(d.api["apps"]))
+            row("console", _("Console apps"), ", ".join(d.api["apps"]))
     for kind, label in (("http", N_("HTTP port")), ("https", N_("HTTPS port")), ("ssh", N_("SSH port"))):
         said = d.said_ports(kind)
         if said:
-            row(_(label), "; ".join(f"{port} ({_(PORT_SOURCES[source])})" for source, port in said.items()))
+            row(f"port_{kind}", _(label), "; ".join(f"{port} ({_(PORT_SOURCES[source])})" for source, port in said.items()))
     if d.ports is not None:
         if not d.ports:
-            row(_("Open TCP ports"), _("none"))
+            row("open_ports", _("Open TCP ports"), _("none"))
         for n, p in enumerate(d.ports):
-            row(_("Open TCP ports") if n == 0 else "",
+            row("open_ports", _("Open TCP ports") if n == 0 else "",
                 f"{p:<5} {d.services.get(p, ''):<6} {d.service_info.get(p, '')}".rstrip())
     if d.port_search:
         ps = d.port_search
@@ -5336,27 +5340,36 @@ def render_details(d: Device) -> str:
         why = (" " + _("(stopped)") if ps.get("stopped") else
                " " + tr("(stopped once {service} turned up)", service=_(SERVICE_NAMES[ps["for"]]))
                if ps["checked"] < 65535 else "")
-        row(_("Port search"), f"{what}{why}, {time.strftime('%H:%M', time.localtime(ps['at']))}")
+        row("port_search", _("Port search"), f"{what}{why}, {time.strftime('%H:%M', time.localtime(ps['at']))}")
     url = web_url(d)
     if url:
-        row(_("Web UI URL"), url)
+        row("web_url", _("Web UI URL"), url)
     if d.unknown_tlvs:
         for n, (t, v) in enumerate(sorted(d.unknown_tlvs.items())):
-            row(_("Unknown TLVs") if n == 0 else "", f"{t} = {v[:64]}{'...' if len(v) > 64 else ''}")
+            row("unknown_tlvs", _("Unknown TLVs") if n == 0 else "", f"{t} = {v[:64]}{'...' if len(v) > 64 else ''}")
     for label, text in health.detail_rows(d):  # its labels stay English, for the Site Report to find
-        row(_(label), text)
+        row({"Latest firmware": "latest_firmware", "Latency": "latency"}.get(label, "health"), _(label), text)
     for label, text in linkhealth.detail_rows(d):
-        row(label, text)
+        row("link", label, text)
     for label, text in ethlink.detail_rows(d):
-        row(label, text)
+        row("ethernet", label, text)
+    if d.cves is None:  # (the CVEs it does have aren't rows: Details lists them under these, a line each)
+        if d.ubnt_packets:
+            row("cves", _("Known CVEs"), _("not checked: the CVE list doesn't cover this model or firmware"))
+    elif not d.cves:
+        row("cves", _("Known CVEs"), tr("none in the {list} (no match isn't proof it's safe)", list=vulns.list_label()))
+    return out
+
+
+def render_details(d: Device) -> str:
+    title = "  ".join(x for x in (d.ip, d.mac or "", d.model) if x)
+    out = [Style.bold(f"== {title} " + "=" * max(4, 74 - len(title)))]
+    for _key, label, value in detail_fields(d):  # padded by display width: a Japanese character takes two columns
+        out.append(f"  {label}{' ' * max(0, 22 - i18n.width(label))} {value}")
     if d.cves:
         out.append("  " + tr("Known CVEs ({count}, from the {list}):", count=len(d.cves), list=vulns.list_label()))
         for m, line in zip(d.cves, vulns.detail_lines(d.cves)):
             out.append(f"    {Style.level(line[:16], vulns.LEVELS.get(m.cve.get('severity'), 'warn'))}{line[16:]}")
-    elif d.cves is not None:
-        row(_("Known CVEs"), tr("none in the {list} (no match isn't proof it's safe)", list=vulns.list_label()))
-    elif d.ubnt_packets:
-        row(_("Known CVEs"), _("not checked: the CVE list doesn't cover this model or firmware"))
     if d.issues:
         out.append("  " + _("Diagnostics:"))
         for level, tag, msg in d.issues:
