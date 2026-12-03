@@ -16,7 +16,7 @@ from opendisco import core, i18n, toolframe  # noqa: E402
 from opendisco.toolframe import DOING, DONE, FAILED, TODO  # noqa: E402
 
 JOBS = {"firmware": toolframe.FIRMWARE, "reboot": toolframe.REBOOT, "upload": toolframe.UPLOAD,
-        "new login": toolframe.NEW_LOGIN}
+        "new login": toolframe.NEW_LOGIN, "new login renamed": toolframe.NEW_LOGIN_RENAMED}
 
 
 def device(mac="aa:bb:cc:00:00:01", ip="192.0.2.10", **info):
@@ -113,6 +113,15 @@ class Steps(unittest.TestCase):
         self.assertEqual(toolframe.step_of(toolframe.UPLOAD, "Saving it to flash…"), "write")
         self.assertEqual(toolframe.step_of(toolframe.NEW_LOGIN, "Logging in with the new login…"), "login")
 
+    def test_edgeos_rename_deleting_the_old_login_is_its_own_step_and_its_commit_stays_there(self):
+        steps = toolframe.NEW_LOGIN_RENAMED
+        at = toolframe.advance(steps, "login", "Deleting the old login ubnt, logged in as admin…")
+        self.assertEqual(at, "delete")
+        self.assertEqual(toolframe.advance(steps, at, "Committing and saving it…"), "delete")
+
+    def test_a_percent_just_under_100_isnt_shown_as_100(self):
+        self.assertEqual(toolframe.status_text("Copying…", 99.7), "Copying… 99%")
+
     def test_a_report_the_list_does_not_know(self):
         for text in ("", None, "Back after 95 s.", "The device rejected the firmware file.", "Cancelling…",
                      "Restarting it… and more", "x Restarting it…"):
@@ -124,11 +133,11 @@ class Steps(unittest.TestCase):
             for job, steps in JOBS.items():
                 for key, _name, reports in steps:
                     for template in reports:
-                        said = i18n.tr(template, version="8.7.25", checksum="0123456789abcdef", path="/tmp/fw.bin",
-                                       seconds=12, image="v3.0.1", backup="v2.0.9", date="2026-11-26", error="timed out")
-                        self.assertNotEqual(said, template.format(
-                            version="8.7.25", checksum="0123456789abcdef", path="/tmp/fw.bin", seconds=12,
-                            image="v3.0.1", backup="v2.0.9", date="2026-11-26", error="timed out"),
+                        values = dict(version="8.7.25", checksum="0123456789abcdef", path="/tmp/fw.bin", seconds=12,
+                                      image="v3.0.1", backup="v2.0.9", date="2026-11-26", error="timed out",
+                                      old="ubnt", new="admin")
+                        said = i18n.tr(template, **values)
+                        self.assertNotEqual(said, template.format(**values),
                             f"{code}: not translated: {template}")
                         self.assertEqual(toolframe.step_of(steps, said), key, (code, job, said))
                         self.assertEqual(toolframe.step_of(steps, said + " 7s"), key, (code, job, said))

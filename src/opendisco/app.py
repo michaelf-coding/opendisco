@@ -285,6 +285,7 @@ class OpenDiscoApp(toga.App):
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
+        self.settings_pages = []  # Settings' sections while it's open: painted too, shown or not (_paint_roots)
         self.system_dark = False
         self.theme_look = None  # Linux: the look a theme fixes, dark or light (_theme_look)
         self.look_picker = None  # Settings' Appearance list, while Settings is open
@@ -1417,6 +1418,9 @@ class OpenDiscoApp(toga.App):
         except Exception:
             self._append_log("Couldn't switch between light and dark:\n" + traceback.format_exc(), False)
         self.dark = self.painted if platform in PAINTS_APPEARANCE else self._wants_dark()
+        if platform not in PAINTS_APPEARANCE:
+            for root in self._paint_roots():
+                self._own_colours(root, self.dark)
         # the bar's button, a sun or a moon: the look it switches to, named when hovered over
         self.theme_button.text = "☀" if self.dark else "☾"
         self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
@@ -1463,6 +1467,7 @@ class OpenDiscoApp(toga.App):
         doesn't use, the main content behind the terms of use)."""
         held = [getattr(self, name, None) for name in ("main_content", "table", "start_screen", "aliases",
                                                        "discovered", "deep", "listen", "listen_label")]
+        held += getattr(self, "settings_pages", [])  # Settings' sections not shown at the moment
         contents = [window.content for window in self.windows if not window.closed]
         return [widget for widget in [*contents, *held] if widget is not None]
 
@@ -1470,7 +1475,10 @@ class OpenDiscoApp(toga.App):
         for widget in mainview.widgets(root):
             kind = type(widget).__name__
             # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
-            if kind in DARK_SKIPPED or getattr(widget, "own_colours", False):
+            own = getattr(widget, "own_colours", False)
+            if isinstance(own, dict):
+                self._set_own_colours(widget, own, dark)
+            if kind in DARK_SKIPPED or own:
                 continue
             if not dark:  # the system's own again (the app sets no colours anywhere else)
                 del widget.style.background_color
@@ -1480,6 +1488,22 @@ class OpenDiscoApp(toga.App):
                 if kind != "Label":  # (a label shows what's behind it)
                     widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
                                                      DARK["button"] if kind == "Button" else DARK["window"])
+
+    @staticmethod
+    def _set_own_colours(widget, colours: dict, dark: bool) -> None:
+        background, text = colours[dark]
+        if background:
+            widget.style.background_color = background
+        if text:
+            widget.style.color = text
+
+    def _own_colours(self, root, dark: bool) -> None:
+        """Where the app doesn't paint (macOS, Linux: the system turns the rest), the widgets with
+        colours of their own for light and dark (a tool window's warning band) turn with the look."""
+        for widget in mainview.widgets(root):
+            own = getattr(widget, "own_colours", False)
+            if isinstance(own, dict):
+                self._set_own_colours(widget, own, dark)
 
     def _paint_native(self, dark: bool):
         """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
@@ -3760,15 +3784,12 @@ class OpenDiscoApp(toga.App):
         Save, which checks the two lists first and then applies what was changed in every section
         at once; Cancel leaves everything as it was. Saved logins is the exception, as it always
         was: its list is kept as it's edited, each change through its own window. Closed from the
-        title bar, what can be saved is, as before."""
+        title bar, it's as Cancel: nothing is saved."""
         from opendisco import devicegui
         changes = {}  # settings.json's key -> what Save puts there (only what was changed here)
         parts = {}  # settingsview's name for a thing offered -> its widgets, top to bottom
         row = Pack(direction=ROW, align_items="center", gap=8)
         heading, small = Pack(font_weight="bold", margin_top=6), Pack(font_size=10)
-
-        def offers(name) -> bool:
-            return settingsview.offers(name, self.caps)
 
         # General: the language (from the next start: the windows and menus are made in it at
         # startup), light or dark, and the checks made when opening
@@ -3798,7 +3819,7 @@ class OpenDiscoApp(toga.App):
         self.look_picker = look  # (the bar's button changes it too: _apply_appearance)
         parts["appearance"] = [toga.Box(style=row, children=[toga.Label(_("Appearance")), look])]
         for key, text in SETTINGS.items():  # the switches: when opening (General), during scans (Scanning)
-            if offers(key):
+            if self._offers_setting(key):
                 parts[key] = [toga.Switch(_(text), value=self.settings.get(key, True),
                                           on_change=lambda widget, key=key, **kwargs:
                                           changes.__setitem__(key, widget.value))]
@@ -3822,7 +3843,7 @@ class OpenDiscoApp(toga.App):
                                      "per scan.", limit=records.SWEEP_LIMIT,
                                      seconds=records.sweep_seconds(records.SWEEP_LIMIT), unit=records.SECONDS))),
             sweep, toga.Box(style=row, children=[sweep_said])]
-        if offers("subnets_per_vlan"):
+        if self._offers_setting("subnets_per_vlan"):
             subnets = toga.NumberInput(min=1, max=64, step=1, value=self._subnets_per_vlan(),
                                        style=Pack() if self.caps["platform"] == "linux" else Pack(width=70))
 
@@ -3839,7 +3860,7 @@ class OpenDiscoApp(toga.App):
                                         "temporary address. More finds more, but each one adds a few seconds.")))]
 
         # Networks: the list Probe listed networks goes through (its own file, not settings.json)
-        if offers("networks"):
+        if self._offers_setting("networks"):
             self.networks = toga.MultilineTextInput(value=self.networks_path.read_text(encoding="utf-8"),
                                                     style=Pack(flex=1, font_family="monospace", font_size=11))
             opened["networks"] = self.networks.value
@@ -3852,7 +3873,7 @@ class OpenDiscoApp(toga.App):
                     networks_said, toga.Button(_("Restore defaults"), on_press=self.on_reset_networks)])]
 
         parts["saved_logins"] = [devicegui.saved_logins_section(self)]  # (saves itself, as it's edited)
-        if offers("update_status"):
+        if self._offers_setting("update_status"):
             parts["update_status"] = [toga.Label(self._update_summary(), style=small)]
 
         # The sections on the left, the chosen one beside them
@@ -3864,7 +3885,9 @@ class OpenDiscoApp(toga.App):
                 button.style.font_weight = "bold" if name == section else "normal"
             pane.clear()
             pane.add(pages[section])
-            self._repaint()
+            window = getattr(self.close_settings, "window", None)
+            if window is not None:  # macOS: room for the section now shown
+                self._fit_window(window)
 
         for section, title, shown in settingsview.offered(self.caps, SETTINGS):
             pages[section] = toga.Box(style=Pack(direction=COLUMN, flex=1, gap=8),
@@ -3885,30 +3908,24 @@ class OpenDiscoApp(toga.App):
                     found.append((settingsview.NETWORKS, networks_said, wrong))
             return found
 
-        def apply(skip=()) -> bool:
+        def apply() -> bool:
             """Every section's changes at once: the changed settings into settings.json, the
-            networks file, the look. (skip: the sections whose list can't be used.) False when the
-            networks file couldn't be written."""
-            ok = True
-            if sweep.value != opened["sweep"] and settingsview.SCANNING not in skip:
+            networks file, the look. False when the networks file couldn't be written."""
+            if self.networks is not None and self.networks.value != opened["networks"]:
+                if not self.on_save_networks():  # first: if it can't be written, nothing else is saved yet
+                    return False
+            if sweep.value != opened["sweep"]:
                 changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
-                opened["sweep"] = sweep.value
             turns = mainview.APPEARANCE_KEY in changes
             if changes:
                 self.settings.update(changes)
                 self._save_settings()
-                changes.clear()
-            if (self.networks is not None and self.networks.value != opened["networks"]
-                    and settingsview.NETWORKS not in skip):
-                ok = self.on_save_networks()
-                if ok:
-                    opened["networks"] = self.networks.value
             if turns:
                 self._apply_appearance()
-            return ok
+            return True
 
         def leave():
-            close, self.close_settings, self.networks = self.close_settings, None, None
+            close, self.close_settings, self.networks, self.settings_pages = self.close_settings, None, None, []
             if close:
                 close()
 
@@ -3919,17 +3936,15 @@ class OpenDiscoApp(toga.App):
             if wrong:  # stays open on the first list with a mistake, saying what's wrong; nothing is saved yet
                 show(wrong[0][0])
                 return
-            if not apply():  # the networks file couldn't be written: the rest is saved
+            if not apply():  # the networks file couldn't be written: nothing is saved yet
                 networks_said.text = self._wrap(self.status.text)
                 show(settingsview.NETWORKS)
                 return
             leave()
 
-        def closed():  # from the title bar: what can be saved is
-            wrong = mistakes()
-            if not apply({section for section, _said, _text in wrong}) or wrong:
-                self.status.text = _("Settings: a list with a mistake wasn't saved.")
+        def closed():  # from the title bar: like Cancel, nothing is saved
             self.close_settings = self.networks = None
+            self.settings_pages = []
 
         finish = toga.Box(style=Pack(direction=ROW, gap=8), children=[
             toga.Box(style=Pack(flex=1)), toga.Button(_("Cancel"), on_press=lambda widget, **kwargs: leave()),
@@ -3942,8 +3957,9 @@ class OpenDiscoApp(toga.App):
             toga.Box(style=Pack(direction=ROW, flex=1, gap=16), children=[
                 toga.Box(style=Pack(direction=COLUMN, width=listed, gap=4), children=list(buttons.values())), pane]),
             finish])
+        self.settings_pages = list(pages.values())  # (painted with the rest while they don't show: _paint_roots)
+        show(next(iter(pages)))  # (before the window is made, so it's sized for the first section)
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
-        show(next(iter(pages)))
 
     def _offers_setting(self, key) -> bool:
         """Whether Settings shows this switch: not one for what this platform doesn't do."""

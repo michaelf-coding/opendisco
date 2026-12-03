@@ -15,6 +15,7 @@ Nothing here needs a window, so the tests cover it without one:
 """
 from __future__ import annotations
 
+import functools
 import re
 
 from opendisco import devicepage, i18n
@@ -90,14 +91,23 @@ NEW_LOGIN = (
                                      N_("Committing and saving it…"))),
     ("login", N_("Log in with the new login"), (N_("Logging in with the new login…"),)),
 )
+# EdgeOS, to a new name: the old login is deleted afterwards, logged in as the new one (change_edgeos_login)
+NEW_LOGIN_RENAMED = NEW_LOGIN + (
+    ("delete", N_("Delete the old login"), (N_("Deleting the old login {old}, logged in as {new}…"),)),
+)
 
 
 def _matches(template: str, text: str) -> bool:
     """Whether a report is this text of the tools', in the app's language: the same words around
     whatever fills its {values}, with or without seconds counted at its end ("… 12s")."""
-    parts = re.split(r"\{[^{}]*\}", _(template))
-    pattern = ".*?".join(re.escape(part) for part in parts)
-    return re.fullmatch(pattern + r"(?:\s*\d+\s*s)?", text.strip(), re.S) is not None
+    return _pattern(_(template)).fullmatch(text.strip()) is not None
+
+
+@functools.lru_cache(maxsize=256)
+def _pattern(translated: str) -> re.Pattern:
+    """A report's words as a pattern, made once for each text (reports come often during a job)."""
+    parts = re.split(r"\{[^{}]*\}", translated)
+    return re.compile(".*?".join(re.escape(part) for part in parts) + r"(?:\s*\d+\s*s)?", re.S)
 
 
 def step_of(steps, text) -> str | None:
@@ -153,4 +163,4 @@ def status_text(text: str, percent=None) -> str:
     text = (text or "").strip()
     if percent is None or not text or not 0 <= percent < 100:
         return text
-    return f"{text} {percent:.0f}%"
+    return f"{text} {int(percent)}%"  # (not rounded: 99.7 isn't done)

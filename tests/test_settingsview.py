@@ -277,15 +277,16 @@ out["cancel"] = {"closed": window.closed, "saved same": saved() == before,
                  "in memory": [app.settings.get("keep_addresses", True), app.settings.get("appearance"),
                                app.settings.get("sweep_subnets")]}
 
-# closed from the title bar: what can be saved is, and the main window says what wasn't
+# closed from the title bar: as Cancel, nothing is saved
+before = saved()
 window = settings_window()
 choose(window, 1)
 of_kind(window.content, "Switch")[1].value = False
 of_kind(window.content, "MultilineTextInput")[0].value = "not a subnet\n"
 window._impl.simulate_close()
 after = saved()
-out["title bar"] = {"keep_addresses": after.get("keep_addresses"), "sweep_subnets": after.get("sweep_subnets"),
-                    "status": app.status.text, "open": app.close_settings is None}
+out["title bar"] = {"saved same": after == before, "in memory": app.settings.get("keep_addresses", True),
+                    "open": app.close_settings is None}
 
 # one more switch than the list knows: it shows, in General
 appmod.SETTINGS["a_new_switch"] = "A new switch"
@@ -373,11 +374,10 @@ class TheDesktopWindow(unittest.TestCase):
         self.assertTrue(cancel["saved same"])
         self.assertEqual(cancel["in memory"], [True, "dark", ["10.20.0.0/24"]])
 
-    def test_closed_from_the_title_bar_what_can_be_saved_is(self):
+    def test_closed_from_the_title_bar_nothing_is_saved(self):
         closed = self.out["title bar"]
-        self.assertIs(closed["keep_addresses"], False)
-        self.assertEqual(closed["sweep_subnets"], ["10.20.0.0/24"])
-        self.assertEqual(closed["status"], "Settings: a list with a mistake wasn't saved.")
+        self.assertTrue(closed["saved same"])
+        self.assertIs(closed["in memory"], True)
         self.assertTrue(closed["open"])
 
     def test_a_switch_the_list_does_not_know_still_shows(self):
