@@ -1256,6 +1256,7 @@ class OpenDiscoApp(toga.App):
                 share = impl.native.get_position() / length
             elif platform == "windows":
                 share = impl.get_position()
+                length = impl.native.Width if across else impl.native.Height  # (for the 2-pixel rule)
             elif platform == "macos":
                 first, whole = impl.sub_containers[0].native.frame.size, impl.native.frame.size
                 length = whole.width if across else whole.height
@@ -1265,11 +1266,6 @@ class OpenDiscoApp(toga.App):
         except Exception:
             return None
         return (float(share), float(length) if length else None) if 0 < share < 1 else None
-
-    def _split_share(self, split):
-        """The share alone (None when it can't be told)."""
-        place = self._split_place(split)
-        return place[0] if place else None
 
     @property
     def panes(self) -> dict:
@@ -1439,9 +1435,8 @@ class OpenDiscoApp(toga.App):
         """Windows: the app's own dark colours (DARK) on its own widgets, through Toga's styles:
         windows' and boxes' backgrounds, labels, buttons, text boxes, the device list and the
         drawer's text panes (the device page and the Terminal turn by themselves: set_theme); and
-        back to the system's. With them, where Windows has a
-        way: a dark title bar, dark scroll bars on the lists and text panes, and the menu bar's
-        colours (_paint_native). If the painting fails part-way, the light look is put back.
+        back to the system's. With them, where Windows has a way: a dark title bar, dark scroll
+        bars on the lists and text panes, and the menu bar's colours (_paint_native). If the painting fails part-way, the light look is put back.
         Until dark is first painted nothing is touched, natively either: the light look is the
         one Windows gives, as before there was a dark one."""
         if not dark and not self.ever_painted:
