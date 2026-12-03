@@ -9,7 +9,7 @@ This summary is a plain-English overview only. It does not replace the full Term
 - OpenDisco's source code is free and open source. OpenDisco is provided "as is", with no warranty of any kind, to the extent the law allows.
 - OpenDisco scans networks, logs into devices and changes them: it updates firmware, edits, uploads and restores configs, changes logins and reboots devices. Any of that can brick a radio, cut off a remote site or take subscribers offline. The User accepts all of that risk.
 - Its device tools have been tested only on simulated devices, not yet on real equipment.
-- Nekobyte-Coding, Michael Froehlke and the project's contributors are not responsible for any bricked or damaged equipment, outage, lost revenue, tower climb or other loss, to the fullest extent the law allows, and the User agrees not to hold them liable for it.
+- michaelf-coding, Michael Froehlke and the project's contributors are not responsible for any bricked or damaged equipment, outage, lost revenue, tower climb or other loss, to the fullest extent the law allows, and the User agrees not to hold them liable for it.
 - The User will use OpenDisco lawfully, never maliciously, and only on networks and devices the User owns or is expressly authorized to scan and administer.
 - If anyone makes a claim against those people because of the User's use of OpenDisco, the User covers it.
 - Anyone who does not agree must not use OpenDisco.
@@ -18,15 +18,15 @@ This summary is a plain-English overview only. It does not replace the full Term
 
 In these Terms:
 
-- "OpenDisco" means OpenDisco: Open Discovery Tool for Ubiquiti Devices, the software published at github.com/Nekobyte-Coding/opendisco, in every version and form distributed by Nekobyte-Coding, including its installers, packages and apps, the command-line tool included in them, its updates, its documentation and the CVE list published with it, and also any other copy of it on which the User accepts these Terms.
+- "OpenDisco" means OpenDisco: Open Discovery Tool for Ubiquiti Devices, the software published at github.com/michaelf-coding/opendisco, in every version and form distributed by michaelf-coding, including its installers, packages and apps, the command-line tool included in them, its updates, its documentation and the CVE list published with it, and also any other copy of it on which the User accepts these Terms.
 - "Third-Party Content" means firmware, security advisories, vulnerability data and other content that OpenDisco fetches from third parties. It is not part of OpenDisco.
 - "The User" means the person using OpenDisco and any organization on whose behalf they use it.
-- "The Protected Parties" means Nekobyte-Coding (the GitHub account that publishes OpenDisco), Michael Froehlke (its author and copyright holder), and the project's contributors. The protection these Terms give them extends to their heirs, successors and assigns.
+- "The Protected Parties" means michaelf-coding (the GitHub account that publishes OpenDisco), Michael Froehlke (its author and copyright holder), and the project's contributors. The protection these Terms give them extends to their heirs, successors and assigns.
 - "The Component Authors" means the authors and contributors of the third-party software components included in OpenDisco, as listed in its third-party notices (shown in the app as "Open-source licenses").
 - "Equipment" includes any radio, antenna, router, switch, access point, console, computer, phone or other device, and its firmware, configuration and data.
 - "Including" means including without limitation.
 
-These Terms are an agreement between the User and Michael Froehlke, who publishes OpenDisco through the Nekobyte-Coding account.
+These Terms are an agreement between the User and Michael Froehlke, who publishes OpenDisco through the michaelf-coding account.
 
 ## 2. Acceptance
 
@@ -40,7 +40,7 @@ Accepting in any of these ways has the same effect as signing a written agreemen
 
 OpenDisco's source code is open source under the Apache License, Version 2.0, set out in its LICENSE file. OpenDisco also includes third-party components under their own open-source licenses, listed in its third-party notices, which also say where each component's source code can be obtained.
 
-These Terms are the terms for using OpenDisco as built and distributed by Nekobyte-Coding: the installers, packages and apps on the repository's Releases page, the app's built-in updates, and any app store listing. They also apply to any other copy of OpenDisco on which the User accepts them.
+These Terms are the terms for using OpenDisco as built and distributed by michaelf-coding: the installers, packages and apps on the repository's Releases page, the app's built-in updates, and any app store listing. They also apply to any other copy of OpenDisco on which the User accepts them.
 
 Nothing in these Terms restricts, amends or takes away any right that the Apache License or a component's license grants, including any right to obtain the source code, to copy, modify or distribute it, or to modify a component and reverse engineer OpenDisco to debug that modification. Where these Terms conflict with one of those licenses about a right that license grants, that license controls for that right only, and the rest of these Terms still applies. Anyone who redistributes a component must follow that component's license.
 
@@ -48,7 +48,7 @@ The User's agreements in these Terms, including those in sections 5 to 10, are c
 
 Sections 7 (Disclaimer of Warranty) and 8 (Limitation of Liability) of the Apache License already provide OpenDisco on an "AS IS" basis and exclude the contributors' liability. These Terms are consistent with those sections, and add the User's own agreements about risk, lawful use, indemnity and release.
 
-If a copy of OpenDisco was not built and distributed by Nekobyte-Coding, for example a copy built from source or obtained from someone else, the Protected Parties did not make or distribute that copy and are not responsible for it or for any change made to it, and these Terms still protect them.
+If a copy of OpenDisco was not built and distributed by michaelf-coding, for example a copy built from source or obtained from someone else, the Protected Parties did not make or distribute that copy and are not responsible for it or for any change made to it, and these Terms still protect them.
 
 ## 4. No warranty: OpenDisco is provided "as is"
 
@@ -199,7 +199,7 @@ Some jurisdictions do not allow certain warranties to be excluded, certain liabi
 ## 16. General
 
 - Governing law and courts: these Terms, and any dispute or claim arising out of or relating to them or to OpenDisco, are governed by the laws of the State of California, United States of America, without regard to its conflict-of-laws rules. The United Nations Convention on Contracts for the International Sale of Goods does not apply. The state and federal courts located in California have exclusive jurisdiction, and the User consents to their personal jurisdiction and to venue there. A User who is a consumer keeps the protection of the mandatory laws of the place where the User lives, and may bring proceedings in its courts, where those laws give the User that right.
-- Legal notices: legal notices to the Protected Parties must be sent privately, through the repository's private reporting form at github.com/Nekobyte-Coding/opendisco/security/advisories/new. If that form is not available, the sender may open an issue at github.com/Nekobyte-Coding/opendisco/issues asking for a private contact, without including the content of the notice.
+- Legal notices: legal notices to the Protected Parties must be sent privately, through the repository's private reporting form at github.com/michaelf-coding/opendisco/security/advisories/new. If that form is not available, the sender may open an issue at github.com/michaelf-coding/opendisco/issues asking for a private contact, without including the content of the notice.
 - Relationship: nothing in these Terms makes the User and any Protected Party partners, joint venturers, agents, or employer and employee, and no Protected Party takes part in, directs or approves any use of OpenDisco.
 - Severability: if any part of these Terms is found invalid or unenforceable, it is enforced to the maximum extent permitted. Where a court may change it to make it enforceable, it is changed only as much as needed; where a court may not, only that part is set aside. Either way, the rest of these Terms remains in full effect.
 - Survival: sections 3 to 10, 12, 13, 15, 16 and 17 continue to apply after the User stops using or removes OpenDisco, and after any later version of these Terms is accepted.

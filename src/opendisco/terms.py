@@ -30,7 +30,7 @@ PROMPT = N_('Selecting "I agree" accepts these terms, including the sections on 
 IOS_NOTE = N_("Anyone who does not agree must close OpenDisco and delete it from this device.")
 AGREE, QUIT = N_("I agree"), N_("Quit")
 ORIGINAL = N_("Show the English original")
-ONLINE = "https://github.com/Nekobyte-Coding/opendisco/blob/v{version}/TERMS.md"
+ONLINE = "https://github.com/michaelf-coding/opendisco/blob/v{version}/TERMS.md"
 # The command line, which never shows the app's window
 CLI_INTRO = "OpenDisco's terms of use must be accepted before it's used."
 CLI_WHERE = "The full terms: {path}\nOnline: {online}\n{command} --terms prints them."
