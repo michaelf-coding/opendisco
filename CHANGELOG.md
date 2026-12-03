@@ -536,7 +536,7 @@ Fixes from a review of all the code.
 ## 1.6.2 (2026-10-25)
 
 - Linux: the .deb and the .rpm name the project's homepage,
-  https://github.com/Nekobyte-Coding/opendisco, where `apt show` and `dnf info` gave "None".
+  https://github.com/michaelf-coding/opendisco, where `apt show` and `dnf info` gave "None".
   Nothing else changes; the terms of use are asked for again, as after every upgrade.
 - Linux: an AppImage (`OpenDisco-1.6.2-linux-x86_64.AppImage`), added to the release afterwards
   and built from 1.6.2's source. It brings its own Python and Toga and uses the system's GTK 3

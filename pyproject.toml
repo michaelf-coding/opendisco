@@ -14,7 +14,7 @@ url = "https://github.com/michaelf-coding/opendisco"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 author = "Michael Froehlke"
-author_email = "347150498+Nekobyte-Coding@users.noreply.github.com"
+author_email = "347150498+michaelf-coding@users.noreply.github.com"
 
 [tool.briefcase.app.opendisco]
 formal_name = "OpenDisco"

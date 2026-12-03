@@ -138,7 +138,7 @@ def release_files(signer, installer=b"new version" * 1000, extra=None, sign_with
     out[f"{TAG}/SHA256SUMS.sig"] = base64.b64encode((sign_with or signer).sign(sums)) + b"\n"
     listing = [{"tag": "v100.0.0-rc.1", "version": "100.0.0-rc.1", "prerelease": True, "assets": []},
                {"tag": TAG, "version": NEXT, "prerelease": False, "published_at": "2026-11-10T00:00:00Z",
-                "html_url": "https://git.nekohosting.moe/nekobyte-coding/opendisco/releases/tag/" + TAG,
+                "html_url": "https://github.com/michaelf-coding/opendisco/releases/tag/" + TAG,
                 "notes": "## New\n- things", "assets": [{"name": k, "size": len(v)} for k, v in files.items()]},
                {"tag": "v1.0.0", "version": "1.0.0", "prerelease": False, "assets": []}]
     out["releases.json"] = json.dumps(listing).encode()
