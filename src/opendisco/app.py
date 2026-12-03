@@ -218,6 +218,12 @@ def _fix_gtk_text_flush():
     Widget.flush_gtk_events = flush_gtk_events
 
 
+def _edge_room(app) -> int:
+    """The margin round the device list and the drawer: on macOS a pixel, for the outline drawn
+    round each (OpenDiscoApp._outline_parts); elsewhere none."""
+    return 1 if app.caps["platform"] == "macos" else 0
+
+
 class OpenDiscoApp(toga.App):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -272,7 +278,9 @@ class OpenDiscoApp(toga.App):
         self.filter_buttons = {}
         self.dots = {}  # the status dots, by level
         self.start_screen = None  # in the list's place until the first scan
-        self.drawer = self.body = self.upper = self.theme_button = None
+        self.drawer = self.drawer_area = self.body = self.left = self.theme_button = None
+        self._edge_colours = {}  # macOS: the parts' outline colours, as CGColors (_outline_parts)
+        self.drawer_button = self.pane_button = None  # the arrows that fold away the drawer and the device pane
         # Desktops: the device page beside the list (devicepage.Pane), and the box it's in. (Not
         # self.page: that's the phones' own page object, phone.py's.) None on phones, and on a
         # desktop whose web view can't run the page: the device then shows as text (_page_failed).
@@ -365,7 +373,7 @@ class OpenDiscoApp(toga.App):
         else:  # the columns View > Columns… has on, the name first
             shown = mainview.shown_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
             self.table = toga.Table(columns=_headed(shown), on_select=self.on_select,
-                                    on_activate=self.on_activate, style=Pack(flex=1))
+                                    on_activate=self.on_activate, style=Pack(flex=1, margin=_edge_room(self)))
             if self.sort and self.sort[0] not in self._shown():  # sorted by a column that's off now: not sorted
                 self.settings.pop(records.SORT_KEY, None)
             self.dots = {level: toga.Icon(f"resources/dot-{level}") for level in mainview.DOT_LEVELS}
@@ -405,7 +413,7 @@ class OpenDiscoApp(toga.App):
         if mobile:
             self.tabs = toga.OptionContainer(content=tabs, style=Pack(flex=1))
         else:
-            self.drawer = toga.OptionContainer(content=lower, style=Pack(flex=1))
+            self.drawer = toga.OptionContainer(content=lower, style=Pack(flex=1, margin=_edge_room(self)))
             self.device_page = devicepage.Pane(
                 toga, Pack, self._page_said, on_tick=self._page_tick, showing=lambda: self.panes["pane"],
                 dark=self.dark, log=lambda text: self._append_log(text, False), failed=self._page_failed)
@@ -461,6 +469,8 @@ class OpenDiscoApp(toga.App):
             self._apply_appearance()  # before the window shows, so it doesn't open light and turn dark
             self._refresh_device(settled=True)  # the device page's first words: its hint to select a device
         self.main_window.show()
+        if self.loop is not None:
+            self.loop.call_later(0.3, self._outline_parts)
         if not mobile:
             self._install_context_menu()
             self._install_status_tips()
@@ -1016,8 +1026,8 @@ class OpenDiscoApp(toga.App):
     def _desktop_window(self):
         """Desktops: a row of controls (the mode, the interface, Scan and Stop, the search, Export…,
         Settings and light/dark), the options the mode uses with what the mode does, the filters
-        over the device list, the list beside the device page with the drawer under both, and the
-        status line."""
+        over the device list, the list with the drawer under it in a column on the left, the device
+        page beside that column from top to bottom, and the status line."""
         row = Pack(direction=ROW, align_items="center", gap=8)
         self.start_button.style.font_weight = "bold"  # the button the window is for
         # The search's count sits before it and is the bar's flexible gap, so the search box stays
@@ -1058,18 +1068,25 @@ class OpenDiscoApp(toga.App):
             name: toga.Button("", on_press=lambda widget, name=name, **kwargs: self._pick_filter(name))
             for name, _title in mainview.FILTERS}
         self._update_filter_buttons(())
+        # Arrows that fold the drawer down (the whole list shows) and the device pane to the right
+        self.drawer_button = toga.Button("", on_press=lambda widget, **kwargs: self._toggle_pane("drawer"))
+        self.pane_button = toga.Button("", on_press=lambda widget, **kwargs: self._toggle_pane("pane"))
         filters = toga.Box(style=row, children=[*self.filter_buttons.values(), toga.Box(style=Pack(flex=1)),
-                                                self.hidden_button])
+                                                self.hidden_button, self.drawer_button, self.pane_button])
+        self._update_fold_buttons()
         self.list_area = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[self._start_screen()])
-        # (Toga names a split by its divider: VERTICAL is side by side)
-        self.upper = toga.SplitContainer(
-            content=[(pane, share) for pane, share in zip((self.list_area, self.device_area),
-                                                          mainview.flex(self.panes["list"]))],
-            direction=toga.SplitContainer.VERTICAL, style=Pack(flex=1))
-        self.body = toga.SplitContainer(
-            content=[(pane, share) for pane, share in zip((self.upper, self.drawer),
+        self.drawer_area = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[self.drawer])  # (its outline)
+        # The left column: the device list, and the drawer (Terminal, On the wire, …) under it; the
+        # device pane beside the column, from top to bottom. (Toga names a split by its divider:
+        # VERTICAL is side by side.)
+        self.left = toga.SplitContainer(
+            content=[(pane, share) for pane, share in zip((self.list_area, self.drawer_area),
                                                           mainview.flex(self.panes["upper"]))],
             direction=toga.SplitContainer.HORIZONTAL, style=Pack(flex=1))
+        self.body = toga.SplitContainer(
+            content=[(pane, share) for pane, share in zip((self.left, self.device_area),
+                                                          mainview.flex(self.panes["list"]))],
+            direction=toga.SplitContainer.VERTICAL, style=Pack(flex=1))
         footer = [self.spinner, self.status]
         if self.caps["aliases"]:
             footer.append(self.hold_button)
@@ -1241,7 +1258,7 @@ class OpenDiscoApp(toga.App):
     def _split_of(self, which):
         """The split whose second pane is the device pane ("pane") or the drawer ("drawer"), and
         the setting that keeps its divider's place."""
-        return (self.upper, "list") if which == "pane" else (self.body, "upper")
+        return (self.body, "list") if which == "pane" else (self.left, "upper")
 
     def _split_place(self, split):
         """Where a split's divider is: (its first pane's share of the split, the split's length in
@@ -1304,13 +1321,24 @@ class OpenDiscoApp(toga.App):
                 impl.native.Panel2Collapsed = hidden
                 impl.resize_content()
             elif platform == "macos":
-                impl.sub_containers[1].native.hidden = hidden
+                # (setHidden:, not .hidden =: rubicon takes that as a Python attribute, and nothing hides)
+                impl.sub_containers[1].native.setHidden(hidden)
                 impl.native.adjustSubviews()
                 if not hidden:  # (it comes back with no size of its own)
                     whole = impl.native.frame.size
                     across = split.direction == toga.SplitContainer.VERTICAL
                     impl.native.setPosition(self.panes[key] * (whole.width if across else whole.height),
                                             ofDividerAtIndex=0)
+                # Toga lays out what a split holds when the split itself is resized, not when a pane
+                # beside it is hidden: once Cocoa has moved the panes, every split in it lays out its
+                # panes' content again.
+                def relayout():
+                    for widget in mainview.widgets(split):
+                        if isinstance(widget, toga.SplitContainer):
+                            for container in widget._impl.sub_containers:
+                                if container.content:
+                                    container.content.interface.refresh()
+                self.loop.call_later(0.05, relayout)
             else:
                 return False
         except Exception:
@@ -1330,6 +1358,18 @@ class OpenDiscoApp(toga.App):
             return
         self._set_layout(**{which: not showing})
         self._save_settings()
+        self._update_fold_buttons()
+
+    def _update_fold_buttons(self):
+        """The arrows point the way their part goes: down to fold the drawer away, up to bring it
+        back; right to fold the device pane away, left to bring it back."""
+        if self.drawer_button is None:
+            return
+        shown = self.panes
+        self.drawer_button.text = "▾" if shown["drawer"] else "▴"
+        self.pane_button.text = "▸" if shown["pane"] else "◂"
+        self._set_tip(self.drawer_button, _("Hide the drawer") if shown["drawer"] else _("Show the drawer"))
+        self._set_tip(self.pane_button, _("Hide the device pane") if shown["pane"] else _("Show the device pane"))
 
     def _show_tab(self, title):
         """Bring a tab to the front by its title as shown, in the device pane or, on desktops, the
@@ -1424,6 +1464,7 @@ class OpenDiscoApp(toga.App):
             self.term.set_theme(self.dark)
         if self.device_page:
             self.device_page.set_theme(self.dark)
+        self._outline_parts()
         if self.close_settings and self.look_picker is not None:  # Settings is open: its list says the same
             shown = _(mainview.APPEARANCES[choice])
             if self.look_picker.value != shown:
@@ -1455,6 +1496,41 @@ class OpenDiscoApp(toga.App):
                 except Exception:
                     pass
         self._paint_native(self.painted)
+
+    def _outline_parts(self):
+        """macOS: the device list and the drawer get the same thin, rounded outline as the device
+        page draws round itself (devicepage.EDGE), in place of their own different borders (the
+        list's square frame, the tab view's grey box); its colour turns with the look. The outline
+        is the border of the box each is in, which keeps it a pixel clear (_edge_room). Elsewhere the platform's own
+        borders stay. (rubicon's setters by name: assigning some properties does nothing.)"""
+        if self.caps["platform"] != "macos" or self.drawer_area is None:
+            return
+        try:
+            import ctypes
+            colour = devicepage.EDGE["dark" if self.dark else "light"]
+            if colour not in self._edge_colours:  # (made once each, and kept: a layer doesn't own it)
+                graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                graphics.CGColorCreateSRGB.restype = ctypes.c_void_p
+                graphics.CGColorCreateSRGB.argtypes = [ctypes.c_double] * 4
+                self._edge_colours[colour] = graphics.CGColorCreateSRGB(
+                    *(int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)), 1.0)
+            if isinstance(self.table, toga.Table):
+                self.table._impl.native.setBorderType(0)  # NSNoBorder
+                # full width, as it was: without its frame, "automatic" turns to inset rows
+                self.table._impl.native_table.setStyle(1)  # NSTableViewStyleFullWidth
+            for layer in list(self.drawer._impl.native.layer.sublayers or ()):  # the tab view's grey box
+                if str(layer.name) == "NSTabViewBezel":
+                    layer.setHidden(True)
+            for box in (self.list_area, self.drawer_area):
+                view = box._impl.native
+                view.setWantsLayer(True)
+                layer = view.layer
+                layer.setBorderWidth(1.0)
+                layer.setCornerRadius(6.0)
+                layer.setMasksToBounds(True)
+                layer.setBorderColor(ctypes.cast(self._edge_colours[colour], type(layer.borderColor)))
+        except Exception:
+            self._append_log("Couldn't outline the window's parts:\n" + traceback.format_exc(), False)
 
     def _paint_roots(self) -> list:
         """What gets painted: every window's content, and the main window's parts that are held

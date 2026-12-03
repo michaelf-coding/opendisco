@@ -1682,5 +1682,9 @@
  "Delete the old login": "Eliminar el usuario anterior",
  "General": "General",
  "Scanning": "Escaneo",
- "Updates": "Actualizaciones"
+ "Updates": "Actualizaciones",
+ "Hide the drawer": "Ocultar el panel inferior",
+ "Hide the device pane": "Ocultar el panel del dispositivo",
+ "Show the drawer": "Mostrar el panel inferior",
+ "Show the device pane": "Mostrar el panel del dispositivo"
 }
