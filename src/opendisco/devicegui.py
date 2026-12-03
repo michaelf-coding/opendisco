@@ -677,7 +677,7 @@ def _report_scan(app, d, sightings, seen, new):
     app.status.text = lines[0]
     selected = app._selected_device()
     if selected is not None:
-        app.details.value = core.render_details(selected)
+        app._show_details(selected)
 
 
 # ---------------------------------------------------------------------------
@@ -708,8 +708,7 @@ async def link_flow(app, d):
     linkhealth.keep(d, reading)
     app._rediagnose()  # its issues, in the list and Details (at the end of a scan that's running)
     if app._selected_device() is d:
-        app.details.value = core.render_details(d)
-        app._show_tab(_("Details"))  # (the tab's title, as app.py names it; the device pane opens if it was hidden)
+        app._show_details(d, front=True)  # (the device pane opens if it was hidden)
     found = [f"  [{tag}] {msg}" for _, tag, msg in linkhealth.issues(d)]
     app._append_log("\n".join([linkhealth.summary(d)] + found), status=False)
     app.status.text = linkhealth.summary(d)
@@ -907,7 +906,7 @@ async def routed_find(app, d, kind: str):
     if result is app.result:
         app._show_devices(result.devices)
         if app._selected_device() is d:
-            app.details.value = core.render_details(d)
+            app._show_details(d)
     listed = ", ".join(f"{p} {k}" for p, k in sorted(found.items())) or _("none")
     app.status.text = tr("{ip}, checked from {via}: open TCP ports {ports}.", ip=d.ip, via=last.ip, ports=listed)
 

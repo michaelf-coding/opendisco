@@ -1,136 +1,115 @@
-"""The credential store's account names (credstore.py): a login is filed only under a MAC address or
-a saved login's "login:<id>". Anything else is refused before it reaches the security tool's
-command line, secret-tool's arguments or a Credential Manager target.
+"""The macOS Keychain side of credstore: a login the security tool filed (before 2.0.1) is moved
+over to one the app files itself, and nothing is lost on the way.
 
     python3 -m unittest discover -s tests -v
 
-No credential store is touched: the program it would run is replaced.
+Stand-ins replace the Keychain and the security tool, so this runs on any system.
 """
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from opendisco import credstore  # noqa: E402
 
-GOOD = {
-    "aa:bb:cc:00:00:01": "aa:bb:cc:00:00:01",
-    "AA:BB:CC:00:00:0F": "aa:bb:cc:00:00:0f",  # a MAC is filed in lower case
-    "login:0123456789abcdef": "login:0123456789abcdef",
-    "login:" + "a" * 32: "login:" + "a" * 32,
-}
-
-BAD = [
-    "",
-    "aa:bb:cc:00:00",  # five parts
-    "aa:bb:cc:00:00:01:02",  # seven
-    "aa-bb-cc-00-00-01",
-    "aabbcc000001",
-    "aa:bb:cc:00:00:0g",
-    "aa:bb:cc:00:00:01\n",
-    "aa:bb:cc:00:00:01 ",
-    " aa:bb:cc:00:00:01",
-    'aa:bb:cc:00:00:01" -s x',
-    "login:",
-    "login:" + "a" * 33,
-    "login:a b",
-    "login:a-b",
-    "login:a_b",
-    'login:a"',
-    "login:a\\",
-    "login:a\nfind-generic-password",
-    "login:a;rm",
-    "login:../x",
-    "login:é",
-    "login:٣",  # a digit, but not 0-9
-    "login",
-    "logins:abc",
-    "device:aa:bb:cc:00:00:01",
-    "192.0.2.1",
-]
+ACCOUNT = "login:abc123"
 
 
-class AccountNames(unittest.TestCase):
-    def test_a_mac_or_a_saved_login(self):
-        for name, filed in GOOD.items():
-            with self.subTest(name=name):
-                self.assertEqual(credstore._account(name), filed)
+class Keychain:
+    """Items by account, each with who filed it ("app" or "tool") and its password."""
 
-    def test_anything_else_is_refused(self):
-        for name in BAD:
-            with self.subTest(name=name):
-                with self.assertRaises(ValueError):
-                    credstore._account(name)
+    def __init__(self, **items):
+        self.items = dict(items)
+        self.app_refuses = False
 
-    def test_what_gets_through_is_plain(self):
-        # whatever lower() makes of an odd letter, the name that's used is plain ASCII with no
-        # quote, space or line break in it
-        for name in list(GOOD) + BAD + ["login:K", "LOGIN:ABC"]:
-            try:
-                filed = credstore._account(name)
-            except ValueError:
-                continue
-            with self.subTest(name=name):
-                self.assertTrue(filed.isascii())
-                self.assertRegex(filed, r"\A[0-9a-z:]+\Z")
+    def owner(self, account):
+        return self.items[account][0] if account in self.items else None
 
-    def test_windows_target(self):
-        self.assertEqual(credstore._win_target("AA:BB:CC:00:00:01"), "OpenDisco/device/aa:bb:cc:00:00:01")
-        for name in BAD:
-            with self.subTest(name=name):
-                with self.assertRaises(ValueError):
-                    credstore._win_target(name)
+    def add(self, account, password):
+        if self.app_refuses or account in self.items:
+            return False
+        self.items[account] = ("app", password)
+        return True
+
+    def tool_read(self, account):
+        return self.items[account][1] if self.owner(account) == "tool" else None
+
+    def tool_forget(self, account):
+        return self.items.pop(account, None) is not None
+
+    def tool_write(self, account, password):
+        self.items[account] = ("tool", password)
+        return True
 
 
-class NothingRunsForABadName(unittest.TestCase):
-    """save, load and forget answer "no" to a bad name, without running anything."""
+class TakeOver(unittest.TestCase):
+    def setUp(self):
+        self.keychain = Keychain()
+        k = self.keychain
+        for name, stand_in in (("_mac_owner", k.owner), ("_mac_add", k.add), ("_tool_read", k.tool_read),
+                               ("_tool_forget", k.tool_forget), ("_tool_write", k.tool_write)):
+            patcher = mock.patch.object(credstore, name, side_effect=stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def run_on(self, platform):
-        ran = []
+    def test_tool_item_moves_to_app(self):
+        self.keychain.items[ACCOUNT] = ("tool", "pässword")
+        self.assertEqual(credstore._mac_load(ACCOUNT), "pässword")
+        self.assertEqual(self.keychain.items[ACCOUNT], ("app", "pässword"))
 
-        def run(argv, stdin=None, timeout=60):
-            ran.append((argv, stdin))
-            return SimpleNamespace(returncode=0, stdout="pw", stderr='password: "pw"\n')
+    def test_tool_item_put_back_when_app_cannot_file_it(self):
+        self.keychain.items[ACCOUNT] = ("tool", "secret")
+        self.keychain.app_refuses = True
+        self.assertEqual(credstore._mac_load(ACCOUNT), "secret")
+        self.assertEqual(self.keychain.items[ACCOUNT], ("tool", "secret"))
 
-        patches = (mock.patch.object(credstore.sys, "platform", platform),
-                   mock.patch.object(credstore, "_run", run))
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        return ran
+    def test_nothing_filed(self):
+        self.assertIsNone(credstore._mac_load(ACCOUNT))
+        self.assertFalse(credstore._mac_forget(ACCOUNT))
 
-    def test_macos(self):
-        ran = self.run_on("darwin")
-        for name in BAD:
-            with self.subTest(name=name):
-                self.assertFalse(credstore.save(name, "admin", "pw"))
-                self.assertIsNone(credstore.load(name))
-                self.assertFalse(credstore.forget(name))
-        self.assertEqual(ran, [])
+    def test_save_replaces_tool_item(self):
+        self.keychain.items[ACCOUNT] = ("tool", "old")
+        self.assertTrue(credstore._mac_save(ACCOUNT, "new"))
+        self.assertEqual(self.keychain.items[ACCOUNT], ("app", "new"))
 
-    def test_linux(self):
-        ran = self.run_on("linux")
-        for name in BAD:
-            with self.subTest(name=name):
-                self.assertFalse(credstore.save(name, "admin", "pw"))
-                self.assertIsNone(credstore.load(name))
-                self.assertFalse(credstore.forget(name))
-        self.assertEqual(ran, [])
+    def test_save_keeps_tool_item_if_it_cannot_be_removed(self):
+        self.keychain.items[ACCOUNT] = ("tool", "old")
+        with mock.patch.object(credstore, "_tool_forget", return_value=False):
+            self.assertFalse(credstore._mac_save(ACCOUNT, "new"))
+        self.assertEqual(self.keychain.items[ACCOUNT], ("tool", "old"))
 
-    def test_macos_command_is_one_line(self):
-        # the good name goes into security -i's command as one quoted word, the password as hex
-        ran = self.run_on("darwin")
-        self.assertTrue(credstore.save("AA:BB:CC:00:00:01", "admin", 'p"w\nx'))
-        (argv, command), = ran
-        self.assertEqual(argv, ["security", "-i"])
-        self.assertEqual(command.count("\n"), 1)
-        self.assertTrue(command.endswith("\n"))
-        self.assertIn('-a "aa:bb:cc:00:00:01"', command)
-        self.assertNotIn('p"w', command)
-        self.assertIn('p"w\nx'.encode().hex(), command)
+    def test_forget_tool_item(self):
+        self.keychain.items[ACCOUNT] = ("tool", "old")
+        self.assertTrue(credstore._mac_forget(ACCOUNT))
+        self.assertNotIn(ACCOUNT, self.keychain.items)
+
+
+class ToolOutput(unittest.TestCase):
+    """How the security tool prints a password: plain, or hex when it isn't plain ASCII."""
+
+    def read(self, stderr, returncode=0):
+        done = mock.Mock(returncode=returncode, stderr=stderr)
+        with mock.patch.object(credstore, "_run", return_value=done):
+            return credstore._tool_read(ACCOUNT)
+
+    def test_plain(self):
+        self.assertEqual(self.read('keychain: "x"\npassword: "ubnt-pass"\n'), "ubnt-pass")
+
+    def test_hex(self):
+        self.assertEqual(self.read('password: 0x70C3A4  "p\\303\\244"\n'), "pä")
+
+    def test_not_found(self):
+        self.assertIsNone(self.read("", returncode=44))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the Keychain API is only on a Mac")
+class MacAPI(unittest.TestCase):
+    def test_loads(self):
+        api = credstore._mac_api()
+        self.assertIsNotNone(api)
+        self.assertTrue(api.k["ClassGenericPassword"])
 
 
 if __name__ == "__main__":

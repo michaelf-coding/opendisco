@@ -111,18 +111,22 @@ def saved_sort(saved, accessors):
 DOT_LEVELS = ("error", "warn", "note", "ok")  # red, amber, blue, green
 
 
+def issue_level(issue) -> str:
+    """How serious one finding is, for its colour: its own level, a level the app doesn't know
+    taken as a warning, and known CVEs as an error (they turn the dot red)."""
+    level, tag = issue[0], issue[1]
+    if tag == "CVE":
+        return "error"
+    return level if level in core.LEVEL_ORDER else "warn"
+
+
 def dot_level(d) -> str:
     """The colour of a device's dot, as the level it stands for: "error" (red) with an error or a
     known CVE, "warn" (amber) with warnings at most, "note" (blue) with notices only, "ok" (green)
     with no finding."""
     if d.cves:
         return "error"
-    worst = "ok"
-    for issue in d.issues:
-        level = issue[0] if issue[0] in core.LEVEL_ORDER else "warn"
-        if core.LEVEL_ORDER.index(level) > core.LEVEL_ORDER.index(worst):
-            worst = level
-    return worst
+    return max(("ok", *(issue_level(issue) for issue in d.issues)), key=core.LEVEL_ORDER.index)
 
 
 # -- the filter buttons ------------------------------------------------------------------
