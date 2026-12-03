@@ -308,6 +308,10 @@ def as_script(call: str, value) -> str:
     return f"{call}({json.dumps(value).replace('<', chr(92) + 'u003c')})"
 
 
+# The thin outline round each of the window's three parts (the device list, the drawer and this
+# page), light and dark: the page draws its own, the app gives the other two the same (app.py).
+EDGE = {"light": "#c7c7cc", "dark": "#4d4d52"}
+
 _CSS = """
 :root { --bg:#ffffff; --fg:#1d1d1f; --muted:#6e6e73; --line:#d9d9de; --card:#f5f5f7; --button:#ffffff;
   --edge:#c7c7cc; --hover:#ececf0; --accent:#0b57d0; --error:#c62828; --warn:#a15c00; --note:#1565c0;
@@ -316,7 +320,8 @@ _CSS = """
   --edge:#4d4d52; --hover:#414145; --accent:#8ab4f8; --error:#ef5350; --warn:#ffb74d; --note:#64b5f6;
   --ok:#81c784; --error-bg:#3b1f1e; --warn-bg:#3a2d12; --note-bg:#1a2c44; --thumb:#4a4a4a; }
 html, body { height:100%; margin:0; background:var(--bg); color:var(--fg); }
-body { display:flex; flex-direction:column; overflow:hidden;
+body { display:flex; flex-direction:column; overflow:hidden; box-sizing:border-box;
+  border:1px solid var(--edge); border-radius:6px;  /* a thin outline round the pane */
   font:13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 [hidden] { display:none !important; }
 ::-webkit-scrollbar { width:10px; height:10px; }

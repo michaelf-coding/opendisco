@@ -224,14 +224,16 @@ def filter_tree(devices, query: str = "", name: str = ALL) -> list:
 
 
 # -- the panes' sizes --------------------------------------------------------------------
-LAYOUT_KEY = "layout"  # settings.json: {"list": share, "upper": share, "pane": shown, "drawer": shown}
+# settings.json: {"list": the left column's share of the width beside the device pane, "upper": the
+# list's share of the left column's height over the drawer, "pane": shown, "drawer": shown}
+LAYOUT_KEY = "layout"
 LAYOUT = {"list": 0.70, "upper": 0.64, "pane": True, "drawer": True}
 SHARE_LIMITS = (0.15, 0.85)  # a divider never starts so far over that a pane can't be seen
 
 
 def layout(saved) -> dict:
-    """The main window's remembered layout: the device list's share of the width beside the device
-    pane, the upper part's share of the height over the drawer, and whether each shows. Anything
+    """The main window's remembered layout: the left column's share of the width beside the device
+    pane, the list's share of that column's height over the drawer, and whether each shows. Anything
     missing or not a sensible value is as at first."""
     found = dict(LAYOUT)
     if isinstance(saved, dict):

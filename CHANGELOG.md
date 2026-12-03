@@ -8,6 +8,18 @@ and known issues.
 
 ## Unreleased
 
+- **The device page runs the full height of the window** (Mac, Windows and Linux). The drawer
+  (Terminal, On the wire, Scan notes and Log) now sits under the device list in the left column,
+  instead of under both, so the device page on the right has room for more of its cards. Its
+  divider and the one beside the device page are remembered as before; a place saved by 2.0.0
+  is used for the new layout.
+  - **Arrows to fold parts away**, beside Hidden devices: ▾ folds the drawer down so the list has
+    the whole column, ▸ folds the device page away to the right. Both start open; the arrow turns
+    round to bring its part back, and the choice is remembered.
+  - **One outline for all three parts** on the Mac: the device list, the drawer and the device
+    page each have the same thin, rounded outline, light or dark, in place of three different
+    borders.
+
 - **Updates and links use the GitHub account's new name**, michaelf-coding. The old address still
   redirects, so earlier versions keep finding their updates.
 

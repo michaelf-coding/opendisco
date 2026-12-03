@@ -1682,5 +1682,9 @@
  "Delete the old login": "古いログインを削除",
  "General": "一般",
  "Scanning": "スキャン",
- "Updates": "アップデート"
+ "Updates": "アップデート",
+ "Hide the drawer": "下部パネルを隠す",
+ "Hide the device pane": "デバイスパネルを隠す",
+ "Show the drawer": "下部パネルを表示",
+ "Show the device pane": "デバイスパネルを表示"
 }
