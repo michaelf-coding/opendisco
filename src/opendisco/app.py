@@ -1865,11 +1865,11 @@ class OpenDiscoApp(toga.App):
                 return
             try:
                 opts = core.parse_args(self._args())
-            opts.selected_logins = self._selected_saved_logins()
-            opts.save_device_credentials = self.settings.get("save_device_credentials", True)
             except SystemExit as e:
                 await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
                 return
+            opts.selected_logins = self._selected_saved_logins()
+            opts.save_device_credentials = self.settings.get("save_device_credentials", True)
             if self.demo is not None:  # only now, when nothing can call the scan off: the demo's devices go
                 self.demo.end()
                 self.demo = None
