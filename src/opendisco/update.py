@@ -41,11 +41,11 @@ from opendisco import __version__, core, signing, tls, updatekey
 from opendisco.i18n import _, tr
 
 DEFAULT_SOURCE = "https://git.nekohosting.moe/updates/opendisco"
-RELEASES_PAGE = "https://git.nekohosting.moe/nekobyte-coding/opendisco/releases"
 SUMS, SIGNATURE = "SHA256SUMS", "SHA256SUMS.sig"
 GITHUB_REPO = "michaelf-coding/opendisco"  # the public repository, asked beside the update server
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
 GITHUB_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+RELEASES_PAGE = GITHUB_PAGE  # shown when a release names no page of its own
 GITHUB_REDIRECTS = ("objects.githubusercontent.com", "release-assets.githubusercontent.com")
 MAX_LIST = 1 << 20  # releases.json
 MAX_SMALL = 64 << 10  # SHA256SUMS, its signature, update-key

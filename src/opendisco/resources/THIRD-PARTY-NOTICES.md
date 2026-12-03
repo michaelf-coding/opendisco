@@ -1,6 +1,6 @@
 # OpenDisco open-source licenses
 
-OpenDisco (Open Discovery Tool for Ubiquiti Devices). Copyright 2026 Michael Froehlke.
+OpenDisco (Open Discovery Tool for Ubiquiti Devices). © 2026 Michael Froehlke.
 
 Licensed under the Apache License, Version 2.0. The license text is in the LICENSE file that comes with OpenDisco, and in its repository at github.com/michaelf-coding/opendisco.
 

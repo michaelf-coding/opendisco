@@ -258,3 +258,7 @@ way as a fresh install, to move a copy onto signed updates. From then on, it upd
   is passed over, one source down uses the other, both down gives the Git Box's error; GitHub is
   never sent the key; its release list and its redirect hosts
 - the RFC 8032 test vectors, and agreement with `cryptography`
+
+---
+
+© 2026 Michael Froehlke. Apache License 2.0.

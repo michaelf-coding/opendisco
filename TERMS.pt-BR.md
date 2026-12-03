@@ -1,6 +1,6 @@
 # Termos de Uso do OpenDisco
 
-Esta é uma tradução dos Termos de Uso do OpenDisco, fornecida para fins de conveniência. O texto em inglês, TERMS.md, disponível em https://github.com/Nekobyte-Coding/opendisco/blob/v{version}/TERMS.md, é o texto vinculante e prevalece em caso de qualquer conflito ou divergência de sentido entre os dois textos.
+Esta é uma tradução dos Termos de Uso do OpenDisco, fornecida para fins de conveniência. O texto em inglês, TERMS.md, disponível em https://github.com/michaelf-coding/opendisco/blob/v{version}/TERMS.md, é o texto vinculante e prevalece em caso de qualquer conflito ou divergência de sentido entre os dois textos.
 
 Versão {version}. Em vigor a partir da aceitação.
 
@@ -11,7 +11,7 @@ Este resumo é apenas uma visão geral em linguagem simples. Não substitui os T
 - O código-fonte do OpenDisco é livre e de código aberto. O OpenDisco é fornecido "no estado em que se encontra", sem garantia de qualquer tipo, na medida em que a lei permitir.
 - O OpenDisco escaneia redes, faz login em dispositivos e os altera: atualiza firmware, edita, envia e restaura configurações, altera logins e reinicia dispositivos. Qualquer uma dessas ações pode inutilizar um rádio, isolar um site remoto ou deixar assinantes sem conexão. O Usuário aceita todo esse risco.
 - Suas ferramentas de dispositivo foram testadas apenas em dispositivos simulados, ainda não em equipamentos reais.
-- Nekobyte-Coding, Michael Froehlke e os colaboradores do projeto não são responsáveis por qualquer equipamento inutilizado ou danificado, interrupção de serviço, perda de receita, subida em torre ou outra perda, na máxima extensão permitida por lei, e o Usuário concorda em não os responsabilizar por isso.
+- michaelf-coding, Michael Froehlke e os colaboradores do projeto não são responsáveis por qualquer equipamento inutilizado ou danificado, interrupção de serviço, perda de receita, subida em torre ou outra perda, na máxima extensão permitida por lei, e o Usuário concorda em não os responsabilizar por isso.
 - O Usuário utilizará o OpenDisco de forma lícita, nunca de forma maliciosa, e somente em redes e dispositivos que sejam de propriedade do Usuário ou que o Usuário esteja expressamente autorizado a escanear e administrar.
 - Se alguém apresentar uma reclamação contra essas pessoas em razão do uso do OpenDisco pelo Usuário, o Usuário arcará com ela.
 - Quem não concordar não deve utilizar o OpenDisco.
@@ -20,15 +20,15 @@ Este resumo é apenas uma visão geral em linguagem simples. Não substitui os T
 
 Nestes Termos:
 
-- "OpenDisco" significa o OpenDisco: Open Discovery Tool for Ubiquiti Devices, o software publicado em github.com/Nekobyte-Coding/opendisco, em todas as versões e formas distribuídas por Nekobyte-Coding, incluindo seus instaladores, pacotes e aplicativos, a ferramenta de linha de comando neles incluída, suas atualizações, sua documentação e a lista de CVEs publicada com ele, bem como qualquer outra cópia dele na qual o Usuário aceite estes Termos.
+- "OpenDisco" significa o OpenDisco: Open Discovery Tool for Ubiquiti Devices, o software publicado em github.com/michaelf-coding/opendisco, em todas as versões e formas distribuídas por michaelf-coding, incluindo seus instaladores, pacotes e aplicativos, a ferramenta de linha de comando neles incluída, suas atualizações, sua documentação e a lista de CVEs publicada com ele, bem como qualquer outra cópia dele na qual o Usuário aceite estes Termos.
 - "Conteúdo de Terceiros" significa firmware, boletins de segurança, dados de vulnerabilidades e outros conteúdos que o OpenDisco obtém de terceiros. O Conteúdo de Terceiros não faz parte do OpenDisco.
 - "O Usuário" significa a pessoa que utiliza o OpenDisco e qualquer organização em nome da qual essa pessoa o utilize.
-- "As Partes Protegidas" significa Nekobyte-Coding (a conta do GitHub que publica o OpenDisco), Michael Froehlke (seu autor e titular dos direitos autorais) e os colaboradores do projeto. A proteção que estes Termos lhes conferem estende-se a seus herdeiros, sucessores e cessionários.
+- "As Partes Protegidas" significa michaelf-coding (a conta do GitHub que publica o OpenDisco), Michael Froehlke (seu autor e titular dos direitos autorais) e os colaboradores do projeto. A proteção que estes Termos lhes conferem estende-se a seus herdeiros, sucessores e cessionários.
 - "Os Autores dos Componentes" significa os autores e colaboradores dos componentes de software de terceiros incluídos no OpenDisco, conforme relacionados em seus avisos de terceiros (exibidos no aplicativo como "Licenças de código aberto").
 - "Equipamento" inclui qualquer rádio, antena, roteador, switch, ponto de acesso, console, computador, telefone ou outro dispositivo, e seu firmware, sua configuração e seus dados.
 - "Incluindo" significa incluindo, sem limitação.
 
-Estes Termos constituem um contrato entre o Usuário e Michael Froehlke, que publica o OpenDisco por meio da conta Nekobyte-Coding.
+Estes Termos constituem um contrato entre o Usuário e Michael Froehlke, que publica o OpenDisco por meio da conta michaelf-coding.
 
 ## 2. Aceitação
 
@@ -42,7 +42,7 @@ A aceitação por qualquer dessas formas tem o mesmo efeito que a assinatura de 
 
 O código-fonte do OpenDisco é de código aberto nos termos da Licença Apache, Versão 2.0, constante de seu arquivo LICENSE. O OpenDisco também inclui componentes de terceiros sujeitos às suas próprias licenças de código aberto, relacionados em seus avisos de terceiros, que também indicam onde o código-fonte de cada componente pode ser obtido.
 
-Estes Termos são os termos para o uso do OpenDisco tal como compilado e distribuído por Nekobyte-Coding: os instaladores, pacotes e aplicativos da página Releases do repositório, as atualizações integradas do aplicativo e qualquer listagem em loja de aplicativos. Eles também se aplicam a qualquer outra cópia do OpenDisco na qual o Usuário os aceite.
+Estes Termos são os termos para o uso do OpenDisco tal como compilado e distribuído por michaelf-coding: os instaladores, pacotes e aplicativos da página Releases do repositório, as atualizações integradas do aplicativo e qualquer listagem em loja de aplicativos. Eles também se aplicam a qualquer outra cópia do OpenDisco na qual o Usuário os aceite.
 
 Nada nestes Termos restringe, altera ou suprime qualquer direito concedido pela Licença Apache ou pela licença de um componente, incluindo qualquer direito de obter o código-fonte, de copiá-lo, modificá-lo ou distribuí-lo, ou de modificar um componente e fazer engenharia reversa do OpenDisco para depurar essa modificação. Quando estes Termos estiverem em conflito com uma dessas licenças a respeito de um direito que essa licença concede, essa licença prevalece somente quanto a esse direito, e o restante destes Termos continua aplicável. Quem redistribuir um componente deve observar a licença desse componente.
 
@@ -50,7 +50,7 @@ Os compromissos assumidos pelo Usuário nestes Termos, incluindo os das seções
 
 As seções 7 (Disclaimer of Warranty, exclusão de garantia) e 8 (Limitation of Liability, limitação de responsabilidade) da Licença Apache já fornecem o OpenDisco "NO ESTADO EM QUE SE ENCONTRA" ("AS IS") e excluem a responsabilidade dos colaboradores. Estes Termos são compatíveis com essas seções e acrescentam os compromissos do próprio Usuário sobre risco, uso lícito, indenização e quitação.
 
-Se uma cópia do OpenDisco não tiver sido compilada e distribuída por Nekobyte-Coding, por exemplo, uma cópia compilada a partir do código-fonte ou obtida de outra pessoa, as Partes Protegidas não produziram nem distribuíram essa cópia e não são responsáveis por ela nem por qualquer alteração nela feita, e estes Termos continuam a protegê-las.
+Se uma cópia do OpenDisco não tiver sido compilada e distribuída por michaelf-coding, por exemplo, uma cópia compilada a partir do código-fonte ou obtida de outra pessoa, as Partes Protegidas não produziram nem distribuíram essa cópia e não são responsáveis por ela nem por qualquer alteração nela feita, e estes Termos continuam a protegê-las.
 
 ## 4. Ausência de garantia: o OpenDisco é fornecido "no estado em que se encontra"
 
@@ -201,7 +201,7 @@ Algumas jurisdições não permitem a exclusão de determinadas garantias, a lim
 ## 16. Disposições gerais
 
 - Lei aplicável e foro: estes Termos, e qualquer controvérsia ou reclamação decorrente deles ou do OpenDisco, ou a eles relacionada, são regidos pelas leis do Estado da Califórnia, Estados Unidos da América, sem consideração às suas normas de conflito de leis. A Convenção das Nações Unidas sobre Contratos de Compra e Venda Internacional de Mercadorias não se aplica. Os tribunais estaduais e federais localizados na Califórnia têm jurisdição exclusiva, e o Usuário consente com a jurisdição pessoal desses tribunais e com o foro nesse local. O Usuário que seja consumidor mantém a proteção das leis imperativas do local onde reside e pode propor ações nos tribunais desse local, quando essas leis lhe conferirem esse direito.
-- Notificações legais: as notificações legais às Partes Protegidas devem ser enviadas de forma privada, por meio do formulário de relato privado do repositório, em github.com/Nekobyte-Coding/opendisco/security/advisories/new. Se esse formulário não estiver disponível, o remetente poderá abrir uma issue em github.com/Nekobyte-Coding/opendisco/issues solicitando um contato privado, sem incluir o conteúdo da notificação.
+- Notificações legais: as notificações legais às Partes Protegidas devem ser enviadas de forma privada, por meio do formulário de relato privado do repositório, em github.com/michaelf-coding/opendisco/security/advisories/new. Se esse formulário não estiver disponível, o remetente poderá abrir uma issue em github.com/michaelf-coding/opendisco/issues solicitando um contato privado, sem incluir o conteúdo da notificação.
 - Relação: nada nestes Termos torna o Usuário e qualquer Parte Protegida sócios, participantes de joint venture, representantes, ou empregador e empregado, e nenhuma Parte Protegida participa de qualquer uso do OpenDisco, nem o dirige ou aprova.
 - Independência das disposições: se qualquer disposição destes Termos for considerada inválida ou inexequível, ela é aplicada na máxima extensão permitida. Quando um tribunal puder modificá-la para torná-la exequível, ela é modificada apenas na medida do necessário; quando não puder, somente essa disposição é afastada. Em qualquer caso, o restante destes Termos permanece em pleno vigor.
 - Subsistência: as seções 3 a 10, 12, 13, 15, 16 e 17 continuam a se aplicar depois que o Usuário deixar de utilizar ou remover o OpenDisco, e depois que qualquer versão posterior destes Termos for aceita.

@@ -1,6 +1,6 @@
 # Condiciones de uso de OpenDisco
 
-Este documento es una traducción de las Condiciones de uso de OpenDisco, que se proporciona para mayor comodidad. El texto en inglés, TERMS.md, disponible en https://github.com/Nekobyte-Coding/opendisco/blob/v{version}/TERMS.md, es el texto vinculante y prevalece en caso de conflicto o de diferencia de sentido entre ambos textos.
+Este documento es una traducción de las Condiciones de uso de OpenDisco, que se proporciona para mayor comodidad. El texto en inglés, TERMS.md, disponible en https://github.com/michaelf-coding/opendisco/blob/v{version}/TERMS.md, es el texto vinculante y prevalece en caso de conflicto o de diferencia de sentido entre ambos textos.
 
 Versión {version}. En vigor desde su aceptación.
 
@@ -11,7 +11,7 @@ Este resumen es solo una descripción general en lenguaje sencillo. No sustituye
 - El código fuente de OpenDisco es libre y de código abierto. OpenDisco se proporciona «tal cual», sin garantía de ningún tipo, en la medida en que lo permita la ley.
 - OpenDisco escanea redes, inicia sesión en dispositivos y los modifica: actualiza el firmware; edita, sube y restaura configuraciones; cambia credenciales y reinicia dispositivos. Cualquiera de esas acciones puede inutilizar una radio, dejar incomunicado un sitio remoto o dejar sin conexión a los abonados. El Usuario acepta todo ese riesgo.
 - Sus herramientas para dispositivos solo se han probado en dispositivos simulados, todavía no en equipos reales.
-- Nekobyte-Coding, Michael Froehlke y los colaboradores del proyecto no son responsables de ningún equipo inutilizado o dañado, interrupción del servicio, pérdida de ingresos, subida a una torre ni ninguna otra pérdida, en la máxima medida en que lo permita la ley, y el Usuario se compromete a no exigirles responsabilidad por ello.
+- michaelf-coding, Michael Froehlke y los colaboradores del proyecto no son responsables de ningún equipo inutilizado o dañado, interrupción del servicio, pérdida de ingresos, subida a una torre ni ninguna otra pérdida, en la máxima medida en que lo permita la ley, y el Usuario se compromete a no exigirles responsabilidad por ello.
 - El Usuario utilizará OpenDisco de forma lícita, nunca con fines maliciosos, y solo en redes y dispositivos que sean propiedad del Usuario o que el Usuario esté expresamente autorizado a escanear y administrar.
 - Si alguien presenta una reclamación contra esas personas a causa del uso que el Usuario haga de OpenDisco, el Usuario se hace cargo de ella.
 - Quien no esté de acuerdo no debe utilizar OpenDisco.
@@ -20,15 +20,15 @@ Este resumen es solo una descripción general en lenguaje sencillo. No sustituye
 
 En estas Condiciones:
 
-- «OpenDisco» designa OpenDisco: Open Discovery Tool for Ubiquiti Devices, el software publicado en github.com/Nekobyte-Coding/opendisco, en todas las versiones y formas distribuidas por Nekobyte-Coding, incluidos sus instaladores, paquetes y aplicaciones, la herramienta de línea de comandos incluida en ellos, sus actualizaciones, su documentación y la lista de CVE publicada con él, así como cualquier otra copia de él en la que el Usuario acepte estas Condiciones.
+- «OpenDisco» designa OpenDisco: Open Discovery Tool for Ubiquiti Devices, el software publicado en github.com/michaelf-coding/opendisco, en todas las versiones y formas distribuidas por michaelf-coding, incluidos sus instaladores, paquetes y aplicaciones, la herramienta de línea de comandos incluida en ellos, sus actualizaciones, su documentación y la lista de CVE publicada con él, así como cualquier otra copia de él en la que el Usuario acepte estas Condiciones.
 - «Contenido de Terceros» designa el firmware, los avisos de seguridad, los datos sobre vulnerabilidades y demás contenido que OpenDisco obtiene de terceros. No forma parte de OpenDisco.
 - «El Usuario» designa a la persona que utiliza OpenDisco y a cualquier organización en cuyo nombre lo utilice.
-- «Las Partes Protegidas» designa a Nekobyte-Coding (la cuenta de GitHub que publica OpenDisco), a Michael Froehlke (su autor y titular de los derechos de autor) y a los colaboradores del proyecto. La protección que estas Condiciones les otorgan se extiende a sus herederos, sucesores y cesionarios.
+- «Las Partes Protegidas» designa a michaelf-coding (la cuenta de GitHub que publica OpenDisco), a Michael Froehlke (su autor y titular de los derechos de autor) y a los colaboradores del proyecto. La protección que estas Condiciones les otorgan se extiende a sus herederos, sucesores y cesionarios.
 - «Los Autores de los Componentes» designa a los autores y colaboradores de los componentes de software de terceros incluidos en OpenDisco, según se enumeran en sus avisos de terceros (que la aplicación muestra como «Licencias de código abierto»).
 - «Equipo» incluye cualquier radio, antena, router, switch, punto de acceso, consola, computadora, teléfono u otro dispositivo, y su firmware, su configuración y sus datos.
 - «Incluido», en cualquiera de sus formas, significa incluido sin limitación.
 
-Estas Condiciones constituyen un acuerdo entre el Usuario y Michael Froehlke, quien publica OpenDisco a través de la cuenta Nekobyte-Coding.
+Estas Condiciones constituyen un acuerdo entre el Usuario y Michael Froehlke, quien publica OpenDisco a través de la cuenta michaelf-coding.
 
 ## 2. Aceptación
 
@@ -42,7 +42,7 @@ La aceptación por cualquiera de estos medios tiene el mismo efecto que la firma
 
 El código fuente de OpenDisco es de código abierto conforme a la Apache License, Version 2.0, que figura en su archivo LICENSE. OpenDisco también incluye componentes de terceros sujetos a sus propias licencias de código abierto, enumerados en sus avisos de terceros, que también indican dónde puede obtenerse el código fuente de cada componente.
 
-Estas Condiciones son las condiciones de uso de OpenDisco tal como lo compila y distribuye Nekobyte-Coding: los instaladores, paquetes y aplicaciones de la página Releases del repositorio, las actualizaciones integradas de la aplicación y cualquier ficha en una tienda de aplicaciones. También se aplican a cualquier otra copia de OpenDisco en la que el Usuario las acepte.
+Estas Condiciones son las condiciones de uso de OpenDisco tal como lo compila y distribuye michaelf-coding: los instaladores, paquetes y aplicaciones de la página Releases del repositorio, las actualizaciones integradas de la aplicación y cualquier ficha en una tienda de aplicaciones. También se aplican a cualquier otra copia de OpenDisco en la que el Usuario las acepte.
 
 Nada de lo dispuesto en estas Condiciones restringe, modifica ni suprime ningún derecho que otorguen la Apache License o la licencia de un componente, incluido cualquier derecho a obtener el código fuente, a copiarlo, modificarlo o distribuirlo, o a modificar un componente y aplicar ingeniería inversa a OpenDisco para depurar esa modificación. Cuando estas Condiciones entren en conflicto con una de esas licencias respecto de un derecho que dicha licencia otorgue, esa licencia prevalece únicamente respecto de ese derecho, y el resto de estas Condiciones sigue siendo aplicable. Quien redistribuya un componente debe cumplir la licencia de ese componente.
 
@@ -50,7 +50,7 @@ Los compromisos del Usuario en estas Condiciones, incluidos los de las secciones
 
 Las secciones 7 (Exclusión de garantía, «Disclaimer of Warranty») y 8 (Limitación de responsabilidad, «Limitation of Liability») de la Apache License ya proporcionan OpenDisco «TAL CUAL» («AS IS») y excluyen la responsabilidad de los colaboradores. Estas Condiciones son coherentes con esas secciones y añaden los compromisos propios del Usuario en materia de riesgo, uso lícito, indemnización y liberación de responsabilidad.
 
-Si una copia de OpenDisco no fue compilada y distribuida por Nekobyte-Coding, por ejemplo, una copia compilada a partir del código fuente u obtenida de otra persona, las Partes Protegidas no elaboraron ni distribuyeron esa copia y no son responsables de ella ni de ningún cambio realizado en ella, y estas Condiciones siguen protegiéndolas.
+Si una copia de OpenDisco no fue compilada y distribuida por michaelf-coding, por ejemplo, una copia compilada a partir del código fuente u obtenida de otra persona, las Partes Protegidas no elaboraron ni distribuyeron esa copia y no son responsables de ella ni de ningún cambio realizado en ella, y estas Condiciones siguen protegiéndolas.
 
 ## 4. Ausencia de garantía: OpenDisco se proporciona «tal cual»
 
@@ -201,7 +201,7 @@ Algunas jurisdicciones no permiten excluir determinadas garantías, limitar o ex
 ## 16. Disposiciones generales
 
 - Ley aplicable y tribunales: estas Condiciones, y cualquier controversia o reclamación derivada de o relacionada con ellas o con OpenDisco, se rigen por las leyes del Estado de California, Estados Unidos de América, sin tener en cuenta sus normas sobre conflicto de leyes. No se aplica la Convención de las Naciones Unidas sobre los Contratos de Compraventa Internacional de Mercaderías. Los tribunales estatales y federales situados en California tienen jurisdicción exclusiva, y el Usuario se somete a su jurisdicción personal y a la competencia territorial de esos tribunales. El Usuario que sea consumidor conserva la protección de las leyes imperativas del lugar donde reside el Usuario y puede iniciar procedimientos ante los tribunales de ese lugar, cuando esas leyes le otorguen ese derecho.
-- Notificaciones legales: las notificaciones legales dirigidas a las Partes Protegidas deben enviarse de forma privada, mediante el formulario de informes privados del repositorio, en github.com/Nekobyte-Coding/opendisco/security/advisories/new. Si ese formulario no está disponible, el remitente puede abrir una incidencia en github.com/Nekobyte-Coding/opendisco/issues para solicitar un contacto privado, sin incluir el contenido de la notificación.
+- Notificaciones legales: las notificaciones legales dirigidas a las Partes Protegidas deben enviarse de forma privada, mediante el formulario de informes privados del repositorio, en github.com/michaelf-coding/opendisco/security/advisories/new. Si ese formulario no está disponible, el remitente puede abrir una incidencia en github.com/michaelf-coding/opendisco/issues para solicitar un contacto privado, sin incluir el contenido de la notificación.
 - Relación: nada de lo dispuesto en estas Condiciones convierte al Usuario y a cualquier Parte Protegida en socios, partícipes de una empresa conjunta, agentes, ni empleador y empleado, y ninguna Parte Protegida participa en ningún uso de OpenDisco, ni lo dirige ni lo aprueba.
 - Divisibilidad: si se determina que alguna parte de estas Condiciones es inválida o inexigible, se exige su cumplimiento en la máxima medida permitida. Cuando un tribunal pueda modificarla para hacerla exigible, solo se modifica en la medida necesaria; cuando no pueda, solo se deja sin efecto esa parte. En cualquier caso, el resto de estas Condiciones conserva plena vigencia.
 - Subsistencia: las secciones 3 a 10, 12, 13, 15, 16 y 17 siguen aplicándose después de que el Usuario deje de utilizar OpenDisco o lo elimine, y después de que se acepte cualquier versión posterior de estas Condiciones.

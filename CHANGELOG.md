@@ -8,6 +8,14 @@ and known issues.
 
 ## Unreleased
 
+- **README and the GitHub page show 2.0**: new pictures of the main window (light and dark),
+  Search, Settings and a tool's login window, all on the Demo network, and the main window's
+  description brought up to date. The copyright reads "© 2026 Michael Froehlke" in the docs
+  and the Mac app's About box.
+- **The Terms of Use name the GitHub account by its new name**, michaelf-coding, in English,
+  Spanish, Portuguese and Japanese. Nothing else in them changed, but since their text did, the
+  app asks everyone to agree to them again once, after updating.
+
 - **The device page runs the full height of the window** (Mac, Windows and Linux). The drawer
   (Terminal, On the wire, Scan notes and Log) now sits under the device list in the left column,
   instead of under both, so the device page on the right has room for more of its cards. Its
@@ -528,7 +536,7 @@ Fixes from a review of all the code.
 ## 1.6.2 (2026-10-25)
 
 - Linux: the .deb and the .rpm name the project's homepage,
-  https://github.com/Nekobyte-Coding/opendisco, where `apt show` and `dnf info` gave "None".
+  https://github.com/michaelf-coding/opendisco, where `apt show` and `dnf info` gave "None".
   Nothing else changes; the terms of use are asked for again, as after every upgrade.
 - Linux: an AppImage (`OpenDisco-1.6.2-linux-x86_64.AppImage`), added to the release afterwards
   and built from 1.6.2's source. It brings its own Python and Toga and uses the system's GTK 3

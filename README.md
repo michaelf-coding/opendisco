@@ -4,11 +4,10 @@ One tool for finding and diagnosing Ubiquiti devices (UniFi, airMAX, EdgeMAX, UI
 and identifying other WISP gear. It combines the discovery methods of three Ubiquiti tools,
 merges what they find by MAC address, and checks each device for common problems.
 
-![OpenDisco 1.6.0 on macOS: ten devices with their firmware, latest release and latency, one radio's details below](docs/images/mac-main.png)
+![OpenDisco 2.0 on macOS: ten devices with their firmware, latest release, latency and status, one radio's page on the right and the Terminal under the list](docs/images/mac-main.png)
 
-*OpenDisco 1.6.0 on macOS. The devices are sample data, a small WISP's tower with made-up
-names and addresses. More pictures under [Screenshots](#screenshots). From 2.0 the main window
-on a Mac, Windows and Linux is laid out differently: see [The app](#the-app).*
+*OpenDisco 2.0 on macOS, with the Demo network: made-up WISP gear with made-up names and
+addresses. More pictures under [Screenshots](#screenshots).*
 
 OpenDisco is an independent project. It isn't made, endorsed or supported by Ubiquiti Inc.
 Ubiquiti, UniFi, UniFi OS, airMAX, airFiber, LTU, GigaBeam, EdgeMAX, EdgeOS, EdgeRouter,
@@ -30,10 +29,9 @@ It comes two ways:
 
 ## Screenshots
 
-Every picture shows OpenDisco 1.6.0 (Export and the Site Report: 1.7.0) with the same sample
-data: made-up names and addresses. The pictures of the main window on a Mac, Windows and Linux
-are from before 2.0, which gave it a new layout ([The app](#the-app) describes it); the menus,
-the other windows and the phones' screens look as they do here.
+Every picture shows the same made-up data. The main window, Search, Settings and the login
+window are OpenDisco 2.0 on macOS, with the Demo network; the menus, config backups, Export
+and the phones' screens are from 1.6 and 1.7, and look much the same in 2.0.
 
 <table>
 <tr>
@@ -46,28 +44,29 @@ firmware, config backups and uploads, reboot, a note and its own export.</td>
 <td>The same menu on Windows 11.</td>
 </tr>
 <tr>
-<td><img src="docs/images/windows-main.png" alt="The main window on Windows 11"></td>
-<td><img src="docs/images/linux-main.png" alt="The main window on Ubuntu 24.04"></td>
-</tr>
-<tr>
-<td>Windows 11.</td>
-<td>Ubuntu 24.04.</td>
-</tr>
-<tr>
+<td><img src="docs/images/mac-main-dark.png" alt="The main window in the dark look"></td>
 <td><img src="docs/images/mac-search.png" alt="The device list searched for tower1, 5 of 10 devices shown"></td>
+</tr>
+<tr>
+<td>The dark look: the bar's button, or Settings › Appearance.</td>
+<td>Search: "tower1" keeps 5 of the 10 devices, and the filters count what's left.</td>
+</tr>
+<tr>
+<td><img src="docs/images/mac-settings.png" alt="Settings in sections: General, Scanning, Networks, Saved logins and Updates"></td>
+<td><img src="docs/images/mac-login.png" alt="Logging in to a radio to install new firmware, with its saved login and port"></td>
+</tr>
+<tr>
+<td>Settings, in sections: General, Scanning, Networks, Saved logins and Updates. Nothing is
+saved until Save.</td>
+<td>A device tool's window: logging in to install firmware 8.7.25, with the device it's for at
+the top.</td>
+</tr>
+<tr>
 <td><img src="docs/images/mac-backups.png" alt="Config backups for one radio: two copies, one of them shown"></td>
-</tr>
-<tr>
-<td>Search: "tower1" keeps 5 of the 10 devices.</td>
-<td>Config backups of one radio, kept by its MAC address, with Restore, Save a copy and Delete.</td>
-</tr>
-<tr>
-<td><img src="docs/images/mac-settings.png" alt="Settings: the checks made when opening and scanning, the subnets every scan sweeps, the networks list"></td>
 <td><img src="docs/images/linux-backups.png" alt="Config backups on Ubuntu 24.04"></td>
 </tr>
 <tr>
-<td>Settings: the update, CVE and firmware checks, the subnets every scan also sweeps, and the
-networks probed through temporary addresses.</td>
+<td>Config backups of one radio, kept by its MAC address, with Restore, Save a copy and Delete.</td>
 <td>Config backups on Ubuntu 24.04.</td>
 </tr>
 <tr>
@@ -250,11 +249,15 @@ with tabs under it):
   double-clicking it (or **Show issues…**) opens the list, with each CVE's NVD page a click
   away. A device with known CVEs has a red dot (before 2.0, and on the command line, its
   Status starts with a red ❗).
-- **The device, beside the list:** selecting a device shows everything it reported and what
-  to check (**Details**) and its packets (**Packets**) in the pane on the right. **A drawer
-  under both** holds the Terminal, what was heard on the wire, the scan's notes and the log.
-  Drag either divider to resize; **View › Show or hide the device pane**, and the drawer, hide
-  them. The sizes and what's hidden are remembered.
+- **The device's page, beside the list:** selecting a device shows its page on the right,
+  from the top of the window to the bottom: its name, model and addresses with the buttons
+  used most (Open Web UI, SSH…, Ping, Rescan, Note…), then **Overview** (what's wrong in a
+  sentence, and a card each for its firmware, network, radio and links), **Issues**, **Tools**
+  (everything the right-click menu offers) and **Packets**. **The drawer, under the list**,
+  holds the Terminal, what was heard on the wire, the scan's notes and the log. Drag either
+  divider to resize. The arrows beside Hidden devices fold the drawer down (▾) and the
+  device's page away to the right (▸), and bring them back; so do **View › Show or hide the
+  device pane** and the drawer. The sizes and what's folded away are remembered.
 - **Light and dark:** the bar's button, or Settings › Appearance (System, Light, Dark),
   switches the whole app, the Terminal included. On Windows the dark look is the app's own
   and shows only when Dark is picked.
@@ -1462,7 +1465,7 @@ Linux one inside containers, so nothing big ends up in iCloud. Finished installe
 
 ## License
 
-Copyright 2026 Michael Froehlke. Apache License 2.0: see [LICENSE](LICENSE) and
+© 2026 Michael Froehlke. Apache License 2.0: see [LICENSE](LICENSE) and
 [NOTICE](NOTICE). The licenses of what each build bundles are in
 [THIRD-PARTY-NOTICES.md](src/opendisco/resources/THIRD-PARTY-NOTICES.md), and in the app under
 Open-source licenses….
