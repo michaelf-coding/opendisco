@@ -147,6 +147,21 @@ class Cells(unittest.TestCase):
         self.assertEqual(mainview.firmware_text(d), "8.7.25")
         self.assertEqual(mainview.firmware_text(device("c")), device("c").firmware)
 
+    def test_the_list_and_the_exports_tell_a_newer_release_by_one_rule(self):
+        from opendisco import health
+        d = device("a", newer=True, firmware="XC.v8.7.11.46972")
+        d.health["firmware"]["current"] = "8.7.11"
+        self.assertEqual(health.newer_firmware(d), ("8.7.11", "9.9.9"))
+        self.assertEqual(health.firmware_cell(d, english=True), "8.7.11 (latest: 9.9.9)")
+        self.assertEqual(mainview.firmware_text(d), "8.7.11 ↑ 9.9.9")
+        for same in (device("b", firmware="8.7.25"), device("c")):
+            self.assertIsNone(health.newer_firmware(same))
+            self.assertEqual(health.firmware_cell(same, english=True), same.firmware)
+            self.assertEqual(mainview.firmware_text(same), same.firmware)
+        d.health["firmware"] = {"newer": True}  # (left half filled, by other code or a test: no latest known)
+        self.assertIsNone(health.newer_firmware(d))
+        self.assertEqual(mainview.firmware_text(d), d.firmware)
+
     def test_status_without_the_exclamation_mark(self):
         d = device("a", issues=[("warn", "CVE", "CVE-2020-0000")], cves=[CVE])
         text = core.status_cell(d)[0]
@@ -268,6 +283,31 @@ class Filters(unittest.TestCase):
         self.assertEqual(mainview.filter_counts(devs, "leaf")["all"], 1)  # three rows show: leaf under mid under top
         self.assertEqual(len(mainview.filter_tree(devs, "leaf", "all")), 3)
 
+    def test_the_search_s_own_tree_takes_one_more_test(self):
+        """records.filter_tree's keep: the filter buttons' rule, the parents kept as for the search;
+        called without it, it's the search alone, as every other caller has it."""
+        devs = [device("top", "192.0.2.1", name="tower"), device("mid", "198.51.100.2", parent="top"),
+                device("leaf", "198.51.100.3", name="leaf", parent="mid", issues=[("error", "IP-CONFLICT", "")]),
+                device("other", "192.0.2.9", name="tower-two", issues=[("warn", "LOSS", "")])]
+        self.assertEqual(keys(records.filter_tree(devs, "", keep=lambda d: d.key == "leaf")),
+                         [("top", 0), ("mid", 1), ("leaf", 2)])
+        self.assertEqual(keys(records.filter_tree(devs, "tower", keep=lambda d: d.key == "leaf")), [])
+        self.assertEqual(keys(records.filter_tree(devs, "", keep=lambda d: False)), [])
+        self.assertEqual(keys(records.filter_tree(devs, "", keep=lambda d: True)), keys(records.filter_tree(devs, "")))
+        self.assertEqual(len(records.filter_tree(devs, "")), 4)
+        self.assertEqual(keys(records.filter_tree(devs, "tower")), [("top", 0), ("other", 0)])
+        for query in ("", "leaf", "tower", "198.51", "nothing has this"):
+            for name, _title in mainview.FILTERS:
+                wanted = mainview._wanted(devs, name)
+                by_key = {d.key: d for d in devs}
+                kept = set()  # (the rule written out: a wanted device that matches, and what it was found through)
+                for d in devs:
+                    if d.key in wanted and records.matches(d, query):
+                        while d is not None and d.key not in kept:
+                            kept.add(d.key)
+                            d = by_key.get(d.found_by.get("key"))
+                self.assertEqual({d.key for d, _depth in mainview.filter_tree(devs, query, name)}, kept, (query, name))
+
     def test_an_unknown_filter_is_all(self):
         devs = self.devices()
         self.assertEqual(keys(mainview.filter_tree(devs, "", "nonsense")), keys(records.filter_tree(devs, "")))
@@ -310,6 +350,32 @@ class Layout(unittest.TestCase):
 
 
 WRONG = ([], ["dark"], {}, {"dark": True}, 0, 1, 2.5, True, False, None, "", "nonsense", [[]], [{}], [None, None])
+
+
+class DividerKept(unittest.TestCase):
+    """A divider that wasn't dragged keeps its saved place to the digit."""
+
+    def test_a_pixel_off_is_where_it_was_put(self):
+        self.assertEqual(mainview.kept_share(0.5, 272 / 546, 546), 0.5)  # (GTK: asked for half of 546, got 272)
+        self.assertEqual(mainview.kept_share(0.7, 937 / 1340, 1340), 0.7)
+        self.assertEqual(mainview.kept_share(0.64, 0.6391941391941391, 546), 0.64)
+        self.assertEqual(mainview.kept_share(0.5, 275 / 546, 546), 0.5)  # two pixels
+        self.assertEqual(mainview.kept_share(0.5, 271 / 546, 546), 0.5)
+
+    def test_dragged_further_it_is_where_it_is_now(self):
+        self.assertEqual(mainview.kept_share(0.5, 276 / 546, 546), 276 / 546)  # three pixels
+        self.assertEqual(mainview.kept_share(0.7, 0.45, 1340), 0.45)
+        self.assertEqual(mainview.kept_share(0.5, 0.2, None), 0.2)
+
+    def test_without_the_length_a_small_share_of_the_split(self):
+        self.assertEqual(mainview.kept_share(0.5, 0.4965, None), 0.5)
+        self.assertEqual(mainview.kept_share(0.5, 0.495, None), 0.495)
+
+    def test_kept_it_is_saved_as_it_was(self):
+        saved = {"list": 0.7, "upper": 0.5, "pane": True, "drawer": True}
+        after = mainview.layout({**saved, "list": mainview.kept_share(0.7, 937 / 1340, 1340),
+                                 "upper": mainview.kept_share(0.5, 272 / 546, 546)})
+        self.assertEqual(after, saved)  # nothing to write
 
 
 class HandEditedSettings(unittest.TestCase):
@@ -382,6 +448,94 @@ class Appearance(unittest.TestCase):
         # Windows: the painted dark look shows only when Dark is picked
         self.assertFalse(mainview.wants_dark("system", True, follows_system=False))
         self.assertFalse(mainview.wants_dark(None, True, follows_system=False))
+
+
+class ColumnWidths(unittest.TestCase):
+    """The widths both the Windows and the Linux list are fitted with (each measures its own way)."""
+    TITLES = ["Name", "IP", "Model", "Firmware", "Status"]
+
+    @staticmethod
+    def as_it_was(need, least, width, shares, titles, name_least, other_least):
+        """The block the two platforms each had, written out, to compare with."""
+        if sum(need) <= width and sum(shares):
+            spare = width - sum(need)
+            return [n + spare * share / sum(shares) for n, share in zip(need, shares)]
+        whole = [i for i, title in enumerate(titles) if title in ("Name", "IP", "MAC")]
+        floors, scrolls = mainview.list_floors(need, least, width, titles.index("Name") if "Name" in titles else None,
+                                               name_least, [i for i in whole if titles[i] != "Name"], other_least)
+        return floors if scrolls else mainview.fit_columns(need, floors, width, whole)
+
+    def test_room_left_over_goes_to_the_columns_by_their_shares(self):
+        widths = mainview.column_widths([100, 90, 80, 70, 60], [40] * 5, 600, [1.5, 0, 1.0, 0, 0], self.TITLES, 150, 80)
+        self.assertEqual(widths, [100 + 200 * 0.6, 90, 80 + 200 * 0.4, 70, 60])
+        self.assertAlmostEqual(sum(widths), 600)
+
+    def test_too_narrow_the_address_stays_whole_and_the_widest_give_way(self):
+        need, least = [300, 110, 200, 180, 400], [50, 30, 50, 70, 50]
+        widths = mainview.column_widths(need, least, 700, [1, 0, 1, 0, 0], self.TITLES, 150, 80)
+        self.assertEqual(widths[1], 110)  # the address
+        self.assertLessEqual(sum(widths), 700 + 1e-6)
+        self.assertTrue(all(w >= floor for w, floor in zip(widths, least)))
+
+    def test_narrower_than_the_floors_they_are_used_as_they_are(self):
+        need, least = [300, 110, 200, 180, 400], [50, 30, 50, 70, 50]
+        widths = mainview.column_widths(need, least, 300, [1, 0, 1, 0, 0], self.TITLES, 150, 80)
+        self.assertEqual(widths, mainview.list_floors(need, least, 300, 0, 150, [1], 80)[0])
+        self.assertGreater(sum(widths), 300)  # the list scrolls sideways
+
+    def test_no_column_with_a_share_is_fitted_not_shared(self):
+        need = [100, 90, 80, 70, 60]
+        self.assertEqual(mainview.column_widths(need, [40] * 5, 600, [0] * 5, self.TITLES, 150, 80),
+                         mainview.fit_columns(need, mainview.list_floors(need, [40] * 5, 600, 0, 150, [1], 80)[0],
+                                              600, [0, 1]))
+
+    def test_it_is_the_block_both_platforms_had(self):
+        import random
+        rng = random.Random(20261126)
+        titles = ["Name", "IP", "VLAN", "Vendor", "MAC", "Model", "Firmware", "Uptime", "Via", "Status"]
+        for _n in range(400):
+            shown = [t for t in titles if t == "Name" or rng.random() < 0.6]
+            least = [rng.randint(20, 90) for _t in shown]
+            need = [head + rng.randint(0, 260) for head in least]
+            shares = [rng.choice((0, 0, 0.6, 1.0, 1.4)) for _t in shown]
+            width = rng.randint(200, 1800)
+            name_least, other_least = rng.randint(100, 200), rng.randint(50, 100)
+            self.assertEqual(mainview.column_widths(need, least, width, shares, shown, name_least, other_least),
+                             self.as_it_was(need, least, width, shares, shown, name_least, other_least))
+
+    def test_fit_columns_gives_way_from_the_widest_down(self):
+        widths = mainview.fit_columns([300, 100, 200], [50, 50, 50], 450)
+        self.assertEqual(widths[1], 100)
+        self.assertAlmostEqual(widths[0], widths[2], places=3)
+        self.assertAlmostEqual(sum(widths), 450, places=3)
+        self.assertEqual(mainview.fit_columns([300, 100], [200, 100], 150), [100, 50])  # even the headings don't fit
+
+
+class Widgets(unittest.TestCase):
+    """The one walk of a window's widgets (the dark painter and the scroll bars' theme use it)."""
+
+    @staticmethod
+    def _widget(kind, name, children, content):
+        widget = type(kind, (), {})()
+        widget.name, widget.children, widget.content = name, list(children), content
+        return widget
+
+    def test_each_widget_before_what_it_holds_in_order(self):
+        w = self._widget
+        tabs = w("OptionContainer", "tabs", (), [SimpleNamespace(content=w("Label", "tab one", (), None)),
+                                                 SimpleNamespace(content=None),
+                                                 SimpleNamespace(content=w("Table", "tab three", (), None))])
+        split = w("SplitContainer", "split", (), [w("Box", "left", [w("Button", "in left", (), None)], None), None])
+        scroll = w("ScrollContainer", "scroll", (), w("Box", "scrolled", [w("Switch", "in scroll", (), None)], None))
+        root = w("Box", "root", [w("Label", "first", (), None), tabs, split, scroll,
+                                 w("ScrollContainer", "empty scroll", (), None)], None)
+        self.assertEqual([widget.name for widget in mainview.widgets(root)],
+                         ["root", "first", "tabs", "tab one", "tab three", "split", "left", "in left", "scroll",
+                          "scrolled", "in scroll", "empty scroll"])
+
+    def test_a_widget_alone(self):
+        only = self._widget("Label", "only", (), None)
+        self.assertEqual(list(mainview.widgets(only)), [only])
 
 
 if __name__ == "__main__":

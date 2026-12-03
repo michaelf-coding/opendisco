@@ -27,7 +27,7 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from opendisco import i18n
+from opendisco import i18n, webpane
 from opendisco.i18n import N_, _, tr
 from opendisco.sshcommon import ANSI
 
@@ -530,9 +530,10 @@ new ResizeObserver(() => { if (current && S[current]) S[current].fit.fit(); }).o
                                json.dumps(LIGHT_THEME))
 
 
-class TerminalPane:
+class TerminalPane(webpane.Bridge):
     """The Terminal tab: a session picker over an xterm.js web view with one terminal per
-    session. Showing a device shows its latest session; the others keep running."""
+    session. Showing a device shows its latest session; the others keep running. (Running
+    JavaScript in the page, at once or when it's up: webpane.Bridge.)"""
 
     def __init__(self, toga, Pack, on_close=None, dark: bool = True):
         from toga.style.pack import COLUMN, ROW
@@ -540,9 +541,7 @@ class TerminalPane:
         self.sessions: dict = {}  # sid -> Session
         self.order: list = []  # sids, most recently shown last
         self.count = 0
-        self.ready = False
-        self.pending: list = []  # JavaScript to run once the page is ready
-        self.pumping = False
+        self._bridge()  # ready, calls (JavaScript to run once the page is ready), pumping
         self.on_close = on_close
         self.dark = dark  # the page's look: dark as a terminal usually is, or light with the app (set_theme)
         self.device = None  # the device show_device last showed for
@@ -646,30 +645,16 @@ class TerminalPane:
             self.dark = dark
             self._js(f"theme({json.dumps(bool(dark))})")
 
-    # -- talking to the page ---------------------------------------------
-    def _js(self, code: str) -> None:
-        if self.ready:
-            self.view.evaluate_javascript(code)
-        else:
-            self.pending.append(code)
-            self._start_pump()
-
-    def _start_pump(self) -> None:
-        if not self.pumping:
-            self.pumping = True
-            asyncio.get_event_loop().create_task(self._pump())
-
+    # -- talking to the page (_js and _start_pump: webpane.Bridge) ---------
     async def _pump(self) -> None:
         """Every 30 ms: keystrokes and terminal sizes from the page, output to it. Twice a second
         once no session is running and nothing moved: ended sessions only stay until closed."""
         try:
-            while self.sessions or self.pending:
+            while self.sessions or self.calls:
                 if not self.ready:
                     self.ready = str(await self.view.evaluate_javascript("typeof take")) == "function"
                     if self.ready:
-                        for code in self.pending:
-                            self.view.evaluate_javascript(code)
-                        self.pending.clear()
+                        self._flush()
                     else:
                         await asyncio.sleep(0.1)
                         continue

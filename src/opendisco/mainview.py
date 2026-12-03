@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from opendisco import core, records
+from opendisco import core, health, records
 from opendisco.i18n import N_
 
 # -- columns -----------------------------------------------------------------------------
@@ -61,10 +61,8 @@ def firmware_text(d) -> str:
     """The list's Firmware cell: "8.7.11 ↑ 8.7.25" when a newer release is out, short enough to
     show whole beside the device pane; else the version, as health.firmware_cell has it. (Details,
     the exports, the search and the sorting keep their own longer forms.)"""
-    fw = d.health.get("firmware") or {}
-    if fw.get("newer") and fw.get("latest"):
-        return f"{fw.get('current') or d.firmware} ↑ {fw['latest']}"
-    return d.firmware
+    newer = health.newer_firmware(d)  # (the same question health.firmware_cell asks)
+    return f"{newer[0]} ↑ {newer[1]}" if newer else d.firmware
 
 
 def cell_changed(old, new) -> bool:
@@ -97,6 +95,54 @@ def list_floors(need, least, width, name=None, name_least=0.0, whole=(), other_l
         else:
             floors.append(max(heading, min(wanted, name_least if i == name else other_least)))
     return floors, sum(floors) >= width
+
+
+def fit_columns(need: list, least: list, width: float, keep=()) -> list:
+    """Column widths for a table `width` wide, too narrow for what its columns hold (`need`): the
+    widest columns give up width first, down to a common width, so addresses, MACs and the narrow
+    columns stay whole as long as they can. The columns in `keep` (IP and MAC, by index) stay
+    whole while the others can give up width instead: a common width under an address's or a
+    MAC's (a small screen at 150%) cut them otherwise. None goes below its heading (`least`)
+    unless even the headings don't fit, when they all shrink alike."""
+    kept = sum(need[i] for i in keep)
+    rest = [i for i in range(len(need)) if i not in keep]
+    if keep and kept + sum(least[i] for i in rest) < width:
+        sizes = list(need)
+        for i, size in zip(rest, fit_columns([need[i] for i in rest], [least[i] for i in rest], width - kept)):
+            sizes[i] = size
+        return sizes
+    if sum(least) >= width:
+        return [w * width / sum(least) for w in least]
+    low, high = 0.0, float(max(need))
+    for _ in range(40):  # the common width, found by halving
+        cap = (low + high) / 2
+        if sum(max(head, min(n, cap)) for n, head in zip(need, least)) > width:
+            high = cap
+        else:
+            low = cap
+    return [max(head, min(n, low)) for n, head in zip(need, least)]
+
+
+# The columns that stay whole longest when the list is too narrow for them all (fit_columns):
+# what tells one device from another
+WHOLE = ("Name", "IP", "MAC")
+
+
+def column_widths(need, least, width, shares, titles, name_least, other_least) -> list:
+    """The list's column widths for a table `width` wide, each platform measuring in its own way
+    what the columns hold (`need`) and their headings (`least`). When everything fits, what's left
+    over goes to the columns by their `shares` (none with a share: as when it doesn't fit). When
+    it doesn't, every column keeps a readable width (list_floors: the name name_least, the
+    address and the MAC whole, the others other_least) and the widest give up width first
+    (fit_columns); if even that is wider than the table, the floors are used as they are and the
+    list scrolls sideways before they're cut further. `titles`: the columns' English headings."""
+    if sum(need) <= width and sum(shares):
+        spare = width - sum(need)
+        return [n + spare * share / sum(shares) for n, share in zip(need, shares)]
+    whole = [i for i, title in enumerate(titles) if title in WHOLE]
+    floors, scrolls = list_floors(need, least, width, titles.index("Name") if "Name" in titles else None,
+                                  name_least, [i for i in whole if titles[i] != "Name"], other_least)
+    return floors if scrolls else fit_columns(need, floors, width, whole)
 
 
 def saved_sort(saved, accessors):
@@ -174,16 +220,7 @@ def filter_tree(devices, query: str = "", name: str = ALL) -> list:
     if name == ALL or name not in dict(FILTERS):
         return records.filter_tree(devices, query)
     wanted = _wanted(devices, name)
-    rows = core.tree_order(devices)
-    by_key = {d.key: d for d, _depth in rows}
-    keep = set()
-    for d, _depth in rows:
-        if d.key in wanted and records.matches(d, query):
-            current = d
-            while current is not None and current.key not in keep:
-                keep.add(current.key)
-                current = by_key.get(current.found_by.get("key"))
-    return [(d, depth) for d, depth in rows if d.key in keep]
+    return records.filter_tree(devices, query, keep=lambda d: d.key in wanted)
 
 
 # -- the panes' sizes --------------------------------------------------------------------
@@ -208,10 +245,40 @@ def layout(saved) -> dict:
     return found
 
 
+def kept_share(saved: float, measured: float, length=None) -> float:
+    """A divider's place to keep: the saved one while the divider is still where that put it,
+    else where it is now. A window puts a divider a pixel or so off the share it was asked for
+    (whole pixels, the handle's own width), so read back it looked moved: every quit saved a new
+    place, a little further along each launch. Within two pixels of the saved place (length: the
+    split's size in pixels; where that isn't known, within 0.4% of the split) it wasn't moved."""
+    slack = 2.0 / length if length else 0.004
+    return saved if abs(measured - saved) <= slack else measured
+
+
 def flex(share: float) -> tuple:
     """A divider's place as the two whole-number weights a split is made with."""
     first = max(1, min(999, round(share * 1000)))
     return first, 1000 - first
+
+
+# -- every widget of a window ------------------------------------------------------------
+def widgets(root):
+    """A widget and every widget in it, each before what it holds, in the order they're held: a
+    box's children, a tabbed pane's pages, a split pane's two sides, a scrolling pane's content.
+    (Toga keeps those in different places; a place that's empty is passed over.)"""
+    yield root
+    kind = type(root).__name__
+    if kind == "OptionContainer":
+        inner = [item.content for item in root.content]
+    elif kind == "SplitContainer":
+        inner = list(root.content)
+    elif kind == "ScrollContainer":
+        inner = [root.content]
+    else:
+        inner = list(root.children)
+    for child in inner:
+        if child is not None:
+            yield from widgets(child)
 
 
 # -- light and dark ----------------------------------------------------------------------

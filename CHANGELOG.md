@@ -8,6 +8,9 @@ and known issues.
 
 ## Unreleased
 
+- **The window's dividers stay where you left them.** A divider you hadn't dragged moved a pixel
+  or so each time the app was closed, for the first few times. It now keeps its saved place.
+
 - **On a Mac, remembered passwords are OpenDisco's own in the Keychain.** They used to be filed
   through macOS's security tool, which let any program you run read them without the Keychain
   asking you. OpenDisco now files them itself, so another program that wants one makes the Keychain
