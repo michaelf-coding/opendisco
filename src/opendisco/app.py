@@ -315,6 +315,7 @@ class OpenDiscoApp(toga.App):
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
+        self.settings_pages = []  # Settings' sections while it's open: painted too, shown or not (_paint_roots)
         self.system_dark = False
         self.theme_look = None  # Linux: the look a theme fixes, dark or light (_theme_look)
         self.look_picker = None  # Settings' Appearance list, while Settings is open
@@ -1446,6 +1447,9 @@ class OpenDiscoApp(toga.App):
         except Exception:
             self._append_log("Couldn't switch between light and dark:\n" + traceback.format_exc(), False)
         self.dark = self.painted if platform in PAINTS_APPEARANCE else self._wants_dark()
+        if platform not in PAINTS_APPEARANCE:
+            for root in self._paint_roots():
+                self._own_colours(root, self.dark)
         # the bar's button, a sun or a moon: the look it switches to, named when hovered over
         self.theme_button.text = "☀" if self.dark else "☾"
         self._set_tip(self.theme_button, _("Light") if self.dark else _("Dark"))
@@ -1491,13 +1495,17 @@ class OpenDiscoApp(toga.App):
         doesn't use, the main content behind the terms of use)."""
         held = [getattr(self, name, None) for name in ("main_content", "table", "start_screen", "aliases",
                                                        "discovered", "deep", "listen", "listen_label")]
+        held += getattr(self, "settings_pages", [])  # Settings' sections not shown at the moment
         contents = [window.content for window in self.windows if not window.closed]
         return [widget for widget in [*contents, *held] if widget is not None]
 
     def _paint_tree(self, widget, dark: bool):
         kind = type(widget).__name__
         # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
-        if kind not in DARK_SKIPPED and not getattr(widget, "own_colours", False):
+        own = getattr(widget, "own_colours", False)
+        if isinstance(own, dict):
+            self._set_own_colours(widget, own, dark)
+        elif kind not in DARK_SKIPPED and not own:
             if not dark:  # the system's own again (the app sets no colours anywhere else)
                 del widget.style.background_color
                 del widget.style.color
@@ -1506,6 +1514,13 @@ class OpenDiscoApp(toga.App):
                 if kind != "Label":  # (a label shows what's behind it)
                     widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
                                                      DARK["button"] if kind == "Button" else DARK["window"])
+        for child in self._inside(widget):
+            self._paint_tree(child, dark)
+
+    @staticmethod
+    def _inside(widget) -> list:
+        """The widgets a widget holds, whatever kind of container it is."""
+        kind = type(widget).__name__
         if kind == "OptionContainer":
             inner = [item.content for item in widget.content]
         elif kind == "SplitContainer":
@@ -1514,9 +1529,24 @@ class OpenDiscoApp(toga.App):
             inner = [widget.content]
         else:
             inner = list(widget.children)
-        for child in inner:
-            if child is not None:
-                self._paint_tree(child, dark)
+        return [child for child in inner if child is not None]
+
+    @staticmethod
+    def _set_own_colours(widget, colours: dict, dark: bool) -> None:
+        background, text = colours[dark]
+        if background:
+            widget.style.background_color = background
+        if text:
+            widget.style.color = text
+
+    def _own_colours(self, widget, dark: bool) -> None:
+        """Where the app doesn't paint (macOS, Linux: the system turns the rest), the widgets with
+        colours of their own for light and dark (a tool window's warning band) turn with the look."""
+        own = getattr(widget, "own_colours", False)
+        if isinstance(own, dict):
+            self._set_own_colours(widget, own, dark)
+        for child in self._inside(widget):
+            self._own_colours(child, dark)
 
     def _paint_native(self, dark: bool):
         """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
@@ -3809,9 +3839,6 @@ class OpenDiscoApp(toga.App):
         row = Pack(direction=ROW, align_items="center", gap=8)
         heading, small = Pack(font_weight="bold", margin_top=6), Pack(font_size=10)
 
-        def offers(name) -> bool:
-            return settingsview.offers(name, self.caps)
-
         # General: the language (from the next start: the windows and menus are made in it at
         # startup), light or dark, and the checks made when opening
         names = {i18n.SYSTEM: _("System"), **i18n.LANGUAGES}
@@ -3840,7 +3867,7 @@ class OpenDiscoApp(toga.App):
         self.look_picker = look  # (the bar's button changes it too: _apply_appearance)
         parts["appearance"] = [toga.Box(style=row, children=[toga.Label(_("Appearance")), look])]
         for key, text in SETTINGS.items():  # the switches: when opening (General), during scans (Scanning)
-            if offers(key):
+            if self._offers_setting(key):
                 parts[key] = [toga.Switch(_(text), value=self.settings.get(key, True),
                                           on_change=lambda widget, key=key, **kwargs:
                                           changes.__setitem__(key, widget.value))]
@@ -3864,7 +3891,7 @@ class OpenDiscoApp(toga.App):
                                      "per scan.", limit=records.SWEEP_LIMIT,
                                      seconds=records.sweep_seconds(records.SWEEP_LIMIT), unit=records.SECONDS))),
             sweep, toga.Box(style=row, children=[sweep_said])]
-        if offers("subnets_per_vlan"):
+        if self._offers_setting("subnets_per_vlan"):
             subnets = toga.NumberInput(min=1, max=64, step=1, value=self._subnets_per_vlan(),
                                        style=Pack() if self.caps["platform"] == "linux" else Pack(width=70))
 
@@ -3881,7 +3908,7 @@ class OpenDiscoApp(toga.App):
                                         "temporary address. More finds more, but each one adds a few seconds.")))]
 
         # Networks: the list Probe listed networks goes through (its own file, not settings.json)
-        if offers("networks"):
+        if self._offers_setting("networks"):
             self.networks = toga.MultilineTextInput(value=self.networks_path.read_text(encoding="utf-8"),
                                                     style=Pack(flex=1, font_family="monospace", font_size=11))
             opened["networks"] = self.networks.value
@@ -3894,7 +3921,7 @@ class OpenDiscoApp(toga.App):
                     networks_said, toga.Button(_("Restore defaults"), on_press=self.on_reset_networks)])]
 
         parts["saved_logins"] = [devicegui.saved_logins_section(self)]  # (saves itself, as it's edited)
-        if offers("update_status"):
+        if self._offers_setting("update_status"):
             parts["update_status"] = [toga.Label(self._update_summary(), style=small)]
 
         # The sections on the left, the chosen one beside them
@@ -3906,11 +3933,6 @@ class OpenDiscoApp(toga.App):
                 button.style.font_weight = "bold" if name == section else "normal"
             pane.clear()
             pane.add(pages[section])
-            if self.ever_painted:  # Windows: a page not shown when the look last changed gets it now
-                try:
-                    self._paint_tree(pages[section], self.painted)
-                except Exception:
-                    pass
             window = getattr(self.close_settings, "window", None)
             if window is not None:  # macOS: room for the section now shown
                 self._fit_window(window)
@@ -3940,21 +3962,18 @@ class OpenDiscoApp(toga.App):
             if self.networks is not None and self.networks.value != opened["networks"]:
                 if not self.on_save_networks():  # first: if it can't be written, nothing else is saved yet
                     return False
-                opened["networks"] = self.networks.value
             if sweep.value != opened["sweep"]:
                 changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
-                opened["sweep"] = sweep.value
             turns = mainview.APPEARANCE_KEY in changes
             if changes:
                 self.settings.update(changes)
                 self._save_settings()
-                changes.clear()
             if turns:
                 self._apply_appearance()
             return True
 
         def leave():
-            close, self.close_settings, self.networks = self.close_settings, None, None
+            close, self.close_settings, self.networks, self.settings_pages = self.close_settings, None, None, []
             if close:
                 close()
 
@@ -3973,6 +3992,7 @@ class OpenDiscoApp(toga.App):
 
         def closed():  # from the title bar: like Cancel, nothing is saved
             self.close_settings = self.networks = None
+            self.settings_pages = []
 
         finish = toga.Box(style=Pack(direction=ROW, gap=8), children=[
             toga.Box(style=Pack(flex=1)), toga.Button(_("Cancel"), on_press=lambda widget, **kwargs: leave()),
@@ -3985,6 +4005,7 @@ class OpenDiscoApp(toga.App):
             toga.Box(style=Pack(direction=ROW, flex=1, gap=16), children=[
                 toga.Box(style=Pack(direction=COLUMN, width=listed, gap=4), children=list(buttons.values())), pane]),
             finish])
+        self.settings_pages = list(pages.values())  # (painted with the rest while they don't show: _paint_roots)
         show(next(iter(pages)))  # (before the window is made, so it's sized for the first section)
         self.close_settings = self._show_panel(_("Settings"), content, size, on_close=closed, resizable=True)
 

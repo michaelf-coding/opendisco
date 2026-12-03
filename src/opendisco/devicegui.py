@@ -149,30 +149,28 @@ MUTED = "#808080"  # a grey that reads on a light window and on a dark one
 WARNING = {False: ("#fff4e0", "#4a3200"), True: ("#3a2d12", "#f3e3c3")}  # a callout's band and text, light and dark
 
 
-def _own(widget):
+def _own(widget, colours=None):
     """A widget whose colours are the frame's own (the grey lines, the warning band): Windows'
     painted dark look, which gives every label and box its colours, leaves these as they are
-    (app._paint_tree)."""
-    widget.own_colours = True
+    (app._paint_tree). colours: {dark: (background, text)} for one whose colours turn with the
+    look, set again by the app whenever it does (app._own_colours)."""
+    widget.own_colours = colours or True
     return widget
 
 
 def _header(app, d=None, title: str = "") -> list:
     """The top of a tool window, as widgets: for a device, its status dot and name in bold and,
     under it, its model and address; for a window about no device yet, its title."""
-    if d is None:
-        heading = toga.Label(title, style=Pack(flex=1, font_weight="bold", font_size=13))
-        app._let_shrink(heading)
-        return [toga.Box(style=Pack(direction=ROW, align_items="center"), children=[heading])]
-    name, line = toolframe.header(d)
+    name, line = (title, "") if d is None else toolframe.header(d)
     heading = toga.Label(name, style=Pack(flex=1, font_weight="bold", font_size=13))
     app._let_shrink(heading)  # a long name is cut short, it doesn't widen the window
     top = [heading]
-    try:
-        image = toga.Image(Path(__file__).parent / "resources" / f"dot-{mainview.dot_level(d)}.png")
-        top.insert(0, toga.ImageView(image, style=Pack(width=16, height=16)))
-    except Exception:
-        pass  # (the name says which device it is)
+    if d is not None:
+        try:
+            image = toga.Image(Path(__file__).parent / "resources" / f"dot-{mainview.dot_level(d)}.png")
+            top.insert(0, toga.ImageView(image, style=Pack(width=16, height=16)))
+        except Exception:
+            pass  # (the name says which device it is)
     head = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=6), children=top)]
     if line:
         under = _own(toga.Label(line, style=Pack(color=MUTED)))
@@ -187,7 +185,7 @@ def _label_width(picker, *texts) -> int:
     label, when the window has that row (picker), is given the same, so the fields line up."""
     width = toolframe.label_width([*texts, *([_("Saved login")] if picker else [])])
     if picker:
-        picker.row.children[0].style.width = width
+        picker.label.style.width = width
     return width
 
 
@@ -206,10 +204,12 @@ def _footer(status, buttons) -> toga.Box:
 def _callout(app, text: str, width: int) -> toga.Box:
     """A warning set apart from the rest: on a band of its own, behind a warning sign."""
     band, ink = WARNING[bool(getattr(app, "dark", False))]
+    bands = {dark: (pair[0], None) for dark, pair in WARNING.items()}
+    inks = {dark: (None, pair[1]) for dark, pair in WARNING.items()}
     return _own(toga.Box(style=Pack(direction=COLUMN, background_color=band), children=[
         _own(toga.Box(style=Pack(direction=ROW, margin=8, gap=8), children=[
-            _own(toga.Label("\u26a0", style=Pack(color=ink, font_weight="bold"))),
-            _own(toga.Label(_fill(text, width), style=Pack(flex=1, color=ink)))]))]))
+            _own(toga.Label("\u26a0", style=Pack(color=ink, font_weight="bold")), inks),
+            _own(toga.Label(_fill(text, width), style=Pack(flex=1, color=ink)), inks)]))]), bands)
 
 
 def _framed(app, size, head: list, body: list, footer: toga.Box, fields: bool = True):
@@ -278,8 +278,9 @@ class SavedLoginPicker:
                                         self.selection.items[0])
         self.shown = self.picked()  # what the boxes hold: Type it in clears only what a saved login put there
         self.selection.on_change = self._changed
-        self.row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-            toga.Label(_("Saved login"), style=Pack(width=80)), self.selection])
+        self.label = toga.Label(_("Saved login"), style=Pack(width=80))  # (as wide as the window's others: _label_width)
+        self.row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
+                            children=[self.label, self.selection])
 
     def picked(self) -> dict | None:
         row = self.selection.value
@@ -705,9 +706,13 @@ class Progress:
         if percent is not None:
             self.bar.value = max(0, min(100, percent))
             self.percent = percent
-        self.step.text = _fill(toolframe.status_text(self.said, self.percent), 70)
+        status = _fill(toolframe.status_text(self.said, self.percent), 70)
+        if self.step.text != status:  # (a download's percentages come often: each new text is a new layout)
+            self.step.text = status
         if self.steps:
-            self.list.text = toolframe.step_lines(self.steps, self.at, finished, failed)
+            lines = toolframe.step_lines(self.steps, self.at, finished, failed)
+            if self.list.text != lines:
+                self.list.text = lines
 
     def no_cancel(self) -> None:
         self.app._from_worker(setattr, self.button, "enabled", False)
