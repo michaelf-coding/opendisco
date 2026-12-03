@@ -51,9 +51,6 @@ MODES = [
 COLUMNS = list(core.EXPORT_COLUMNS)
 ACCESSORS = [c.lower() for c in COLUMNS]
 HEADINGS = dict(zip(ACCESSORS, COLUMNS))  # a column's English heading, by its accessor
-# The columns that stay whole longest when the list is too narrow for them all (fit_columns):
-# what tells one device from another
-WHOLE = ("Name", "IP", "MAC")
 # Phones: Android's table doesn't scroll sideways, so twelve columns ran off the screen. Three
 # larger ones instead; tapping a device shows the rest in Details.
 PHONE_COLUMNS = [N_("IP"), N_("Model"), N_("Name")]
@@ -202,32 +199,6 @@ def _headed(headings, accessors=None) -> list:
             for heading, accessor in zip(headings, accessors or [h.lower() for h in headings])]
 
 
-def fit_columns(need: list, least: list, width: float, keep=()) -> list:
-    """Column widths for a table `width` wide, too narrow for what its columns hold (`need`): the
-    widest columns give up width first, down to a common width, so addresses, MACs and the narrow
-    columns stay whole as long as they can. The columns in `keep` (IP and MAC, by index) stay
-    whole while the others can give up width instead: a common width under an address's or a
-    MAC's (a small screen at 150%) cut them otherwise. None goes below its heading (`least`)
-    unless even the headings don't fit, when they all shrink alike."""
-    kept = sum(need[i] for i in keep)
-    rest = [i for i in range(len(need)) if i not in keep]
-    if keep and kept + sum(least[i] for i in rest) < width:
-        sizes = list(need)
-        for i, size in zip(rest, fit_columns([need[i] for i in rest], [least[i] for i in rest], width - kept)):
-            sizes[i] = size
-        return sizes
-    if sum(least) >= width:
-        return [w * width / sum(least) for w in least]
-    low, high = 0.0, float(max(need))
-    for _ in range(40):  # the common width, found by halving
-        cap = (low + high) / 2
-        if sum(max(head, min(n, cap)) for n, head in zip(need, least)) > width:
-            high = cap
-        else:
-            low = cap
-    return [max(head, min(n, low)) for n, head in zip(need, least)]
-
-
 def _fix_gtk_text_flush():
     """Linux: setting a text box's text makes Toga run GTK's pending events until none are left.
     PyGObject's asyncio loop can't run meanwhile, yet counts as pending while a callback of its
@@ -311,7 +282,6 @@ class OpenDiscoApp(toga.App):
         self.close_columns = None  # closes View > Columns… while it's open
         self.options_row = None  # holds the options the picked mode uses (on_mode)
         self.options_area = self.options_holder = None  # the row (in its holder) over the line that says what the mode does
-        self.panes = dict(mainview.LAYOUT)  # the dividers' places and what shows (mainview.layout)
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
@@ -759,7 +729,7 @@ class OpenDiscoApp(toga.App):
         """Windows: toga sizes the table's columns once, before the window has its width, which left
         them as slivers with no headings. Each column gets the width its heading and longest text
         need, and what's left of the table's width is shared by weight; when the table is too narrow
-        for that, the widest columns give up width first (fit_columns). Runs as the rows change, but
+        for that, the widest columns give up width first (mainview.column_widths). Runs as the rows change, but
         measures only when the table's width or a column's longest texts have changed. macOS: the
         columns start out equal, which cut the firmware short; weighted once at the start (macOS
         then resizes them evenly with the window, and keeps the widths dragged by hand). Linux:
@@ -799,19 +769,12 @@ class OpenDiscoApp(toga.App):
                     for head, column in zip(least, texts)]
             need[0] += 20  # the first column leaves room for an icon
             least[0] += 20
-            weights = self._column_weights()
-            if sum(need) <= width:
-                spare = width - sum(need)
-                sizes = [n + spare * w / sum(weights) for n, w in zip(need, weights)]
-            else:  # every column keeps a readable width; the list scrolls sideways before they're cut further
-                def letters(count):
-                    return TextRenderer.MeasureText("0" * count, font).Width + pad
 
-                whole = [i for i, title in enumerate(titles) if title in WHOLE]
-                floors, scrolls = mainview.list_floors(
-                    need, least, width, titles.index("Name") if "Name" in titles else None,
-                    letters(NAME_CHARS) + 20, [i for i in whole if titles[i] != "Name"], letters(OTHER_CHARS))
-                sizes = floors if scrolls else fit_columns(need, floors, width, whole)
+            def letters(count):
+                return TextRenderer.MeasureText("0" * count, font).Width + pad
+
+            sizes = mainview.column_widths(need, least, width, self._column_weights(), titles,
+                                           letters(NAME_CHARS) + 20, letters(OTHER_CHARS))
             for column, size in zip(view.Columns, sizes):
                 column.Width = int(size)
         except Exception:
@@ -822,7 +785,7 @@ class OpenDiscoApp(toga.App):
         the last columns (Status among them) ended past the window's edge. Each column gets the
         width its heading or longest text takes in the table's font (typical texts while the list
         is empty) and the free-text ones share what's left; when the table is too narrow for that,
-        the widest columns give up width first (fit_columns), IP and MAC last, and longer text ends
+        the widest columns give up width first (mainview.column_widths), IP and MAC last, and longer text ends
         in "…". Measures only when the table's width or a column's longest texts have changed.
         Toga makes the columns again whenever the rows change (keeping only their widths), so
         _show_devices forgets the last sizing then."""
@@ -850,19 +813,10 @@ class OpenDiscoApp(toga.App):
             least = [measure(t) + 16 for t in titles]
             need = [max(head, max((measure(t) for t in column if t), default=0) + 10)
                     for head, column in zip(least, texts)]
-            if self.dots and "Name" in names:  # room for the status dot
+            if "Name" in names:  # room for the status dot
                 need[names.index("Name")] += 20
-            shares = [self.GTK_FLEXIBLE.get(t, 0) for t in names]
-            if sum(need) <= width and sum(shares):  # the free-text ones share what's left
-                spare = width - sum(need)
-                widths = [n + spare * share / sum(shares) for n, share in zip(need, shares)]
-            else:  # every column keeps a readable width; the list scrolls sideways before they're cut further
-                whole = [i for i, t in enumerate(names) if t in WHOLE]
-                floors, scrolls = mainview.list_floors(
-                    need, least, width, names.index("Name") if "Name" in names else None,
-                    measure("0" * NAME_CHARS) + 10 + (20 if self.dots else 0),
-                    [i for i in whole if names[i] != "Name"], measure("0" * OTHER_CHARS) + 10)
-                widths = floors if scrolls else fit_columns(need, floors, width, whole)
+            widths = mainview.column_widths(need, least, width, [self.GTK_FLEXIBLE.get(t, 0) for t in names], names,
+                                            measure("0" * NAME_CHARS) + 10 + 20, measure("0" * OTHER_CHARS) + 10)
             for column, w in zip(columns, widths):
                 column.set_expand(False)
                 column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
@@ -1107,7 +1061,6 @@ class OpenDiscoApp(toga.App):
         filters = toga.Box(style=row, children=[*self.filter_buttons.values(), toga.Box(style=Pack(flex=1)),
                                                 self.hidden_button])
         self.list_area = toga.Box(style=Pack(direction=COLUMN, flex=1), children=[self._start_screen()])
-        self.panes = mainview.layout(self.settings.get(mainview.LAYOUT_KEY))
         # (Toga names a split by its divider: VERTICAL is side by side)
         self.upper = toga.SplitContainer(
             content=[(pane, share) for pane, share in zip((self.list_area, self.device_area),
@@ -1290,37 +1243,52 @@ class OpenDiscoApp(toga.App):
         the setting that keeps its divider's place."""
         return (self.upper, "list") if which == "pane" else (self.body, "upper")
 
-    def _split_share(self, split):
-        """Where a split's divider is, as its first pane's share of the split; None when that
-        can't be told (Toga's splits don't say: each platform's own widget is asked)."""
+    def _split_place(self, split):
+        """Where a split's divider is: (its first pane's share of the split, the split's length in
+        pixels or None where that isn't asked for); None when the place can't be told (Toga's
+        splits don't say: each platform's own widget is asked)."""
         try:
             impl, platform = split._impl, self.caps["platform"]
             across = split.direction == toga.SplitContainer.VERTICAL  # side by side
+            length = None
             if platform == "linux":
-                whole = impl.native.get_allocated_width() if across else impl.native.get_allocated_height()
-                share = impl.native.get_position() / whole
+                length = impl.native.get_allocated_width() if across else impl.native.get_allocated_height()
+                share = impl.native.get_position() / length
             elif platform == "windows":
                 share = impl.get_position()
+                length = impl.native.Width if across else impl.native.Height  # (for the 2-pixel rule)
             elif platform == "macos":
                 first, whole = impl.sub_containers[0].native.frame.size, impl.native.frame.size
-                share = first.width / whole.width if across else first.height / whole.height
+                length = whole.width if across else whole.height
+                share = (first.width if across else first.height) / length
             else:
                 return None
         except Exception:
             return None
-        return float(share) if 0 < share < 1 else None
+        return (float(share), float(length) if length else None) if 0 < share < 1 else None
+
+    @property
+    def panes(self) -> dict:
+        """The main window's layout: the dividers' places and which parts show (mainview.layout).
+        It's settings.json's own entry, the one place it's kept; _set_layout changes it."""
+        return mainview.layout(self.settings.get(mainview.LAYOUT_KEY))
+
+    def _set_layout(self, **changes):
+        self.settings[mainview.LAYOUT_KEY] = mainview.layout({**self.panes, **changes})
 
     def _remember_layout(self):
-        """Note where the dividers are (those of the parts that show) for settings.json."""
+        """Note where the dividers are (those of the parts that show) for settings.json. One that
+        is still where its saved place put it keeps that place to the digit (mainview.kept_share):
+        read back from the window it's a pixel off, which made every quit save it anew."""
         if self.body is None or self.main_window.content is not self.main_content:  # (the terms are showing)
             return
+        panes, shares = self.panes, {}
         for which in ("pane", "drawer"):
             split, key = self._split_of(which)
-            share = self._split_share(split) if self.panes[which] else None
-            if share is not None:
-                self.panes[key] = share
-        self.panes = mainview.layout(self.panes)
-        self.settings[mainview.LAYOUT_KEY] = dict(self.panes)
+            place = self._split_place(split) if panes[which] else None
+            if place is not None:
+                shares[key] = mainview.kept_share(panes[key], *place)
+        self._set_layout(**shares)
 
     def _set_collapsed(self, which, hidden: bool) -> bool:
         """Hide or show the device pane or the drawer, the platform's own way: the rest of the
@@ -1360,8 +1328,7 @@ class OpenDiscoApp(toga.App):
         if not self._set_collapsed(which, showing):
             self.status.text = _("That part of the window can't be hidden here.")
             return
-        self.panes[which] = not showing
-        self.settings[mainview.LAYOUT_KEY] = dict(self.panes)
+        self._set_layout(**{which: not showing})
         self._save_settings()
 
     def _show_tab(self, title):
@@ -1467,9 +1434,9 @@ class OpenDiscoApp(toga.App):
     def _paint(self, dark: bool):
         """Windows: the app's own dark colours (DARK) on its own widgets, through Toga's styles:
         windows' and boxes' backgrounds, labels, buttons, text boxes, the device list and the
-        Details, Packets and Log panes; and back to the system's. With them, where Windows has a
-        way: a dark title bar, dark scroll bars on the lists and text panes, and the menu bar's
-        colours (_paint_native). If the painting fails part-way, the light look is put back.
+        drawer's text panes (the device page and the Terminal turn by themselves: set_theme); and
+        back to the system's. With them, where Windows has a way: a dark title bar, dark scroll
+        bars on the lists and text panes, and the menu bar's colours (_paint_native). If the painting fails part-way, the light look is put back.
         Until dark is first painted nothing is touched, natively either: the light look is the
         one Windows gives, as before there was a dark one."""
         if not dark and not self.ever_painted:
@@ -1499,13 +1466,15 @@ class OpenDiscoApp(toga.App):
         contents = [window.content for window in self.windows if not window.closed]
         return [widget for widget in [*contents, *held] if widget is not None]
 
-    def _paint_tree(self, widget, dark: bool):
-        kind = type(widget).__name__
-        # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
-        own = getattr(widget, "own_colours", False)
-        if isinstance(own, dict):
-            self._set_own_colours(widget, own, dark)
-        elif kind not in DARK_SKIPPED and not own:
+    def _paint_tree(self, root, dark: bool):
+        for widget in mainview.widgets(root):
+            kind = type(widget).__name__
+            # (own_colours: a widget that has colours of its own, a tool window's warning band and grey lines)
+            own = getattr(widget, "own_colours", False)
+            if isinstance(own, dict):
+                self._set_own_colours(widget, own, dark)
+            if kind in DARK_SKIPPED or own:
+                continue
             if not dark:  # the system's own again (the app sets no colours anywhere else)
                 del widget.style.background_color
                 del widget.style.color
@@ -1514,22 +1483,6 @@ class OpenDiscoApp(toga.App):
                 if kind != "Label":  # (a label shows what's behind it)
                     widget.style.background_color = (DARK["field"] if kind in DARK_FIELDS else
                                                      DARK["button"] if kind == "Button" else DARK["window"])
-        for child in self._inside(widget):
-            self._paint_tree(child, dark)
-
-    @staticmethod
-    def _inside(widget) -> list:
-        """The widgets a widget holds, whatever kind of container it is."""
-        kind = type(widget).__name__
-        if kind == "OptionContainer":
-            inner = [item.content for item in widget.content]
-        elif kind == "SplitContainer":
-            inner = list(widget.content)
-        elif kind == "ScrollContainer":
-            inner = [widget.content]
-        else:
-            inner = list(widget.children)
-        return [child for child in inner if child is not None]
 
     @staticmethod
     def _set_own_colours(widget, colours: dict, dark: bool) -> None:
@@ -1539,14 +1492,13 @@ class OpenDiscoApp(toga.App):
         if text:
             widget.style.color = text
 
-    def _own_colours(self, widget, dark: bool) -> None:
+    def _own_colours(self, root, dark: bool) -> None:
         """Where the app doesn't paint (macOS, Linux: the system turns the rest), the widgets with
         colours of their own for light and dark (a tool window's warning band) turn with the look."""
-        own = getattr(widget, "own_colours", False)
-        if isinstance(own, dict):
-            self._set_own_colours(widget, own, dark)
-        for child in self._inside(widget):
-            self._own_colours(child, dark)
+        for widget in mainview.widgets(root):
+            own = getattr(widget, "own_colours", False)
+            if isinstance(own, dict):
+                self._set_own_colours(widget, own, dark)
 
     def _paint_native(self, dark: bool):
         """Windows' own dark touches, each tried by itself: the title bar (DWM's immersive dark
@@ -1583,25 +1535,14 @@ class OpenDiscoApp(toga.App):
         for root in self._paint_roots():
             self._theme_scroll_bars(root, dark, ctypes)
 
-    def _theme_scroll_bars(self, widget, dark: bool, ctypes):
-        kind = type(widget).__name__
-        if kind in ("Table", "Tree", "MultilineTextInput"):
-            try:
-                handle = ctypes.c_void_p(int(widget._impl.native.Handle.ToString()))
-                ctypes.windll.uxtheme.SetWindowTheme(handle, "DarkMode_Explorer" if dark else "Explorer", None)
-            except Exception:
-                pass
-        if kind == "OptionContainer":
-            inner = [item.content for item in widget.content]
-        elif kind == "SplitContainer":
-            inner = list(widget.content)
-        elif kind == "ScrollContainer":
-            inner = [widget.content]
-        else:
-            inner = list(widget.children)
-        for child in inner:
-            if child is not None:
-                self._theme_scroll_bars(child, dark, ctypes)
+    def _theme_scroll_bars(self, root, dark: bool, ctypes):
+        for widget in mainview.widgets(root):
+            if type(widget).__name__ in ("Table", "Tree", "MultilineTextInput"):
+                try:
+                    handle = ctypes.c_void_p(int(widget._impl.native.Handle.ToString()))
+                    ctypes.windll.uxtheme.SetWindowTheme(handle, "DarkMode_Explorer" if dark else "Explorer", None)
+                except Exception:
+                    pass
 
     def _repaint(self):
         """Windows: a window or a page made while the dark look is on gets it too."""
@@ -1633,12 +1574,8 @@ class OpenDiscoApp(toga.App):
     def show_columns(self, *args, **kwargs):
         """View > Columns…: a switch per column, the list changing as they're flipped. Exports
         carry every column whatever shows here."""
-        if self.close_columns:  # open already: to the front
-            window = getattr(self.close_columns, "window", None)
-            if window is not None and not window.closed:
-                window.show()
-                return
-            self.close_columns()
+        if self._already_open(self.close_columns):
+            return
         hidden = mainview.hidden_columns(self.settings.get(mainview.COLUMNS_KEY), COLUMNS)
         switches = [toga.Switch(_(heading), value=heading.lower() not in hidden,
                                 on_change=lambda widget, accessor=heading.lower(), **kwargs:
@@ -2152,7 +2089,7 @@ class OpenDiscoApp(toga.App):
             self.term.show_device(d.key, d.ip or d.mac or _("this device"))
         if self.phone_ui:  # its own page
             phone.show_device(self, d)
-        elif self.tabs is not None and self.tabs.current_tab.text not in (_("Details"), _("Packets"), _("Terminal")):
+        elif self.tabs is not None and self.tabs.current_tab.text not in (_("Details"), _("Packets")):
             self.tabs.current_tab = _("Details")
 
     # -- what's known about the selected device: phones' Details tab, the desktops' device page --
@@ -3655,6 +3592,20 @@ class OpenDiscoApp(toga.App):
         close.window = window  # (to bring it to the front)
         return close
 
+    def _already_open(self, close) -> bool:
+        """Whether a panel _show_panel opened is open still (close: what _show_panel returned for
+        it, or None): its window is then brought back to the front, and there's nothing to open.
+        One that isn't an open window (a phone's page; a window that was closed) is closed, to be
+        made again."""
+        if not close:
+            return False
+        window = getattr(close, "window", None)
+        if window is not None and not window.closed:
+            window.show()
+            return True
+        close()
+        return False
+
     def _push_page(self, page, title, subtitle="", on_back=None):
         """Android: show a page in place of the main window's content, over what was there (a
         page shown already comes to the top). Returns what takes it away; Back and Up do that,
@@ -3714,12 +3665,8 @@ class OpenDiscoApp(toga.App):
         """Settings. Desktops: a window in sections (_settings_window). Phones: one page with the
         language, the switches and the subnets every scan also sweeps, each kept as it's changed
         (the list by its Save, or by Done). Toga's standard Settings… command calls this."""
-        if self.close_settings:  # open already: bring it back to the front
-            window = getattr(self.close_settings, "window", None)
-            if window is not None and not window.closed:
-                window.show()  # (closing it lost what was typed and not saved yet)
-                return
-            self.close_settings()
+        if self._already_open(self.close_settings):  # (closing it lost what was typed and not saved yet)
+            return
         if not self.caps["mobile"]:  # desktops: in sections
             self._settings_window()
             return
@@ -4425,9 +4372,9 @@ class OpenDiscoApp(toga.App):
             self.multicast_lock.release()
         try:  # last, and never in the way of the clean-up above: where the dividers were left, if they moved
             if self.body is not None:
-                before = self.settings.get(mainview.LAYOUT_KEY)
+                before = self.panes
                 self._remember_layout()
-                if self.settings.get(mainview.LAYOUT_KEY) != before:
+                if self.panes != before:
                     self._save_settings()
         except Exception:
             pass

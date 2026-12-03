@@ -213,14 +213,23 @@ def _firmware(d) -> dict | None:
             **fw} if fw else None
 
 
+def newer_firmware(d):
+    """(the version compared, the latest release) when a newer release is out for a device, else
+    None. The version compared is without the build number, or as the device says it where the
+    two weren't told apart."""
+    fw = _firmware(d)
+    if fw and fw["newer"] and fw["latest"]:
+        return fw["current"] or d.firmware, fw["latest"]
+    return None
+
+
 def firmware_cell(d, english: bool = False) -> str:
     """The Firmware column: "8.7.11 (latest: 8.7.25)" when a newer release is out (the version
     compared, without the build number the column shows otherwise), else the version as before.
     english: as the CSV export keeps it."""
-    fw = _firmware(d)
-    if fw and fw["newer"] and fw["latest"]:
-        return core.shown(N_("{current} (latest: {latest})"), english, current=fw["current"] or d.firmware,
-                          latest=fw["latest"])
+    newer = newer_firmware(d)
+    if newer:
+        return core.shown(N_("{current} (latest: {latest})"), english, current=newer[0], latest=newer[1])
     return d.firmware
 
 
