@@ -1686,5 +1686,9 @@
  "Hide the drawer": "Ocultar el panel inferior",
  "Hide the device pane": "Ocultar el panel del dispositivo",
  "Show the drawer": "Mostrar el panel inferior",
- "Show the device pane": "Mostrar el panel del dispositivo"
+ "Show the device pane": "Mostrar el panel del dispositivo",
+ "Check for Default Login": "Probar inicio de sesión de fábrica",
+ "Use credentials": "Usar credenciales",
+ "None": "Ninguna",
+ "Save credentials for devices (by MAC)": "Guardar credenciales de los dispositivos (por MAC)"
 }

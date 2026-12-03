@@ -5620,6 +5620,15 @@ def parse_args(argv=None):
     g.add_argument("--no-arp", dest="arp", action="store_false", help="skip ARP table vendor matching")
     g.add_argument("--ports", action="store_true", help=f"check TCP {', '.join(map(str, CHECK_PORTS))}")
     g.add_argument("--deep", action="store_true", help="--ports plus the UniFi OS console API")
+    g.add_argument("--check-default-login", action="store_true",
+                   help="after discovery, attempt the 3 known Ubiquiti factory logins "
+                        "(ubnt/ubnt, ui/ui, root/ubnt) on devices that respond and have SSH open. "
+                        "Max 3 attempts per device, stop on first success. "
+                        "Skips devices that already have a saved login for their MAC. "
+                        "Successful factory logins are flagged FACTORY-LOGIN and optionally saved.")
+    g.add_argument("--save-device-credentials", action="store_true", default=True,
+                   help="when a probed login succeeds, save it against the device MAC "
+                        "(default: on when --check-default-login is used)")
     g.add_argument("--all-ports", action="store_true",
                    help="check every TCP port on the TARGET addresses given and name what answers on each "
                         "(SSH, HTTPS, HTTP...), the way a port scanner would; about 20-60s a device. Intrusion "
@@ -6394,6 +6403,17 @@ def run_scan(opts, log, progress=None, on_inventory=None):
                                "asking for), so it wasn't probed. If that device's uplink is down, nothing else is "
                                "using the address it asks for, so giving this computer that address by hand reaches "
                                "the device.", network=net)) for net in skipped]
+
+    # Optional factory / saved-login probe (authorized internal diagnostic)
+    if getattr(opts, "check_default_login", False):
+        try:
+            from opendisco import credprobe
+            log("Checking for default factory logins (max 3 attempts per device)...")
+            credprobe.probe_inventory(inv, opts, log, STOP)
+            # Re-diagnose so FACTORY-LOGIN flags appear immediately
+            diagnose(inv, *diag_args)
+        except Exception as e:
+            log(f"Default login check failed: {e}")
 
     return ScanResult(opts, devs, notes, trunks, ifaces, links, base_targets, inv, mgr, elapsed, interrupted,
                       counters, diag_args, probed=(alias_result or {}).get("probed", []))
