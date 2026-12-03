@@ -43,7 +43,7 @@ from opendisco.i18n import _, tr
 DEFAULT_SOURCE = "https://git.nekohosting.moe/updates/opendisco"
 RELEASES_PAGE = "https://git.nekohosting.moe/nekobyte-coding/opendisco/releases"
 SUMS, SIGNATURE = "SHA256SUMS", "SHA256SUMS.sig"
-GITHUB_REPO = "Nekobyte-Coding/opendisco"  # the public repository, asked beside the update server
+GITHUB_REPO = "michaelf-coding/opendisco"  # the public repository, asked beside the update server
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
 GITHUB_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 GITHUB_REDIRECTS = ("objects.githubusercontent.com", "release-assets.githubusercontent.com")

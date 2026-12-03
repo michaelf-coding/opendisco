@@ -19,7 +19,7 @@ The Android app's icons are Material Symbols by Google, used under the Apache Li
 The Android and iPhone and iPad apps include asyncssh 2.23.1, Copyright (c) 2013-2024 by Ron
 Frederick and others, which OpenDisco distributes under the Eclipse Public License 2.0. Its source
 code is available under that license: asyncssh-2.23.1.tar.gz is attached to each OpenDisco release
-at https://github.com/Nekobyte-Coding/opendisco/releases, and is also at
+at https://github.com/michaelf-coding/opendisco/releases, and is also at
 https://pypi.org/project/asyncssh/2.23.1/.
 
 OpenDisco's installers, packages and apps include other third-party components under their own

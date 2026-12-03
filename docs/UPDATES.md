@@ -6,7 +6,7 @@ Forgejo's releases page, which sits behind a login. It works from any network. T
 answers requests that carry OpenDisco's update key, and every release is signed with OpenDisco's
 release key, which the app checks before it installs anything.
 
-From 1.8.1, the app also checks the public GitHub releases of `Nekobyte-Coding/opendisco`, every
+From 1.8.1, the app also checks the public GitHub releases of `michaelf-coding/opendisco`, every
 time, and installs the newest verified release of the two (see [GitHub](#github)). Both sources
 are signature-checked the same way.
 
@@ -37,7 +37,7 @@ the other small files to 64 KB.
 ### GitHub
 
 Each check asks both the Git Box and GitHub
-(`https://api.github.com/repos/Nekobyte-Coding/opendisco/releases/latest`, or the release list when
+(`https://api.github.com/repos/michaelf-coding/opendisco/releases/latest`, or the release list when
 pre-releases are on), each with its own timeout. The app offers the higher version of the two; on
 the same version, the Git Box's. A source is left out when it fails: no key built in (Git Box
 only: a dev or test build), a refused key, no answer or a timeout, any other error status, an
@@ -51,7 +51,7 @@ The Log says what each source had.
 - A GitHub release is checked exactly like a Git Box one: `SHA256SUMS` and `SHA256SUMS.sig` are
   downloaded from the release's files, the signature is checked against the bundled release key,
   and the installer against `SHA256SUMS`. Nothing unverified is installed.
-- Downloads come from `https://github.com/Nekobyte-Coding/opendisco/releases/download/<tag>/<file>`.
+- Downloads come from `https://github.com/michaelf-coding/opendisco/releases/download/<tag>/<file>`.
   Redirects are followed to `objects.githubusercontent.com` and
   `release-assets.githubusercontent.com` only, over https; any other host is refused, as before.
 - With a custom update source (`update_source`, `OPENDISCO_UPDATE_URL`), only that source is asked.
@@ -150,8 +150,9 @@ Release workflow signs the whole set at the end.
    replaced after signing, run it again.
 6. **Publish the release.** Within 5 minutes, the Git Box's sync checks the signature and puts the
    release on the update server.
-7. **GitHub:** push main and the tag to `Nekobyte-Coding/opendisco` (public), and publish the same
-   tag there with the same installers plus `SHA256SUMS` and `SHA256SUMS.sig` from the signed
+7. **GitHub:** push main and the tag to `michaelf-coding/opendisco` (public; the account was
+   `Nekobyte-Coding` until 2026-12-02, and the old address redirects there, so never make a repository
+   named opendisco under that old name), and publish the same tag there with the same installers plus `SHA256SUMS` and `SHA256SUMS.sig` from the signed
    Forgejo release (not `update-key`, and no secret). Without both files, the app passes over the
    GitHub release. The Forgejo repository stays private. Signing keys are kept as Forgejo
    secrets only, never on GitHub.

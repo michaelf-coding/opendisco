@@ -111,7 +111,7 @@ Phones and tablets ([On phones and tablets](#on-phones-and-tablets)):
 
 ## Versions and platforms
 
-Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/releases) page.
+Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/releases) page.
 
 | Version | What's new | Released for | Known issues (fixed in) |
 |---|---|---|---|

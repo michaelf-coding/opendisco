@@ -8,6 +8,9 @@ and known issues.
 
 ## Unreleased
 
+- **Updates and links use the GitHub account's new name**, michaelf-coding. The old address still
+  redirects, so earlier versions keep finding their updates.
+
 - **The window's dividers stay where you left them.** A divider you hadn't dragged moved a pixel
   or so each time the app was closed, for the first few times. It now keeps its saved place.
 
