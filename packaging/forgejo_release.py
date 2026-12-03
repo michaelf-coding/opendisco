@@ -12,7 +12,7 @@ anyone can download it. Uploading replaces same-named files an earlier run left.
 the build workflows' (build-linux.yml, build-android.yml); "missing" only reports, it never fails.
 
 FORGEJO_TOKEN (the job's token), FORGEJO_SERVER (https://git.nekohosting.moe) and FORGEJO_REPO
-(nekobyte-coding/opendisco) say where. The tokens are only ever sent to that server.
+(michaelf-coding/opendisco) say where. The tokens are only ever sent to that server.
 
 Downloading a draft's files needs OPENDISCO_RELEASE_READ_TOKEN as well: Forgejo serves a draft's
 files only to an account that can write releases, and the job's token doesn't count on those

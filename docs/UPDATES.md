@@ -110,7 +110,7 @@ Release workflow signs the whole set at the end.
 
 1. **Merge the "Release X.Y.Z" pull request and tag it** (an annotated tag `vX.Y.Z`, "OpenDisco
    X.Y.Z", on its merge commit). Tagging needs Michael's OK.
-2. **Create a draft release** on Forgejo (nekobyte-coding/opendisco → Releases → New release, and
+2. **Create a draft release** on Forgejo (michaelf-coding/opendisco → Releases → New release, and
    tick "draft") with the tag and the notes. It can start without any files.
 3. **Build Linux and Android in CI.** Actions → **Build Linux** → Run workflow, tag `vX.Y.Z`, and
    Actions → **Build Android**, same tag. They can run at the same time. Each checks that the
@@ -150,8 +150,8 @@ Release workflow signs the whole set at the end.
    replaced after signing, run it again.
 6. **Publish the release.** Within 5 minutes, the Git Box's sync checks the signature and puts the
    release on the update server.
-7. **GitHub:** push main and the tag to `michaelf-coding/opendisco` (public; the account was
-   `Nekobyte-Coding` until 2026-12-02, and the old address redirects there, so never make a repository
+7. **GitHub:** push main and the tag to `michaelf-coding/opendisco` (public; the account had
+   another name until 2026-12-02 and its old address redirects there, so never make a repository
    named opendisco under that old name), and publish the same tag there with the same installers plus `SHA256SUMS` and `SHA256SUMS.sig` from the signed
    Forgejo release (not `update-key`, and no secret). Without both files, the app passes over the
    GitHub release. The Forgejo repository stays private. Signing keys are kept as Forgejo
@@ -167,7 +167,7 @@ A signed release holds the installers, plus:
 
 ### The repository secrets
 
-You add these secrets yourself, at nekobyte-coding/opendisco → Settings → Actions → Secrets:
+You add these secrets yourself, at michaelf-coding/opendisco → Settings → Actions → Secrets:
 
 - `OPENDISCO_UPDATE_KEY`: random, 32 bytes or more, base64url, for example
   `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` run on a box, never pasted in a chat.
@@ -237,8 +237,11 @@ way as a fresh install, to move a copy onto signed updates. From then on, it upd
 
 ## What the Git Box needs
 
+The repository is `michaelf-coding/opendisco` on Forgejo from 2026-12-03; its old address
+redirects there.
+
 - The map entry `/etc/nginx/update-keys/opendisco.map` with the value of `OPENDISCO_UPDATE_KEY`.
-- The OpenDisco sync entry: Forgejo `nekobyte-coding/opendisco` → `/srv/updates/opendisco/`.
+- The OpenDisco sync entry: Forgejo `michaelf-coding/opendisco` → `/srv/updates/opendisco/`.
 - The release public key `keys/opendisco-release-signing.pub.pem` (fingerprint `9fa4b9b71ed68330`),
   for the sync's signature check (the command above).
 
