@@ -8,6 +8,11 @@ and known issues.
 
 ## Unreleased
 
+- **On a Mac, remembered passwords are OpenDisco's own in the Keychain.** They used to be filed
+  through macOS's security tool, which let any program you run read them without the Keychain
+  asking you. OpenDisco now files them itself, so another program that wants one makes the Keychain
+  ask first. Passwords remembered by an earlier version are moved over the first time they're used.
+
 - **Running from source on Linux with an older Toga: the list keeps up when a device's dot changes
   colour.** With Toga's GTK backend before 0.5.7 (what Debian 13's own PyGObject allows), a device
   whose status changed level, after Rescan device say, stopped the list being brought up to date,
