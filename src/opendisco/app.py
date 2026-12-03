@@ -1524,6 +1524,15 @@ class OpenDiscoApp(toga.App):
                 layer.setCornerRadius(6.0)
                 layer.setMasksToBounds(True)
                 layer.setBorderColor(ctypes.cast(self._edge_colours[colour], type(layer.borderColor)))
+            # what's inside is rounded too, a pixel less, so its square corners don't cover the
+            # outline's curve
+            inner = [self.drawer._impl.native]
+            if isinstance(self.table, toga.Table):
+                inner.append(self.table._impl.native)
+            for view in inner:
+                view.setWantsLayer(True)
+                view.layer.setCornerRadius(5.0)
+                view.layer.setMasksToBounds(True)
             for layer in list(tab_layer.sublayers or ()):  # the tab view's grey box
                 if str(layer.name) == "NSTabViewBezel":
                     layer.setHidden(True)
