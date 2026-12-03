@@ -8,6 +8,9 @@ and known issues.
 
 ## Unreleased
 
+- **Updates and links use the GitHub account's new name**, michaelf-coding. The old address still
+  redirects, so earlier versions keep finding their updates.
+
 - **On a Mac, remembered passwords are OpenDisco's own in the Keychain.** They used to be filed
   through macOS's security tool, which let any program you run read them without the Keychain
   asking you. OpenDisco now files them itself, so another program that wants one makes the Keychain

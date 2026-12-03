@@ -2,7 +2,7 @@
 
 OpenDisco (Open Discovery Tool for Ubiquiti Devices). Copyright 2026 Michael Froehlke.
 
-Licensed under the Apache License, Version 2.0. The license text is in the LICENSE file that comes with OpenDisco, and in its repository at github.com/Nekobyte-Coding/opendisco.
+Licensed under the Apache License, Version 2.0. The license text is in the LICENSE file that comes with OpenDisco, and in its repository at github.com/michaelf-coding/opendisco.
 
 OpenDisco's installers, packages and apps also include the third-party components listed below. Each is the work of its own authors and is used under its own license, whose full text is at the end of this file. Nothing in OpenDisco's Terms of Use limits any right that these licenses grant, and the Terms' disclaimers of warranty and limits of liability are also made on behalf of these components' authors and contributors.
 
@@ -18,13 +18,13 @@ Not included in OpenDisco's own files:
 ## Source code
 
 Some of these licenses require the source code to be available to anyone who receives the program:
-- asyncssh (Android, iPhone and iPad, Linux AppImage): OpenDisco distributes asyncssh under the Eclipse Public License 2.0, and its source code is available under that license. The exact source distribution, asyncssh-2.23.1.tar.gz, is attached to each OpenDisco release at github.com/Nekobyte-Coding/opendisco/releases, and is also at pypi.org/project/asyncssh/2.23.1.
+- asyncssh (Android, iPhone and iPad, Linux AppImage): OpenDisco distributes asyncssh under the Eclipse Public License 2.0, and its source code is available under that license. The exact source distribution, asyncssh-2.23.1.tar.gz, is attached to each OpenDisco release at github.com/michaelf-coding/opendisco/releases, and is also at pypi.org/project/asyncssh/2.23.1.
 - PyGObject and pycairo (Linux .deb, .rpm and AppImage): both are used under the GNU Lesser General Public License 2.1. Their complete source distributions, pygobject-3.58.1.tar.gz and pycairo-1.29.2.tar.gz, are attached to each OpenDisco release, and are also at pypi.org/project/PyGObject/3.58.1 and pypi.org/project/pycairo/1.29.2. They are separate files, in /usr/lib/opendisco/app_packages (the .deb), /usr/lib64/opendisco/app_packages (the .rpm) or usr/python/lib/python3.13/site-packages inside the AppImage (which its --appimage-extract option unpacks), so they can be replaced with modified versions. Modifying them for one's own use, and reverse engineering OpenDisco to debug such modifications, are permitted.
 - certifi (iPhone and iPad) and Mozilla's CA certificate bundle (Android): both are under the Mozilla Public License 2.0. certifi's Source Code Form is in certifi-2026.10.23.tar.gz, attached to each OpenDisco release and also at pypi.org/project/certifi/2026.10.23. Android's bundle is Chaquopy's own copy, assets/chaquopy/cacert.pem in the APK: a text file, which is itself its Source Code Form.
 - NSIS (the Windows installer): the setup .exe is built with NSIS 3.13, whose LZMA decompression module is under the Common Public License 1.0. NSIS's source code, nsis-3.13-src.tar.bz2, is attached to each OpenDisco release, and is also at nsis.sourceforge.io/Download.
 - GLib's girepository-2.0 (Linux AppImage): the AppImage carries libgirepository-2.0.so.0 from Ubuntu 24.04's glib2.0 2.80.0-6ubuntu3.10, under the GNU Lesser General Public License 2.1 or later. Its complete source package, glib2.0_2.80.0-6ubuntu3.10.dsc with glib2.0_2.80.0.orig.tar.xz, glib2.0_2.80.0.orig-unicode-data.tar.xz and glib2.0_2.80.0-6ubuntu3.10.debian.tar.xz, is attached to each OpenDisco release that has an AppImage, and is also at launchpad.net/ubuntu/+source/glib2.0/2.80.0-6ubuntu3.10. The library is a separate file, usr/lib/fallback/libgirepository-2.0.so.0 inside the AppImage, used only where the system has no girepository-2.0, so it can be replaced with a modified version.
 - libfuse (Linux AppImage): the AppImage starts through AppImage's type2-runtime, which is statically linked with libfuse 3.15.0, under the GNU Lesser General Public License 2.1. So that the runtime can be rebuilt and relinked with a modified libfuse, each OpenDisco release that has an AppImage attaches libfuse's source, fuse-3.15.0.tar.xz (also at github.com/libfuse/libfuse/releases/tag/fuse-3.15.0), and the runtime's complete source at the commit it was built from, type2-runtime-fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar.xz (also at github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef). The runtime's source includes its build scripts and the patch it applies to libfuse (patches/libfuse/mount.c.diff). The runtime's other parts, musl, squashfuse, Zstandard, zlib and mimalloc, are under permissive licenses, and its build scripts say where each comes from.
-- OpenDisco's own source code is at github.com/Nekobyte-Coding/opendisco.
+- OpenDisco's own source code is at github.com/michaelf-coding/opendisco.
 
 ## Components
 

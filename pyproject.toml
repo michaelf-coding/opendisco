@@ -10,7 +10,7 @@
 project_name = "opendisco"
 bundle = "com.michaelfroehlke"
 version = "2.0.0"
-url = "https://github.com/Nekobyte-Coding/opendisco"
+url = "https://github.com/michaelf-coding/opendisco"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 author = "Michael Froehlke"
