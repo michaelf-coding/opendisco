@@ -27,9 +27,9 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from opendisco import i18n, webpane
+from opendisco import i18n, sshcommon, webpane
 from opendisco.i18n import N_, _, tr
-from opendisco.sshcommon import ANSI
+from opendisco.sshcommon import ANSI, host_key_alias as host_key_alias
 
 IS_WINDOWS = sys.platform == "win32"
 RESOURCES = Path(__file__).with_name("resources")
@@ -76,6 +76,7 @@ def in_app_terminals() -> bool:
 # ---------------------------------------------------------------------------
 
 _LEGACY = None
+_LEGACY_LOCK = threading.Lock()
 
 
 def legacy_ssh_options() -> list:
@@ -84,49 +85,54 @@ def legacy_ssh_options() -> list:
     some builds drop them entirely, which makes naming them an error, so only the ones this
     ssh still has are added. They're appended, so ssh still prefers the strong ones."""
     global _LEGACY
-    if _LEGACY is None:
-        wanted = {"KexAlgorithms": ("kex", ["diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
-                                            "diffie-hellman-group1-sha1"]),
-                  "HostKeyAlgorithms": ("key", ["ssh-rsa", "ssh-dss"]),
-                  "Ciphers": ("cipher", ["aes128-cbc", "aes256-cbc", "3des-cbc"])}
-        _LEGACY = []
-        for option, (query, names) in wanted.items():
-            try:
-                known = subprocess.run([ssh_program(), "-Q", query], capture_output=True, text=True, timeout=5,
-                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
-            except (OSError, subprocess.SubprocessError):
-                continue
-            have = [n for n in names if n in known]
-            if have:
-                _LEGACY += ["-o", f"{option}=+{','.join(have)}"]
-    return _LEGACY
+    if _LEGACY is not None:
+        return list(_LEGACY)
+    with _LEGACY_LOCK:
+        if _LEGACY is None:
+            wanted = {"KexAlgorithms": ("kex", ["diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
+                                                "diffie-hellman-group1-sha1"]),
+                      "HostKeyAlgorithms": ("key", ["ssh-rsa", "ssh-dss"]),
+                      "Ciphers": ("cipher", ["aes128-cbc", "aes256-cbc", "3des-cbc"])}
+            opts = []
+            for option, (query, names) in wanted.items():
+                try:
+                    known = subprocess.run([ssh_program(), "-Q", query], capture_output=True, text=True, timeout=5,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                have = [n for n in names if n in known]
+                if have:
+                    opts += ["-o", f"{option}=+{','.join(have)}"]
+            _LEGACY = opts
+        return list(_LEGACY)
 
 
 def ssh_program() -> str:
     return shutil.which("ssh") or ("ssh.exe" if IS_WINDOWS else "/usr/bin/ssh")
 
 
-def host_key_alias(mac: str | None, ip: str) -> str:
-    """The name ssh files a device's host key under: its MAC, so a different radio at the same
-    factory address isn't mistaken for the last one, while a changed key on the same device is
-    still caught."""
-    mac = (mac or "").lower()
-    valid = re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac)  # (anything else could be a known_hosts pattern)
-    return "ubnt-" + mac.replace(":", "") if valid else ip
-
-
 def ssh_argv(ip: str, port: int, user: str, alias: str, known_hosts: Path) -> list:
+    sshcommon.validate_ip(ip)
+    sshcommon.validate_port(port)
+    if user and not sshcommon.valid_user(user):
+        raise ValueError(f"invalid SSH username: {user!r}")
+    if not isinstance(alias, str) or not sshcommon._ALIAS_RE.fullmatch(alias):
+        raise ValueError(f"invalid SSH host key alias: {alias!r}")
+    kh = str(known_hosts)
+    if not kh or any(c in kh for c in ("\r", "\n", "\x00", '"')):
+        raise ValueError(f"invalid known_hosts path: {kh!r}")
     argv = [ssh_program(), "-p", str(port),  # quoted: ssh splits this option on spaces ("Application Support")
             "-o", f'UserKnownHostsFile="{known_hosts}"', "-o", "StrictHostKeyChecking=accept-new",
             "-o", f"HostKeyAlias={alias}", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
             "-o", "ControlMaster=no", "-o", "ControlPath=none", *legacy_ssh_options()]  # (no connection shared)
     if user:
         argv += ["-l", user]
-    return argv + [ip]
+    return argv + ["--", ip]
 
 
 def ping_argv(ip: str) -> list:
-    return ["ping", "-t", ip] if IS_WINDOWS else [shutil.which("ping") or "/sbin/ping", ip]
+    sshcommon.validate_ip(ip)
+    return ["ping", "-t", ip] if IS_WINDOWS else [shutil.which("ping") or "/sbin/ping", "--", ip]
 
 
 def forget_host_key(alias: str, known_hosts: Path) -> bool:
@@ -545,6 +551,7 @@ class TerminalPane(webpane.Bridge):
         self.on_close = on_close
         self.dark = dark  # the page's look: dark as a terminal usually is, or light with the app (set_theme)
         self.device = None  # the device show_device last showed for
+        self._pump_wake = False
         self.view = toga.WebView(style=Pack(flex=1))
         self.view.set_content("https://terminal.invalid/", page_html(dark))
         self.choice = toga.Selection(items=[], on_change=self._chosen, style=Pack(width=360))
@@ -575,11 +582,13 @@ class TerminalPane(webpane.Bridge):
             title += " ·"
         session = make(sid, title)
         self.sessions[sid] = session
+        self._pump_wake = True
         self._refresh_choice(session)
         self._start_pump()
         return session
 
     def show(self, session: Session) -> None:
+        self._pump_wake = True
         if self.choice.value != session.title:
             self.choice.value = session.title  # _chosen does the rest
         else:
@@ -592,6 +601,7 @@ class TerminalPane(webpane.Bridge):
         if device_key == self.device:
             return
         self.device = device_key
+        self._pump_wake = True
         session = next((self.sessions[sid] for sid in reversed(self.order)
                         if self.sessions[sid].device_key == device_key), None)
         if session:
@@ -605,6 +615,7 @@ class TerminalPane(webpane.Bridge):
             self.order.remove(session.sid)
         self.order.append(session.sid)
         self.close_button.enabled = True
+        self._pump_wake = True
         self._js(f"show({json.dumps(session.sid)})")
 
     def _chosen(self, widget, **kwargs):
@@ -647,8 +658,10 @@ class TerminalPane(webpane.Bridge):
 
     # -- talking to the page (_js and _start_pump: webpane.Bridge) ---------
     async def _pump(self) -> None:
-        """Every 30 ms: keystrokes and terminal sizes from the page, output to it. Twice a second
-        once no session is running and nothing moved: ended sessions only stay until closed."""
+        """Every 30 ms while active: keystrokes and terminal sizes from the page, output to it.
+        Backs off to 0.15 s and 0.5 s when idle or when no session is running, waking at once
+        on activity, opening, or switching sessions."""
+        idle_ticks = 0
         try:
             while self.sessions or self.calls:
                 if not self.ready:
@@ -675,7 +688,19 @@ class TerminalPane(webpane.Bridge):
                         batch[sid] = base64.b64encode(data).decode()
                 if batch:
                     self.view.evaluate_javascript(f"write({json.dumps(batch)})")
-                busy = items or batch or any(getattr(s, "alive", True) for s in self.sessions.values())
-                await asyncio.sleep(0.03 if busy else 0.5)
+                alive = any(getattr(s, "alive", True) for s in self.sessions.values())
+                woke = getattr(self, "_pump_wake", False)
+                if woke:
+                    self._pump_wake = False
+                if items or batch or woke:
+                    idle_ticks = 0
+                    delay = 0.03
+                elif not alive:
+                    idle_ticks = 60
+                    delay = 0.5
+                else:
+                    idle_ticks += 1
+                    delay = 0.03 if idle_ticks < 33 else (0.15 if idle_ticks < 60 else 0.5)
+                await asyncio.sleep(delay)
         finally:
             self.pumping = False

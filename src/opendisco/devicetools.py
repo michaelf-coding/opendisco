@@ -32,6 +32,7 @@ here runs in a worker thread.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -43,8 +44,10 @@ import socket
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 
 from opendisco import core, ethlink, i18n, linkhealth, tls
@@ -297,27 +300,49 @@ def version_key(text: str) -> tuple:
 # ---------------------------------------------------------------------------
 
 _INDEX = None  # (when fetched, items)
+_INDEX_LOCK = threading.Lock()
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects away from HTTPS (e.g. to http:// or file://)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        parts = urllib.parse.urlsplit(target)
+        if parts.scheme.lower() != "https" or not parts.netloc:
+            raise ToolError(_("Refused a firmware URL that isn't HTTPS."))
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 def _open(url: str, timeout: float = 30):
     """A request to the firmware server, its certificate checked the way the app's other
-    downloads are (tls.context: the system's root certificates, certifi's on iOS)."""
+    downloads are (tls.context: the system's root certificates, certifi's on iOS). HTTPS only."""
+    parts = urllib.parse.urlsplit(str(url or ""))
+    if parts.scheme.lower() != "https" or not parts.netloc:
+        raise ToolError(_("Refused a firmware URL that isn't HTTPS."))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
-    return tls.urlopen(request, timeout)
+    opener = urllib.request.build_opener(
+        _HttpsOnlyRedirectHandler(),
+        urllib.request.HTTPSHandler(context=tls.context()),
+    )
+    return opener.open(request, timeout=timeout)
 
 
 def firmware_index(refresh: bool = False) -> list:
     """Every product's latest firmware, as the firmware server lists it (one request, kept a while)."""
     global _INDEX
-    if _INDEX and not refresh and time.time() - _INDEX[0] < INDEX_TTL:
-        return _INDEX[1]
+    with _INDEX_LOCK:
+        if _INDEX and not refresh and time.time() - _INDEX[0] < INDEX_TTL:
+            return _INDEX[1]
     try:
         with _open(INDEX_URL) as reply:
             items = json.loads(reply.read().decode("utf-8"))["_embedded"]["firmware"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ToolError(tr("Ubiquiti's firmware server didn't answer ({reason}).", reason=_reason(e))) from None
-    _INDEX = (time.time(), [i for i in items if isinstance(i, dict)])
-    return _INDEX[1]
+    cleaned = [i for i in items if isinstance(i, dict)]
+    with _INDEX_LOCK:
+        _INDEX = (time.time(), cleaned)
+        return _INDEX[1]
 
 
 def _reason(e) -> str:
@@ -553,8 +578,8 @@ def install_firmware(d, login: sshrun.Login, path: Path, report, stop=None, vers
         raise
 
     report(_("Checking the copy on the device…"), None)
-    copied = _said_md5(sshrun.run(login, _ARRIVED.format(path=target), stop=stop).out)
-    if copied and copied != _md5(path):
+    arrived = sshrun.run(login, _ARRIVED.format(path=target), stop=stop).out
+    if path.stat().st_size == 0 or not _arrived_whole(arrived, path):
         sshrun.run(login, f"rm -f {target}", stop=stop)
         raise ToolError(_("The copy on the device doesn't match the download: it was damaged on the way."))
     if steps["check"]:
@@ -1015,21 +1040,31 @@ def _run_staged(login: sshrun.Login, command: str, staged: str, what: str, apply
                            "couldn't reach it again to confirm. Reload the config once it answers."), "unknown")
 
 
-# A file's MD5 and size as the device sees it, each after a marker: on Windows the output comes
-# through the console, mixed with ssh's password prompt, and its lines can run together.
-_ARRIVED = "echo md5=$(md5sum < {path} 2>/dev/null); echo size=$(wc -c < {path})"
+# A file's MD5, SHA-256 and size as the device sees it, each after a marker: on Windows the
+# output comes through the console, mixed with ssh's password prompt, and its lines can run together.
+_ARRIVED = ("echo md5=$(md5sum < {path} 2>/dev/null); "
+            "echo sha256=$(sha256sum < {path} 2>/dev/null); "
+            "echo size=$(wc -c < {path} 2>/dev/null)")
 
 
 def _said_md5(said: str) -> str:
-    m = re.search(r"md5=([0-9a-f]{32})", said)
-    return m.group(1) if m else ""
+    m = re.search(r"md5=([0-9a-fA-F]{32})", said)
+    return m.group(1).lower() if m else ""
+
+
+def _said_sha256(said: str) -> str:
+    m = re.search(r"sha256=([0-9a-fA-F]{64})", said)
+    return m.group(1).lower() if m else ""
 
 
 def _arrived_whole(said: str, local: Path) -> bool:
-    """The MD5 and size the device reports (_ARRIVED) match the file sent (no md5sum there:
-    the size alone)."""
-    copied, size = _said_md5(said), re.search(r"size=\s*(\d+)", said)
-    if copied and copied != _md5(local):
+    """The MD5, SHA-256 and size the device reports (_ARRIVED) match the file sent (no hash
+    command there: the exact size is still required)."""
+    copied_md5, copied_sha256 = _said_md5(said), _said_sha256(said)
+    size = re.search(r"size=\s*(\d+)", said)
+    if copied_md5 and copied_md5 != _md5(local):
+        return False
+    if copied_sha256 and copied_sha256 != _sha256(local):
         return False
     return bool(size) and int(size.group(1)) == local.stat().st_size
 
@@ -1120,7 +1155,20 @@ def push_config(login: sshrun.Login, kind: str, text: str, apply: bool, report=N
     raise ToolError(_("The app can't write this device's config."))
 
 
-def edgeos_script(apply: bool) -> str:
+def _make_remote_tempdir(login: sshrun.Login, prefix: str, stop=None) -> str:
+    """Create a private (0700) per-run temporary directory under /tmp on the device."""
+    token = secrets.token_hex(6)
+    candidate = f"/tmp/{prefix}.{token}"
+    cmd = (f"(umask 077; mktemp -d /tmp/{prefix}.XXXXXX 2>/dev/null "
+           f"|| {{ mkdir -m 0700 {candidate} && echo {candidate}; }})")
+    out = sshrun.run(login, cmd, stop=stop).out.replace("\r", "")
+    matches = re.findall(rf"(?m)^\s*(/tmp/{re.escape(prefix)}\.[A-Za-z0-9._-]+)\s*$", out)
+    if not matches:
+        raise ToolError(_("Couldn't create a temporary folder on the device."))
+    return matches[-1]
+
+
+def edgeos_script(apply: bool, script: str = EDGEOS_SCRIPT, staged: str = EDGEOS_STAGED, workdir: str = "") -> str:
     """The script that takes the staged config.boot on an EdgeRouter. Apply: begin; load; commit;
     save; end, as EdgeOS's configure, load, commit and save do. Save: the same load, only to
     check EdgeOS reads it, then discard; the file becomes /config/config.boot, which the next
@@ -1139,16 +1187,20 @@ def edgeos_script(apply: bool) -> str:
                '$W discard >/dev/null\n'
                '$W end\n'
                f'[ $rc = 0 ] && {{ cat "$F.run" > {EDGEOS_CONFIG} || rc=8; }}\n')
+    q_script = shlex.quote(script)
+    q_staged = shlex.quote(staged)
+    out_file = shlex.quote(f"{workdir}/load.out") if workdir else "/tmp/opendisco-load.out"
+    trap_cmd = f"rm -rf {shlex.quote(workdir)}" if workdir else f'rm -f "$F.run" "$F.load" "$OUT" {q_script}'
     return ("#!/bin/sh\n"
             f"# OpenDisco: {'loads, commits and saves' if apply else 'checks, then saves for the next boot,'} "
-            f"the config in {EDGEOS_STAGED}.\n"
-            + _edgeos_in_group(EDGEOS_SCRIPT) +
+            f"the config in {staged}.\n"
+            + _edgeos_in_group(script, workdir) +
             f"W={EDGEOS_WRAPPER}\n"
-            f"F={EDGEOS_STAGED}\n"
-            "OUT=/tmp/opendisco-load.out\n"
+            f"F={q_staged}\n"
+            f"OUT={out_file}\n"
+            f"trap {shlex.quote(trap_cmd)} EXIT  # another login can't replace them\n"
             'mv -f "$F" "$F.run" || exit 3\n'
             'cp "$F.run" "$F.load" || exit 3  # load migrates the file it loads in place\n'
-            f'trap \'rm -f "$F.run" "$F.load" "$OUT" {EDGEOS_SCRIPT}\' EXIT  # another login can\'t replace them\n'
             '$W begin || { echo "EdgeOS did not start a config session."; exit 4; }\n'
             '$W load "$F.load" >"$OUT" 2>&1\n'
             "rc=$?\n"
@@ -1191,11 +1243,40 @@ def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=
     if not tools["apply"]:
         raise ToolError(tools["why"])
     say(_("Copying the config to the device…"))
-    _stage(login, [(edgeos_script(apply), EDGEOS_SCRIPT), (text, EDGEOS_STAGED)], what, untouched, stop)
+    try:
+        rdir = _make_remote_tempdir(login, "opendisco-cfg", stop)
+    except sshrun.SSHError as e:
+        if e.kind in ("auth", "key", "cancelled"):
+            raise
+        raise LostConnection(f"{untouched} ({e})", "not done") from None
+    script, staged = f"{rdir}/config.sh", f"{rdir}/config.boot"
+    try:
+        _stage(login, [(edgeos_script(apply, script=script, staged=staged, workdir=rdir), script),
+                       (text, staged)], what, untouched, stop, private=True)
+    except BaseException:
+        try:
+            sshrun.run(login, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+        except Exception:
+            pass
+        raise
     say(_("Loading and committing it: EdgeOS restarts what the change affects…") if apply
         else _("Checking that EdgeOS reads it, then saving it as the boot config…"))
-    code, said, sent, dropped = _run_staged(login, f"sh {EDGEOS_SCRIPT}", EDGEOS_STAGED, what, apply, [login],
-                                            confirm_within, stop, say, EDGEOS_CONFIG_LOG)
+    try:
+        code, said, sent, dropped = _run_staged(login, f"sh {shlex.quote(script)}", staged, what, apply, [login],
+                                                confirm_within, stop, say, EDGEOS_CONFIG_LOG)
+    except LostConnection as e:
+        if e.outcome == "not done":
+            try:
+                sshrun.run(login, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+            except Exception:
+                pass
+        raise
+    except BaseException:
+        try:
+            sshrun.run(login, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+        except Exception:
+            pass
+        raise
     nothing = "opendisco: nothing to commit" in said
     said = "\n".join(l for l in said.split("\n") if not l.startswith("opendisco:")).strip()
     if code:
@@ -1276,6 +1357,24 @@ def backup_folder(mac: str, root=None) -> Path:
     return backup_root(root) / core.norm_mac(mac).replace(":", "-")
 
 
+_BACKUP_LOCK = threading.Lock()
+_BACKUP_COUNTS: dict[tuple[Path, str], int] = {}
+_BACKUP_COUNTS_LOCK = threading.Lock()
+
+
+def _invalidate_backup_count(mac: str | None = None, root=None) -> None:
+    with _BACKUP_COUNTS_LOCK:
+        if mac and core.valid_mac(mac):
+            norm = core.norm_mac(mac)
+            if root is not None:
+                _BACKUP_COUNTS.pop((backup_root(root).resolve(), norm), None)
+            else:
+                for key in [k for k in _BACKUP_COUNTS if k[1] == norm]:
+                    _BACKUP_COUNTS.pop(key, None)
+        else:
+            _BACKUP_COUNTS.clear()
+
+
 def save_backup(d, text: str, kind: str, reason: str = "backup", root=None) -> Backup:
     """Keep a config of the device: <MAC folder>/<date>_<time>_<file name>, and beside it the
     same name + .json with where it came from."""
@@ -1285,19 +1384,26 @@ def save_backup(d, text: str, kind: str, reason: str = "backup", root=None) -> B
     folder.mkdir(parents=True, exist_ok=True)
     when = time.time()
     stamp, name = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(when)), CONFIG_NAMES[kind]
-    path, n = folder / f"{stamp}_{name}", 2
-    while path.exists():
-        path, n = folder / f"{stamp}-{n}_{name}", n + 1
     data = text.encode("utf-8")
     meta = {"mac": d.mac, "ip": d.ip, "name": d.name, "model": d.model_code,
             "platform": d.fw_platform or d.info.get("platform") or "",
             "firmware": d.info.get("firmware") or d.firmware or "", "kind": kind, "file": CONFIG_FILES[kind],
             "reason": reason, "saved": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(when)),
             "sha256": hashlib.sha256(data).hexdigest(), "app": f"OpenDisco {core.__version__}"}
-    for target, content in ((path, data), (_meta_path(path), json.dumps(meta, indent=1).encode("utf-8"))):
-        part = target.with_name(target.name + ".part")
-        part.write_bytes(content)
-        os.replace(part, target)
+    meta_bytes = json.dumps(meta, indent=1).encode("utf-8")
+    with _BACKUP_LOCK:
+        path, n = folder / f"{stamp}_{name}", 2
+        while path.exists():
+            path, n = folder / f"{stamp}-{n}_{name}", n + 1
+        for target, content in ((path, data), (_meta_path(path), meta_bytes)):
+            part = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")
+            try:
+                part.write_bytes(content)
+                os.replace(part, target)
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
+    _invalidate_backup_count(d.mac, root)
     return Backup(path, when, meta)
 
 
@@ -1343,12 +1449,43 @@ def list_backups(mac: str | None = None, root=None) -> list:
                 continue
             meta = _read_meta(path)
             when = None
-            try:
-                when = time.mktime(time.strptime(str(meta.get("saved", ""))[:19], "%Y-%m-%dT%H:%M:%S"))
-            except ValueError:
-                pass
-            found.append(Backup(path, when or path.stat().st_mtime, meta))
+            saved = str(meta.get("saved", "") or "").strip()
+            if saved:
+                try:
+                    when = datetime.fromisoformat(saved).timestamp()
+                except ValueError:
+                    try:
+                        when = datetime.strptime(saved, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+                    except ValueError:
+                        try:
+                            when = time.mktime(time.strptime(saved[:19], "%Y-%m-%dT%H:%M:%S"))
+                        except ValueError:
+                            pass
+            found.append(Backup(path, when if when is not None else path.stat().st_mtime, meta))
     return sorted(found, key=lambda b: b.when, reverse=True)
+
+
+def backup_count(mac: str, root: Path | None = None) -> int:
+    """How many saved config backups exist for mac, cached by (resolved root, normalized MAC)."""
+    if not mac or not core.valid_mac(mac):
+        return 0
+    norm = core.norm_mac(mac)
+    resolved = backup_root(root).resolve()
+    key = (resolved, norm)
+    with _BACKUP_COUNTS_LOCK:
+        cached = _BACKUP_COUNTS.get(key)
+    if cached is not None:
+        return cached
+    folder = resolved / norm.replace(":", "-")
+    count = 0
+    if folder.is_dir():
+        try:
+            count = sum(1 for p in folder.iterdir() if not p.name.endswith((".json", ".part")) and p.is_file())
+        except OSError:
+            count = 0
+    with _BACKUP_COUNTS_LOCK:
+        _BACKUP_COUNTS[key] = count
+    return count
 
 
 def backup_macs(root=None) -> list:
@@ -1363,6 +1500,11 @@ def backup_macs(root=None) -> list:
 def delete_backup(backup: Backup) -> None:
     backup.path.unlink(missing_ok=True)
     _meta_path(backup.path).unlink(missing_ok=True)
+    mac = str(backup.meta.get("mac") or "") if isinstance(backup.meta, dict) else ""
+    if not core.valid_mac(mac):
+        folder_mac = backup.path.parent.name.replace("-", ":")
+        mac = folder_mac if core.valid_mac(folder_mac) else ""
+    _invalidate_backup_count(mac or None, backup.path.parent.parent if mac else None)
 
 
 def read_config_file(path) -> tuple:
@@ -1529,7 +1671,7 @@ def backup_jobs(devices, saved_login, route, none: str = N_("no saved login")) -
 
 
 def back_up_all(jobs: list, report=None, stop: threading.Event | None = None, at_once: int = BACKUP_AT_ONCE,
-                busy: dict | None = None) -> None:
+                busy: dict | None = None, busy_lock=None) -> None:
     """Back up each waiting job's device (back_up), at_once at a time, each in a thread of its own;
     returns when all are done. A job holds its device and the ones on its route while it runs, so
     no device ever has two of its SSH sessions at once. busy: device key -> what else is running
@@ -1539,6 +1681,7 @@ def back_up_all(jobs: list, report=None, stop: threading.Event | None = None, at
     starts after it's set, and those running are cancelled."""
     say = report or (lambda job: None)
     busy = {} if busy is None else busy
+    b_lock = contextlib.nullcontext() if busy_lock is None else busy_lock
     pending = [job for job in jobs if job.state == "waiting"]
     held, running = set(), [0]
     changed = threading.Condition()
@@ -1551,34 +1694,42 @@ def back_up_all(jobs: list, report=None, stop: threading.Event | None = None, at
         finally:
             with changed:
                 held.difference_update(keys)
-                for key in keys:
-                    if busy.get(key) in ("backing up", "a backup through it"):
-                        busy.pop(key, None)
+                with b_lock:
+                    for key in keys:
+                        if busy.get(key) in ("backing up", "a backup through it"):
+                            busy.pop(key, None)
                 running[0] -= 1
                 changed.notify_all()
             say(job)
 
     with changed:
         while pending and not (stop is not None and stop.is_set()):
-            ready = next((job for job in pending if not job.keys & held and not any(busy.get(k) for k in job.keys)),
-                         None)
-            if ready is None and not running[0]:  # the rest wait on devices busy with another tool
-                for job in pending:
-                    what = next((busy[k] for k in job.keys if busy.get(k)), N_("another tool"))
+            stuck, started = None, None
+            with b_lock:
+                ready = next((job for job in pending if not job.keys & held and not any(busy.get(k) for k in job.keys)),
+                             None)
+                if ready is None and not running[0]:  # the rest wait on devices busy with another tool
+                    stuck = [(job, next((busy[k] for k in job.keys if busy.get(k)), N_("another tool")))
+                             for job in pending]
+                elif ready is not None and running[0] < at_once:
+                    pending.remove(ready)
+                    keys = ready.keys
+                    held.update(keys)
+                    for key in keys:
+                        busy[key] = N_("backing up") if key == ready.d.key else N_("a backup through it")  # shown by the GUI
+                    running[0] += 1
+                    ready.state = "backing up"
+                    started = (ready, keys)
+            if stuck is not None:
+                for job, what in stuck:
                     job.state, job.said = "failed", tr("busy ({task})", task=_(what))
                     say(job)
                 pending = []
                 break
-            if ready is None or running[0] >= at_once:
+            if started is None:
                 changed.wait(1)
                 continue
-            pending.remove(ready)
-            keys = ready.keys
-            held.update(keys)
-            for key in keys:
-                busy[key] = N_("backing up") if key == ready.d.key else N_("a backup through it")  # shown by the GUI
-            running[0] += 1
-            ready.state = "backing up"
+            ready, keys = started
             say(ready)
             threading.Thread(target=run, args=(ready, keys), daemon=True).start()
         while running[0]:
@@ -1714,8 +1865,8 @@ class Sightings(list):
     text: str = ""
 
 
-def scan_command(fam: str) -> str:
-    """One command that writes everything the device can tell about its neighbours to SCAN_FILE,
+def scan_command(fam: str, path: str = SCAN_FILE) -> str:
+    """One command that writes everything the device can tell about its neighbours to path,
     which then travels by scp (Windows' console would wrap long JSON lines). Its own name,
     interfaces and addresses come too, for a device given only by its address."""
     parts = ["echo @@arp", "cat /proc/net/arp"]
@@ -1742,11 +1893,12 @@ def scan_command(fam: str) -> str:
               "echo @@end"]
     return "sh -c '" + "; ".join(f"{p} 2>/dev/null" if not p.startswith(("echo", "if", "for")) else p
                                  for p in parts) + \
-           f"' >{SCAN_FILE} 2>/dev/null"
+           f"' >{shlex.quote(path)} 2>/dev/null"
 
 
 def _read_written(login: sshrun.Login, command: str, path: str, stop=None) -> str:
     """Run a command that writes its output to path on the device, then bring the file back."""
+    q_path = shlex.quote(path)
     sshrun.run(login, command, timeout=90, stop=stop)
     try:
         try:
@@ -1754,16 +1906,17 @@ def _read_written(login: sshrun.Login, command: str, path: str, stop=None) -> st
         except sshrun.SSHError as e:
             if e.kind != "forwarding":
                 raise
-            return sshrun.run(login, f"cat {path}", timeout=90, stop=stop).out  # through the hop's client
+            return sshrun.run(login, f"cat {q_path}", timeout=90, stop=stop).out  # through the hop's client
     finally:
         try:
-            sshrun.run(login, f"rm -f {path}", stop=stop)
+            sshrun.run(login, f"rm -f {q_path}", stop=stop)
         except sshrun.SSHError:
             pass
 
 
 def read_scan(login: sshrun.Login, fam: str, stop=None) -> str:
-    return _read_written(login, scan_command(fam), SCAN_FILE, stop)
+    path = f"/tmp/opendisco-scan-{secrets.token_hex(6)}.txt"
+    return _read_written(login, scan_command(fam, path), path, stop)
 
 
 def sections(text: str) -> dict:
@@ -1915,17 +2068,19 @@ def scan_from_address(res, login: sshrun.Login, local: set = frozenset()) -> tup
     return finder, sightings, seen, new
 
 
-# Link health (airMAX): mca-status, airOS's summary of the radio (its mode, channel, noise floor
-# and, on a station, its signal and rates; ubntbox, airOS's multi-call program, runs it where it
-# isn't a command of its own), and wstalist, its station list, both written to LINK_FILE and
-# brought back by scp like a scan's.
-LINK_COMMAND = (f"sh -c 'echo @@status; mca-status 2>/dev/null || ubntbox mca-status 2>/dev/null; echo @@stations; "
-                f"wstalist 2>/dev/null; echo @@end' >{LINK_FILE} 2>/dev/null")
+def link_command(path: str = LINK_FILE) -> str:
+    """Link health (airMAX): mca-status and wstalist written to path on the device."""
+    return (f"sh -c 'echo @@status; mca-status 2>/dev/null || ubntbox mca-status 2>/dev/null; echo @@stations; "
+            f"wstalist 2>/dev/null; echo @@end' >{shlex.quote(path)} 2>/dev/null")
+
+
+LINK_COMMAND = link_command(LINK_FILE)
 
 
 def read_link(login: sshrun.Login, stop=None) -> dict:
     """The radio's link health (linkhealth.parse); a ToolError when it isn't an airOS radio."""
-    parts = sections(_read_written(login, LINK_COMMAND, LINK_FILE, stop))
+    path = f"/tmp/opendisco-link-{secrets.token_hex(6)}.txt"
+    parts = sections(_read_written(login, link_command(path), path, stop))
     status = [line for line in parts.get("status", []) if line.strip()]
     if not any("=" in line for line in status):
         raise ToolError(tr("{device} has no mca-status: it isn't an airOS radio.", device=login.where))
@@ -2020,6 +2175,27 @@ def merge_scan(res, finder, sightings: list, local: set = frozenset()) -> tuple:
 # until adopted). Anyone who can reach a device that still takes one can log in to it.
 FACTORY_LOGINS = {("ubnt", "ubnt"), ("ui", "ui"), ("root", "ubnt"), ("root", "ui")}
 FACTORY_PASSWORDS = {password for _user, password in FACTORY_LOGINS}
+_FALLBACK_FACTORY_LOCK = threading.RLock()
+
+
+def _factory_lock():
+    return getattr(core, "FACTORY_LOGINS_LOCK", _FALLBACK_FACTORY_LOCK)
+
+
+def _device_macs(d) -> list[str]:
+    fn = getattr(core, "device_macs", None)
+    if callable(fn):
+        return list(fn(d))
+    macs = []
+    primary = getattr(d, "mac", None)
+    if primary and core.valid_mac(primary):
+        macs.append(core.norm_mac(primary))
+    for extra in sorted(getattr(d, "other_macs", ()) or ()):
+        if extra and core.valid_mac(extra):
+            norm = core.norm_mac(extra)
+            if norm not in macs:
+                macs.append(norm)
+    return macs
 
 
 def is_factory(login) -> bool:
@@ -2028,27 +2204,59 @@ def is_factory(login) -> bool:
 
 def note_login(d, login) -> bool:
     """Keep whether a login that just worked on d is a factory one, by its MAC in
-    core.FACTORY_LOGINS_FOUND, which core.diagnose flags (FACTORY-LOGIN). Another user's login
-    says nothing about the factory one; the same user's with another password means it was
-    changed. True when that changed what's known (or d has no MAC to keep it by, and the login
-    is a factory one): the time to save it, and with a factory login to say so."""
-    if not d.mac:
-        return is_factory(login)
-    mac, found = core.norm_mac(d.mac), core.FACTORY_LOGINS_FOUND
-    known = found.get(mac)
-    if is_factory(login):
-        found[mac] = [login.user, login.password]
-        return known != found[mac]
-    if known and known[0] == login.user:
-        del found[mac]
-        return True
-    return False
+    core.FACTORY_LOGINS_FOUND (and on d.factory_login for MAC-less devices), which
+    core.diagnose flags (FACTORY-LOGIN). Another user's login says nothing about the factory
+    one; the same user's with another password means it was changed. True when that changed
+    what's known: the time to save it, and with a factory login to say so."""
+    fact = is_factory(login)
+    pair = (login.user, login.password)
+    macs = _device_macs(d)
+    with _factory_lock():
+        found = core.FACTORY_LOGINS_FOUND
+        if fact:
+            prev_attr = getattr(d, "factory_login", None)
+            try:
+                d.factory_login = pair
+            except AttributeError:
+                pass
+            if not macs:
+                return prev_attr != pair
+            primary = macs[0]
+            known = found.get(primary)
+            found[primary] = [login.user, login.password]
+            removed_dup = False
+            for extra in macs[1:]:
+                if found.pop(extra, None) is not None:
+                    removed_dup = True
+            return known != found[primary] or removed_dup
+        changed = False
+        for m in macs:
+            known = found.get(m)
+            if known and known[0] == login.user:
+                changed = True
+                break
+        if changed:
+            for m in macs:
+                found.pop(m, None)
+        prev_attr = getattr(d, "factory_login", None)
+        if prev_attr and prev_attr[0] == login.user:
+            try:
+                d.factory_login = None
+            except AttributeError:
+                pass
+            changed = True
+        return changed
 
 
 def forget_factory_login(d) -> None:
     """d was given a new login (Change login), which replaced a factory one it took."""
-    if d.mac:
-        core.FACTORY_LOGINS_FOUND.pop(core.norm_mac(d.mac), None)
+    with _factory_lock():
+        for m in _device_macs(d):
+            core.FACTORY_LOGINS_FOUND.pop(m, None)
+        try:
+            d.factory_login = None
+        except AttributeError:
+            pass
 
 
 def _check_password(new_password: str) -> None:
@@ -2199,24 +2407,32 @@ def new_login_note(d) -> str:
     return note
 
 
-def _edgeos_in_group(script: str) -> str:
+def _edgeos_in_group(script: str, cleanup_dir: str = "") -> str:
     """The start of a script that runs EdgeOS's config commands: in its vyattacfg group, as its own
-    scripts do."""
+    scripts do. Uses non-exec sg so cleanup_dir (or script) is removed even if sg fails."""
+    q_script = shlex.quote(script)
+    cleanup = f"  rm -rf {shlex.quote(cleanup_dir)}\n" if cleanup_dir else f"  rm -f {q_script}\n"
     return ("# EdgeOS's config commands run in its vyattacfg group, as its own scripts do.\n"
             'if [ "$1" != in-group ] && [ "$(id -u)" != 0 ] && [ "$(id -gn)" != vyattacfg ] '
             "&& command -v sg >/dev/null; then\n"
-            f'  exec sg vyattacfg -c "sh {script} in-group"\n'
+            f'  sg vyattacfg -c "sh {q_script} in-group"\n'
+            "  rc=$?\n"
+            + cleanup +
+            "  exit $rc\n"
             "fi\n")
 
 
-def edgeos_login_script(commands: list) -> str:
+def edgeos_login_script(commands: list, script: str = EDGEOS_LOGIN_SCRIPT, workdir: str = "") -> str:
     """The script for one step of a login change on an EdgeRouter: the config commands, then commit
     and save; one refused, or the commit failing, discards them all. Exit codes: 4 no config
     session, 5 a command refused, 6 commit failed, 7 saving failed."""
+    q_script = shlex.quote(script)
+    trap_cmd = f"rm -rf {shlex.quote(workdir)}" if workdir else f"rm -f {q_script}"
     return ("#!/bin/sh\n"
             "# OpenDisco: changes a login on this EdgeRouter, with EdgeOS's config commands, commit and save.\n"
-            + _edgeos_in_group(EDGEOS_LOGIN_SCRIPT) +
-            f"rm -f {EDGEOS_LOGIN_SCRIPT}  # it holds the new password: read, and gone\n"
+            + _edgeos_in_group(script, workdir) +
+            f"trap {shlex.quote(trap_cmd)} EXIT\n"
+            f"rm -f {q_script}  # it holds the new password: read, and gone\n"
             f"W={EDGEOS_WRAPPER}\n"
             "rc=0\n"
             '$W begin || { echo "EdgeOS did not start a config session."; exit 4; }\n'
@@ -2247,7 +2463,6 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
     tools = config_tools(login, "edgeos", stop)
     if not tools["apply"]:
         raise ToolError(tools["why"])
-    script = EDGEOS_LOGIN_SCRIPT
     dropped_any = False
     for n, commands in enumerate(steps):
         acting, logins = (login, [login, new]) if n == 0 else (new, [new])  # each login reads its own log
@@ -2258,15 +2473,39 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
         say(_("Copying the change to the device…") if n == 0 else
             tr("Deleting the old login {old}, logged in as {new}…", old=login.user, new=new.user))
         try:
-            sshrun.run(acting, f"rm -f {script}; (umask 077; : >{script})", stop=stop)  # new, and the login's alone
+            rdir = _make_remote_tempdir(acting, "opendisco-login", stop)
+            script = f"{rdir}/login.sh"
+            sshrun.run(acting, f"(umask 077; : >{shlex.quote(script)})", stop=stop)  # new, and the login's alone
         except sshrun.SSHError as e:
             if e.kind in ("auth", "key", "cancelled"):
                 raise
             raise LostConnection(f"{untouched} ({e})", "not done") from None
-        _stage(acting, [(edgeos_login_script(commands), script)], "changed", untouched, stop, private=True)
+        try:
+            _stage(acting, [(edgeos_login_script(commands, script=script, workdir=rdir), script)],
+                   "changed", untouched, stop, private=True)
+        except BaseException:
+            try:
+                sshrun.run(acting, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+            except Exception:
+                pass
+            raise
         say(_("Committing and saving it…"))
-        code, said, sent, dropped = _run_staged(acting, f"sh {script}", script, "changed", True, logins,
-                                                confirm_within, stop, say, EDGEOS_CONFIG_LOG)
+        try:
+            code, said, sent, dropped = _run_staged(acting, f"sh {shlex.quote(script)}", script, "changed", True,
+                                                    logins, confirm_within, stop, say, EDGEOS_CONFIG_LOG)
+        except LostConnection as e:
+            if e.outcome == "not done":
+                try:
+                    sshrun.run(acting, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+                except Exception:
+                    pass
+            raise
+        except BaseException:
+            try:
+                sshrun.run(acting, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+            except Exception:
+                pass
+            raise
         dropped_any = dropped_any or dropped or not sent
         if code:
             failed = (_(EDGEOS_LOGIN_FAILURES[code]) if code in EDGEOS_LOGIN_FAILURES
@@ -2355,7 +2594,7 @@ def _random_salt(n: int) -> str:
 
 def _b64(b2: int, b1: int, b0: int, n: int) -> str:
     w, out = (b2 << 16) | (b1 << 8) | b0, ""
-    for _ in range(n):
+    for _i in range(n):
         out += _ITOA64[w & 0x3F]
         w >>= 6
     return out

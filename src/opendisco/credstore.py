@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from opendisco.i18n import _
 
@@ -24,6 +25,8 @@ SERVICE = "com.michaelfroehlke.opendisco.device-login"
 LABEL = "OpenDisco device login"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _available = None
+_available_retry_at = 0.0
+_LINUX_RETRY_TTL = 15.0
 
 
 def store_name() -> str:
@@ -36,7 +39,19 @@ def store_name() -> str:
 
 
 def available() -> bool:
-    global _available
+    global _available, _available_retry_at
+    if sys.platform.startswith("linux"):
+        if _available is True:
+            return True
+        if _available is False and time.monotonic() < _available_retry_at:
+            return False
+        try:
+            ok = _secret_service_answers()
+        except Exception:
+            ok = False
+        _available = ok
+        _available_retry_at = 0.0 if ok else time.monotonic() + _LINUX_RETRY_TTL
+        return ok
     if _available is None:
         try:
             if sys.platform == "darwin":
@@ -44,8 +59,6 @@ def available() -> bool:
             elif sys.platform == "win32":
                 import ctypes
                 _available = hasattr(ctypes, "windll") and hasattr(ctypes.windll.advapi32, "CredWriteW")
-            elif sys.platform.startswith("linux"):
-                _available = _secret_service_answers()
             else:
                 _available = False
         except Exception:
@@ -72,7 +85,7 @@ def load(mac: str) -> str | None:
         if sys.platform == "win32":
             return _win_read(mac)
         r = _run(["secret-tool", "lookup", "service", SERVICE, "account", _account(mac)])
-        return r.stdout if r.returncode == 0 and r.stdout else None
+        return r.stdout if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import secrets
 
+from opendisco import sshcommon
 from opendisco.i18n import _
 
 KEY = "saved_logins"  # settings.json: [{"id": ..., "label": ..., "user": ...}, ...]
@@ -46,7 +47,8 @@ def entries(settings: dict) -> list:
     if not isinstance(found, list):
         return []
     return [e for e in found if isinstance(e, dict) and isinstance(e.get("id"), str) and ID.fullmatch(e["id"])
-            and isinstance(e.get("label"), str) and isinstance(e.get("user"), str)]
+            and isinstance(e.get("label"), str) and isinstance(e.get("user"), str)
+            and sshcommon.valid_user(e["user"])]
 
 
 def find(settings: dict, entry_id: str | None) -> dict | None:
@@ -80,6 +82,8 @@ def problem(settings: dict, label: str, user: str, entry_id: str | None = None) 
         return _("Another saved login has that label already.")
     if not user.strip():
         return _("A saved login needs a username.")
+    if not sshcommon.valid_user(user.strip()):
+        return _("A username can't have spaces, quotes or line breaks.")
     return ""
 
 

@@ -28,14 +28,17 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
+import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from opendisco import core
+from opendisco import core, sshcommon, terms
 from opendisco.i18n import _, tr
-from opendisco.sshcommon import (ANSI, CLIENT_NOISE, Login, Result, SSHError, last_hop, nested_command,
-                                 nested_failure, route_text)  # (shared with sshrun)
+from opendisco.sshcommon import (ANSI, CLIENT_NOISE, Login, Result, SSHError, host_key_alias as host_key_alias,
+                                 last_hop, nested_command, nested_failure, route_text)  # (shared with sshrun)
 
 PASSWORD_PROMPT = re.compile(r"(?i)pass(word|code)[^\r\n]{0,60}:\s*$")
 # Allowed after asyncssh's own choices, for airOS 5/6, old EdgeOS and other old firmware.
@@ -66,13 +69,7 @@ def plain(text: str) -> str:
 # Host keys: known_hosts lines "alias type base64", trusted on first use
 # ---------------------------------------------------------------------------
 
-def host_key_alias(mac: str | None, ip: str) -> str:
-    """The name a device's host key is filed under: its MAC, so a different radio at the same
-    factory address isn't mistaken for the last one, while a changed key on the same device is
-    still caught. (The same as terminal.host_key_alias, which phones don't have.)"""
-    mac = (mac or "").lower()
-    valid = re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac)  # (anything else could be a known_hosts pattern)
-    return "ubnt-" + mac.replace(":", "") if valid else ip
+_KNOWN_HOSTS_LOCK = threading.Lock()
 
 
 def _names(line: str) -> list:
@@ -96,10 +93,11 @@ def _is_for(line: str, alias: str) -> bool:
 
 def _stored_keys(login: Login) -> list:
     import asyncssh
-    try:
-        lines = login.known_hosts.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+    with _KNOWN_HOSTS_LOCK:
+        try:
+            lines = login.known_hosts.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
     keys = []
     for line in lines:
         if _is_for(line, login.alias):
@@ -112,15 +110,28 @@ def _stored_keys(login: Login) -> list:
 
 def forget_host_key(alias: str, known_hosts: Path) -> bool:
     """Remove a device's saved SSH host key, so the next connection trusts its new one."""
-    try:
-        lines = known_hosts.read_text(encoding="utf-8").splitlines(keepends=True)
-    except OSError:
-        return False
-    kept = [line for line in lines if not _is_for(line, alias)]
-    if len(kept) == len(lines):
-        return False
-    known_hosts.write_text("".join(kept), encoding="utf-8")
-    return True
+    with _KNOWN_HOSTS_LOCK:
+        try:
+            lines = known_hosts.read_text(encoding="utf-8").splitlines(keepends=True)
+        except OSError:
+            return False
+        kept = [line for line in lines if not _is_for(line, alias)]
+        if len(kept) == len(lines):
+            return False
+        terms.private(known_hosts.parent)
+        fd, tmp_name = tempfile.mkstemp(prefix=".known_hosts.", suffix=".tmp", dir=known_hosts.parent)
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("".join(kept))
+                f.flush()
+            if sys.platform != "win32":
+                os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, known_hosts)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return True
 
 
 def _client_class():
@@ -145,12 +156,23 @@ def _client_class():
             if self.stored:  # on file, and this isn't it
                 self.changed = True
                 return False
+            sshcommon.validate_login(self.login)
             line = " ".join(key.export_public_key("openssh").decode("ascii").split()[:2])
             try:
                 path = self.login.known_hosts
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8") as f:
-                    f.write(f"{self.login.alias} {line}\n")
+                with _KNOWN_HOSTS_LOCK:
+                    terms.private(path.parent)
+                    if sys.platform == "win32":
+                        with path.open("a", encoding="utf-8") as f:
+                            f.write(f"{self.login.alias} {line}\n")
+                    else:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                        with os.fdopen(fd, "a", encoding="utf-8") as f:
+                            f.write(f"{self.login.alias} {line}\n")
+                        try:
+                            os.chmod(path, 0o600)
+                        except OSError:
+                            pass
             except OSError:
                 pass  # trusted for this connection; asked about again next time
             return True
@@ -211,11 +233,13 @@ def _algorithms() -> dict:
 # ---------------------------------------------------------------------------
 
 async def _connect(login: Login, target: Login, tunnel=None, through: Login | None = None, ask=None,
-                   keys: bool = False):
+                   keys: bool = False, connect_timeout: float | None = None):
     """One SSH connection: to login, which is target itself or a device on the way to it,
     through the connection tunnel to the device before it (through). ask(prompt): a coroutine
     giving a password typed by hand. keys: also this account's SSH keys and agent, as ssh would."""
+    sshcommon.validate_login(login)
     import asyncssh
+    ct = CONNECT_TIMEOUT if connect_timeout is None else max(1.0, float(connect_timeout))
     stored = _stored_keys(login)
     client = _client_class()(login, stored, ask)
     try:
@@ -223,21 +247,24 @@ async def _connect(login: Login, target: Login, tunnel=None, through: Login | No
             lambda: client, login.ip, login.port, tunnel=tunnel, username=login.user or None,
             password=login.password or None, known_hosts=(stored, [], []),
             client_keys=() if keys else None, agent_path=() if keys else None,
-            connect_timeout=CONNECT_TIMEOUT, keepalive_interval=15, keepalive_count_max=3,
-            **_algorithms()), CONNECT_TIMEOUT * 4 + (120 if ask else 0))  # (time to type it)
+            connect_timeout=ct, keepalive_interval=15, keepalive_count_max=3,
+            **_algorithms()), ct * 4 + (120 if ask else 0))  # (time to type it)
         return conn
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         raise _failure(e, target, None if login is target else login, client.changed, through) from e
 
 
-async def _open(login: Login, ask=None, keys: bool = False) -> list:
+async def _open(login: Login, ask=None, keys: bool = False, connect_timeout: float | None = None) -> list:
     """The connections to each device on the way and then to the device, nearest first; ask is
     for the device's own password (_connect)."""
+    sshcommon.validate_login(login)
     conns, route = [], [*login.via, login]
     try:
         for n, hop in enumerate(route):
             conns.append(await _connect(hop, login, conns[-1] if conns else None, route[n - 1] if n else None,
-                                        ask if hop is login else None, keys))
+                                        ask if hop is login else None, keys, connect_timeout=connect_timeout))
     except BaseException:
         _close(conns)
         raise
@@ -246,7 +273,10 @@ async def _open(login: Login, ask=None, keys: bool = False) -> list:
 
 def _close(conns) -> None:
     for conn in reversed(conns):
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def _failure(e: Exception, login: Login, hop: Login | None = None, changed: bool = False,
@@ -301,16 +331,18 @@ def _failure(e: Exception, login: Login, hop: Login | None = None, changed: bool
 # Running
 # ---------------------------------------------------------------------------
 
-def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None) -> Result:
+def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None,
+        connect_timeout: float | None = None) -> Result:
     """Run a command on the device. Raises SSHError when it couldn't connect or log in, or the
     connection dropped; otherwise the result holds the command's exit code. Through a device that
     refuses to forward, the command runs on the last hop's own SSH client."""
     if login.nested:
-        return _run_nested(login, command, timeout, stop)
+        return _run_nested(login, command, timeout, stop, connect_timeout=connect_timeout)
+    ct = CONNECT_TIMEOUT if connect_timeout is None else max(1.0, float(connect_timeout))
 
     async def work():
         import asyncssh
-        conns = await _open(login)
+        conns = await _open(login, connect_timeout=connect_timeout)
         try:
             done = await conns[-1].run(command, check=False, timeout=timeout, encoding="utf-8", errors="replace")
         except asyncssh.TimeoutError:
@@ -323,23 +355,27 @@ def run(login: Login, command: str, timeout: float = 60, stop: threading.Event |
         return Result(code, done.stdout or "", done.stderr or "")
 
     try:
-        return _call(work, timeout + CONNECT_TIMEOUT * 4 * (len(login.via) + 1), stop)
+        return _call(work, timeout + ct * 4 * (len(login.via) + 1), stop)
     except SSHError as e:
         if e.kind == "forwarding" and login.via:
             login.nested = True
-            return _run_nested(login, command, timeout, stop)
+            return _run_nested(login, command, timeout, stop, connect_timeout=connect_timeout)
         raise
 
 
-def _run_nested(login: Login, command: str | None, timeout: float, stop) -> Result:
+def _run_nested(login: Login, command: str | None, timeout: float, stop,
+                connect_timeout: float | None = None) -> Result:
     hop = last_hop(login)
+    ct = CONNECT_TIMEOUT if connect_timeout is None else max(1.0, float(connect_timeout))
+    sentinel = f"__OD_AUTH_{secrets.token_hex(8)}__" if command is not None else ""
+    wrapped = f"printf '{sentinel}\\n'; {command}" if sentinel else command
 
     async def work():
-        conns = await _open(hop)
+        conns = await _open(hop, connect_timeout=connect_timeout)
         try:
-            process = await conns[-1].create_process(nested_command(login, command), term_type="dumb",
+            process = await conns[-1].create_process(nested_command(login, wrapped), term_type="dumb",
                                                      term_size=(200, 50), encoding="utf-8", errors="replace")
-            typer = _PasswordTyper(login, process.stdin.write)
+            typer = _PasswordTyper(login, process.stdin.write, disarm_sentinel=sentinel or None)
             text = []
             while True:
                 data = await asyncio.wait_for(process.stdout.read(65536), timeout)
@@ -361,8 +397,10 @@ def _run_nested(login: Login, command: str | None, timeout: float, stop) -> Resu
         finally:
             _close(conns)
 
-    code, text = _call(work, timeout + CONNECT_TIMEOUT * 4 * len(login.via), stop)
+    code, text = _call(work, timeout + ct * 4 * len(login.via), stop)
     code = code if code is not None and code >= 0 else 255
+    if sentinel and sentinel in text:
+        text = re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}[^\n]*\n?", "", text, count=1)
     failure = nested_failure(text, login)
     if failure:  # (it's about reaching the device, not what the command printed)
         raise failure
@@ -373,22 +411,36 @@ def _run_nested(login: Login, command: str | None, timeout: float, stop) -> Resu
 
 class _PasswordTyper:
     """Types the device's password when the last hop's own SSH client asks for it ("ubnt@10.0.0.5's
-    password:"), at most twice. Only that prompt: the hops log in through asyncssh, so a prompt
+    password:"), at most once. Only that prompt: the hops log in through asyncssh, so a prompt
     naming anything else (or nothing) comes from the device itself and gets no password."""
     ASKER = re.compile(r"([^\s@']+)@([^\s@']+)'s password")
 
-    def __init__(self, login: Login, write):
+    def __init__(self, login: Login, write, disarm_sentinel: str | None = None):
         self.ip, self.password, self.write = login.ip, login.password, write
+        self.disarm_sentinel = disarm_sentinel
         self.tail, self.typed, self.unanswered = "", 0, False
+        self.disarmed = False
+
+    def disarm(self) -> None:
+        self.disarmed = True
 
     def feed(self, data: str) -> None:
-        self.tail = (self.tail + data)[-400:]
+        if self.disarmed:
+            return
+        combined = self.tail + data
+        if self.disarm_sentinel and self.disarm_sentinel in combined:
+            self.disarm()
+            self.tail = ""
+            return
+        self.tail = combined[-400:]
         if not PASSWORD_PROMPT.search(self.tail):
             return
         asker = self.ASKER.findall(self.tail)
         who = asker[-1][1] if asker else None
         self.tail = ""
-        if who == self.ip and self.password and self.typed < 2:
+        if who != self.ip:
+            return
+        if self.password and self.typed < 1:
             self.typed += 1
             self.write(self.password + "\r")
         else:
@@ -475,6 +527,7 @@ class Shell:
         self.command, self.ask, self.keys, self.error = command, ask, keys, None
         self.size, self.process, self.conns, self.ended = (cols, rows), None, [], False
         self.closed = False  # close() was asked for, perhaps while it was still connecting
+        self.hands_on = False
         self.task = asyncio.run_coroutine_threadsafe(self._run(), _loop())
 
     async def _start(self, login: Login, command: str | None, ask=None):
@@ -489,37 +542,46 @@ class Shell:
     async def _run(self) -> None:
         reason, typer, started = "", None, time.monotonic()
         try:
-            if self.login.nested:
-                raise SSHError("forwarding", "forwarding")
-            self.process = await self._start(self.login, self.command, self.ask)
-        except SSHError as e:
-            if e.kind != "forwarding" or not self.login.via:
-                return self._end(str(e), e)
-            self.login.nested = True
-        except Exception as e:
-            failure = _failure(e, self.login)
-            return self._end(str(failure), failure)
-        try:
+            try:
+                if self.login.nested:
+                    raise SSHError("forwarding", "forwarding")
+                self.process = await self._start(self.login, self.command, self.ask)
+            except SSHError as e:
+                if e.kind != "forwarding" or not self.login.via:
+                    self.error, reason = e, str(e)
+                    return
+                self.login.nested = True
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.error = _failure(e, self.login)
+                reason = str(self.error)
+                return
             if self.process is None and not self.closed:  # through the last hop's own client, which asks for the password
                 hop = last_hop(self.login)
                 self.process = await self._start(hop, nested_command(self.login, self.command))
                 typer = _PasswordTyper(self.login, self.process.stdin.write)
             if self.closed:  # closed while it connected (another device's page opened, say): it doesn't open
                 if self.process is not None:
-                    self.process.close()
-            while not self.closed:
+                    try:
+                        self.process.close()
+                    except Exception:
+                        pass
+            while not self.closed and self.process is not None:
                 data = await self.process.stdout.read(65536)
                 if not data:
                     break
-                if typer and time.monotonic() - started < 30:  # only while logging in
+                if typer and not self.hands_on and not typer.typed and time.monotonic() - started < 30:
                     typer.feed(data)
                 self.on_output(data)
+        except asyncio.CancelledError:
+            pass
         except Exception as e:
             self.error = _failure(e, self.login)
             reason = str(self.error)
         finally:
             _close(self.conns)
-        self._end(reason)
+            self._end(reason, self.error)
 
     def _end(self, reason: str, error: SSHError | None = None) -> None:
         if not self.ended:
@@ -528,20 +590,40 @@ class Shell:
 
     def send(self, text: str) -> None:
         """Type into the shell ("\\r" for Enter)."""
-        if self.process is not None and not self.ended:
-            _loop().call_soon_threadsafe(self.process.stdin.write, text)
+        self.hands_on = True
+
+        def _write():
+            if self.process is not None and not self.closed and not self.ended:
+                try:
+                    self.process.stdin.write(text)
+                except Exception:
+                    pass
+
+        _loop().call_soon_threadsafe(_write)
 
     def resize(self, cols: int, rows: int) -> None:
         self.size = (cols, rows)
-        if self.process is not None and not self.ended:
-            _loop().call_soon_threadsafe(self.process.change_terminal_size, cols, rows)
+
+        def _resize():
+            if self.process is not None and not self.closed and not self.ended:
+                try:
+                    self.process.change_terminal_size(cols, rows)
+                except Exception:
+                    pass
+
+        _loop().call_soon_threadsafe(_resize)
 
     def close(self) -> None:
         def closing():
             self.closed = True
             if self.process is not None:
-                self.process.close()
+                try:
+                    self.process.close()
+                except Exception:
+                    pass
             _close(self.conns)
+            if self.process is None and self.task is not None and not self.task.done():
+                self.task.cancel()
 
         _loop().call_soon_threadsafe(closing)
 
@@ -561,17 +643,20 @@ class Forward(Shell):
 
     async def _run(self) -> None:
         local, host, port = self.target
+        reason = ""
         try:
             self.conns = await _open(self.login, None, self.keys)
             if self.closed:
-                _close(self.conns)
-                return self._end("")
+                return
             await self.conns[-1].forward_local_port("127.0.0.1", local, host, port)
+            self.on_output(tr("Forwarding 127.0.0.1:{local} to {host}:{port} through {device}: close this session to "
+                              "stop.", local=local, host=host, port=port, device=self.login.ip) + "\r\n")
+            await self.conns[-1].wait_closed()
+        except asyncio.CancelledError:
+            pass
         except Exception as e:
+            self.error = _failure(e, self.login)
+            reason = str(self.error)
+        finally:
             _close(self.conns)
-            failure = _failure(e, self.login)
-            return self._end(str(failure), failure)
-        self.on_output(tr("Forwarding 127.0.0.1:{local} to {host}:{port} through {device}: close this session to "
-                          "stop.", local=local, host=host, port=port, device=self.login.ip) + "\r\n")
-        await self.conns[-1].wait_closed()
-        self._end("")
+            self._end(reason, self.error)

@@ -15,6 +15,7 @@ import atexit
 import hashlib
 import os
 import re
+import secrets
 import select
 import shutil
 import signal
@@ -23,13 +24,14 @@ import threading
 import time
 from pathlib import Path
 
-from opendisco import terminal
+from opendisco import sshcommon, terminal
 from opendisco.i18n import _, tr
 from opendisco.sshcommon import (ANSI, CLIENT_NOISE, Login, Result, SSHError, _as_dict, last_hop,
                                  nested_command, nested_failure, route_text)  # (shared with phonessh)
 
 IS_WINDOWS = terminal.IS_WINDOWS
 PASSPHRASE_PROMPT = re.compile(rb"(?i)passphrase for key[^\r\n]{0,200}:\s*$")
+_STANDALONE_PROMPT = re.compile(rb"(?i)(?:^|[\s'\"])pass(?:word|code)[^\r\n]{0,60}:\s*$")
 PROGRESS = re.compile(rb"(\d{1,3})%")
 # Windows' console (ConPTY) paints what it shows: a line can start with a cursor move to its row
 # instead of a line break, and spaces can be cursor moves to the right.
@@ -50,6 +52,7 @@ def scp_program() -> str:
 
 
 _SCP_LEGACY = None
+_SCP_LEGACY_LOCK = threading.Lock()
 
 
 def scp_legacy_flag() -> list:
@@ -57,15 +60,18 @@ def scp_legacy_flag() -> list:
     servers on airOS and UniFi gear don't offer; -O is the original protocol they all speak.
     Older scp (Windows 10's 8.1) speaks only that one and doesn't know -O."""
     global _SCP_LEGACY
-    if _SCP_LEGACY is None:
-        try:
-            usage = subprocess.run([scp_program()], capture_output=True, text=True, timeout=5,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr
-        except (OSError, subprocess.SubprocessError):
-            usage = ""
-        flags = re.search(r"\[-([0-9A-Za-z]+)\]", usage)
-        _SCP_LEGACY = ["-O"] if flags and "O" in flags.group(1) else []
-    return _SCP_LEGACY
+    if _SCP_LEGACY is not None:
+        return list(_SCP_LEGACY)
+    with _SCP_LEGACY_LOCK:
+        if _SCP_LEGACY is None:
+            try:
+                usage = subprocess.run([scp_program()], capture_output=True, text=True, timeout=5,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr
+            except (OSError, subprocess.SubprocessError):
+                usage = ""
+            flags = re.search(r"\[-([0-9A-Za-z]+)\]", usage)
+            _SCP_LEGACY = ["-O"] if flags and "O" in flags.group(1) else []
+        return list(_SCP_LEGACY)
 
 
 # The login given and nothing else: not a connection shared through ~/.ssh/config (ControlMaster),
@@ -74,31 +80,47 @@ def scp_legacy_flag() -> list:
 OWN_LOGIN = ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "PubkeyAuthentication=no"]
 
 
-def _options(login: Login) -> list:
+def _connect_timeout(connect_timeout: float | None) -> int:
+    if connect_timeout is None:
+        return 10
+    return max(1, int(round(connect_timeout)))
+
+
+def _options(login: Login, connect_timeout: float | None = None) -> list:
     # One password prompt per attempt, so a wrong one fails at once instead of asking again.
     return ["-o", f'UserKnownHostsFile="{login.known_hosts}"', "-o", "StrictHostKeyChecking=accept-new",
-            "-o", f"HostKeyAlias={login.alias}", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=3", "-o", "NumberOfPasswordPrompts=1", *OWN_LOGIN,
-            *terminal.legacy_ssh_options()]
+            "-o", f"HostKeyAlias={login.alias}", "-o", f"ConnectTimeout={_connect_timeout(connect_timeout)}",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+            "-o", "NumberOfPasswordPrompts=1", "-o", "PreferredAuthentications=password,keyboard-interactive",
+            *OWN_LOGIN, *terminal.legacy_ssh_options()]
 
 
-def ssh_command(login: Login, command: str | None, *extra) -> list:
+def ssh_command(login: Login, command: str | None, *extra, connect_timeout: float | None = None) -> list:
     """ssh to the device (through the devices on the way), running command (None: a session)."""
+    sshcommon.validate_login(login)
     tail = [command] if command is not None else []
     if login.via:
-        return [terminal.ssh_program(), "-F", str(route_config(login)), *extra, TARGET, *tail]
-    return [terminal.ssh_program(), *extra, "-p", str(login.port), *_options(login), "-l", login.user, login.ip,
-            *tail]
+        return [terminal.ssh_program(), "-F", str(route_config(login, connect_timeout=connect_timeout)),
+                *extra, "--", TARGET, *tail]
+    user_args = ["-l", login.user] if login.user else []
+    return [terminal.ssh_program(), *extra, "-p", str(login.port), *_options(login, connect_timeout),
+            *user_args, "--", login.ip, *tail]
 
 
-def scp_command(login: Login, source: str, target: str) -> list:
+def scp_command(login: Login, source: str, target: str, connect_timeout: float | None = None) -> list:
+    sshcommon.validate_login(login)
     if login.via:
-        return [scp_program(), *scp_legacy_flag(), "-F", str(route_config(login)), source, target]
-    return [scp_program(), *scp_legacy_flag(), "-P", str(login.port), *_options(login), source, target]
+        return [scp_program(), *scp_legacy_flag(), "-F", str(route_config(login, connect_timeout=connect_timeout)),
+                "--", source, target]
+    return [scp_program(), *scp_legacy_flag(), "-P", str(login.port), *_options(login, connect_timeout),
+            "--", source, target]
 
 
 def remote(login: Login, path: str) -> str:
-    return f"{TARGET}:{path}" if login.via else f"{login.user}@{login.ip}:{path}"
+    if login.via:
+        return f"{TARGET}:{path}"
+    host = f"[{login.ip}]" if ":" in login.ip else login.ip
+    return f"{login.user}@{host}:{path}"
 
 
 # ---------------------------------------------------------------------------
@@ -107,13 +129,18 @@ def remote(login: Login, path: str) -> str:
 
 TARGET = "opendisco-target"
 _ROUTES = None  # a folder for route configs, removed when the app quits
+_ROUTES_LOCK = threading.Lock()
 
 
-def _hop_entry(name: str, login: Login, jump: str | None) -> str:
-    lines = [f"Host {name}", f"  HostName {login.ip}", f"  Port {login.port}", f"  User {login.user}",
-             f"  HostKeyAlias {login.alias}", f'  UserKnownHostsFile "{login.known_hosts}"',
-             "  StrictHostKeyChecking accept-new", "  ConnectTimeout 10", "  ServerAliveInterval 15",
-             "  ServerAliveCountMax 3", "  NumberOfPasswordPrompts 1"]
+def _hop_entry(name: str, login: Login, jump: str | None, connect_timeout: float | None = None) -> str:
+    sshcommon.validate_login(login)
+    lines = [f"Host {name}", f"  HostName {login.ip}", f"  Port {login.port}"]
+    if login.user:
+        lines.append(f"  User {login.user}")
+    lines += [f"  HostKeyAlias {login.alias}", f'  UserKnownHostsFile "{login.known_hosts}"',
+              "  StrictHostKeyChecking accept-new", f"  ConnectTimeout {_connect_timeout(connect_timeout)}",
+              "  ServerAliveInterval 15", "  ServerAliveCountMax 3", "  NumberOfPasswordPrompts 1",
+              "  PreferredAuthentications password,keyboard-interactive"]
     options = OWN_LOGIN + terminal.legacy_ssh_options()
     lines += [f"  {o.replace('=', ' ', 1)}" for o in options[1::2]]
     if jump:
@@ -121,61 +148,96 @@ def _hop_entry(name: str, login: Login, jump: str | None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def route_config(login: Login, upto: int | None = None) -> Path:
+def route_config(login: Login, upto: int | None = None, connect_timeout: float | None = None) -> Path:
     """An ssh_config with an entry for each device on the way (opendisco-hop-1, -2...) and the
     device itself (opendisco-target), each reached with ProxyJump through the one before. ssh
     passes the file on to the ssh it starts for each jump, so every hop keeps its own port,
     user and host key. No passwords in it. upto: the target is that hop instead."""
     global _ROUTES
-    if _ROUTES is None:
-        import tempfile
-        _ROUTES = Path(tempfile.mkdtemp(prefix="opendisco-routes-"))
-        atexit.register(shutil.rmtree, _ROUTES, True)
+    import tempfile
     hops = list(login.via) + [login]
     if upto is not None:
         hops = hops[:upto + 1]
     text, jump = "", None
     for n, hop in enumerate(hops):
         name = TARGET if n == len(hops) - 1 else f"opendisco-hop-{n + 1}"
-        text += _hop_entry(name, hop, jump)
+        text += _hop_entry(name, hop, jump, connect_timeout)
         jump = name
-    path = _ROUTES / f"route-{hashlib.sha256(text.encode()).hexdigest()[:16]}.conf"
-    if not path.exists():
-        path.write_text(text, encoding="utf-8")
-        path.chmod(0o600)
+    with _ROUTES_LOCK:
+        if _ROUTES is None:
+            _ROUTES = Path(tempfile.mkdtemp(prefix="opendisco-routes-"))
+            atexit.register(shutil.rmtree, _ROUTES, True)
+        path = _ROUTES / f"route-{hashlib.sha256(text.encode()).hexdigest()[:16]}.conf"
+        if not path.exists():
+            fd, tmp_name = tempfile.mkstemp(prefix=".route-", suffix=".tmp", dir=_ROUTES)
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+                    f.flush()
+                if not IS_WINDOWS:
+                    os.chmod(tmp_path, 0o600)
+                os.replace(tmp_path, path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
     return path
 
 
-def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None) -> Result:
+def _make_disarm_sentinel() -> str:
+    return f"__OD_AUTH_{secrets.token_hex(8)}__"
+
+
+def _strip_sentinel(text: str, sentinel: str) -> str:
+    if not sentinel or sentinel not in text:
+        return text
+    return re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}[^\n]*\n?", "", text, count=1)
+
+
+def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None,
+        connect_timeout: float | None = None) -> Result:
     """Run a command on the device. Raises SSHError when ssh couldn't connect or log in;
     otherwise the result holds the command's exit code (255: the connection dropped). Through a
     device that refuses to forward, the command runs on the last hop's own SSH client."""
     if login.nested:
-        return _run_nested(login, command, timeout, stop)
+        return _run_nested(login, command, timeout, stop, connect_timeout)
     extra = []
+    sentinel = ""
+    run_cmd = command
     if IS_WINDOWS:
+        sentinel = _make_disarm_sentinel()
         # Windows' console draws what arrives a moment later, and can report the end before it has
         # drawn the last line: the device stays on half a second, keeping the command's exit code.
-        command += (" " if command.rstrip().endswith("&") else "; ") + "rc=$?; sleep 0.5; exit $rc"
+        run_cmd = f"printf '{sentinel}\\n'; {command}"
+        run_cmd += (" " if command.rstrip().endswith("&") else "; ") + "rc=$?; sleep 0.5; exit $rc"
         # -n: with its input a console, Windows' ssh can hang after the command has ended (about one
         # run in five); the password is read from the console either way.
         extra = ["-n"]
-    code, out, err = _spawn(ssh_command(login, command, "-T", *extra), login.passwords, timeout, timeout, stop=stop,
-                            capture=True)
+    code, out, err = _spawn(ssh_command(login, run_cmd, "-T", *extra, connect_timeout=connect_timeout),
+                            login.passwords, timeout, timeout, stop=stop, capture=True,
+                            expected_hosts={login.alias, login.ip},
+                            disarm_sentinel=sentinel.encode("ascii") if sentinel else None)
+    if sentinel:
+        out = _strip_sentinel(out, sentinel)
+        err = _strip_sentinel(err, sentinel)
     failure = _failure(err, code, login)
     if failure and failure.kind == "forwarding" and login.via:
         login.nested = True
-        return _run_nested(login, command, timeout, stop)
+        return _run_nested(login, command, timeout, stop, connect_timeout)
     if failure and (code == 255 or failure.kind in ("key", "auth")):
         raise failure
     return Result(code, out, err)
 
 
-def _run_nested(login: Login, command: str, timeout: float, stop) -> Result:
+def _run_nested(login: Login, command: str, timeout: float, stop, connect_timeout: float | None = None) -> Result:
     hop = last_hop(login)
+    sentinel = _make_disarm_sentinel()
+    wrapped = f"printf '{sentinel}\\n'; {command}"
     # A terminal on the hop, so its client can ask for the password; everything comes back on it.
-    code, _out, text = _spawn(ssh_command(hop, nested_command(login, command), "-tt"),
-                              {**_as_dict(hop), login.ip: login.password}, timeout, timeout, stop=stop)
+    code, _out, text = _spawn(ssh_command(hop, nested_command(login, wrapped), "-tt", connect_timeout=connect_timeout),
+                              {**_as_dict(hop), login.ip: login.password}, timeout, timeout, stop=stop,
+                              disarm_sentinel=sentinel.encode("ascii"))
+    text = _strip_sentinel(text, sentinel)
     lines = [l for l in text.split("\n") if not terminal.PASSWORD_PROMPT.search(l.encode() + b" ")
              and not CLIENT_NOISE.match(l)]
     # The ssh to the hop failing (255), else the hop's own client failing to reach the device
@@ -215,20 +277,23 @@ def _copy(login: Login, argv: list, progress, stop, idle: float) -> None:
     if login.nested:
         raise SSHError(tr("A device on the way to {ip} ({route}) doesn't forward connections, so files can't be "
                           "copied to or from it.", ip=login.ip, route=route_text(login)), "forwarding")
-    code, _out, err = _spawn(argv, login.passwords, 24 * 3600, idle, on_tty=seen, stop=stop)
+    code, _out, err = _spawn(argv, login.passwords, 24 * 3600, idle, on_tty=seen, stop=stop,
+                             expected_hosts={login.alias, login.ip})
     if code:
         raise _failure(err, 255, login) or SSHError(
             tr("Copying failed: {reason}", reason=_last_line(err) or tr("scp exit code {code}", code=code)))
 
 
 def _spawn(argv: list, password: str, timeout: float, idle: float, on_tty=None, stop=None,
-           capture: bool = False) -> tuple:
+           capture: bool = False, expected_hosts: set[str] | None = None,
+           disarm_sentinel: bytes | None = None) -> tuple:
     """Run ssh or scp in a pseudo-terminal, typing the password when asked. Returns
     (exit code, what it printed to stdout when captured, what it printed to the terminal)."""
     env = dict(os.environ, TERM="dumb")
     env.pop("SSH_ASKPASS", None)  # never a password window of its own
     if IS_WINDOWS:
-        return _spawn_windows(argv, password, timeout, idle, on_tty, stop, env)
+        return _spawn_windows(argv, password, timeout, idle, on_tty, stop, env,
+                              expected_hosts=expected_hosts, disarm_sentinel=disarm_sentinel)
     master, slave = pty.openpty()
     try:
         proc = subprocess.Popen(argv, stdin=slave, stdout=subprocess.PIPE if capture else slave, stderr=slave,
@@ -236,11 +301,21 @@ def _spawn(argv: list, password: str, timeout: float, idle: float, on_tty=None, 
     finally:
         os.close(slave)
     out = bytearray()
+    watcher = _Watcher(password, lambda data: os.write(master, data), on_tty,
+                       expected_hosts=expected_hosts, disarm_sentinel=disarm_sentinel)
     reader = None
     if capture:
-        reader = threading.Thread(target=lambda: out.extend(proc.stdout.read()), daemon=True)
+        def _read_stdout():
+            read1 = getattr(proc.stdout, "read1", proc.stdout.read)
+            while True:
+                chunk = read1(65536)
+                if not chunk:
+                    break
+                watcher.disarm()
+                out.extend(chunk)
+
+        reader = threading.Thread(target=_read_stdout, daemon=True)
         reader.start()
-    watcher = _Watcher(password, lambda data: os.write(master, data), on_tty)
     try:
         start = last = time.monotonic()
         while True:
@@ -268,7 +343,9 @@ def _spawn(argv: list, password: str, timeout: float, idle: float, on_tty=None, 
     return code, out.decode("utf-8", "replace"), watcher.text()
 
 
-def _spawn_windows(argv, password, timeout, idle, on_tty, stop, env) -> tuple:
+def _spawn_windows(argv, password, timeout, idle, on_tty, stop, env,
+                   expected_hosts: set[str] | None = None,
+                   disarm_sentinel: bytes | None = None) -> tuple:
     import queue
     proc = terminal.WinPty.spawn(argv, dimensions=(50, 250), env=env)
     chunks: queue.Queue = queue.Queue()
@@ -288,7 +365,8 @@ def _spawn_windows(argv, password, timeout, idle, on_tty, stop, env) -> tuple:
         chunks.put(None)
 
     threading.Thread(target=read, daemon=True).start()
-    watcher = _Watcher(password, lambda data: proc.write(data.decode("utf-8", "replace")), on_tty)
+    watcher = _Watcher(password, lambda data: proc.write(data.decode("utf-8", "replace")), on_tty,
+                       expected_hosts=expected_hosts, disarm_sentinel=disarm_sentinel)
     try:
         start = last = time.monotonic()
         ended = None
@@ -312,36 +390,68 @@ def _spawn_windows(argv, password, timeout, idle, on_tty, stop, env) -> tuple:
         proc.terminate(force=True)
         raise
     text = watcher.text()
-    return proc.exitstatus or 0, text, text
+    return (255 if proc.exitstatus is None else proc.exitstatus), text, text
 
 
 class _Watcher:
     """Collects what ssh and scp print to the terminal and answers their questions: the password,
-    at most twice (a device can ask once by keyboard-interactive and once by password), and
-    Enter for a key's passphrase, so ssh moves on to the password."""
+    at most once per host (and never after remote stdout has started), and Enter for a key's
+    passphrase, so ssh moves on to the password."""
 
-    def __init__(self, password, write, on_tty):
+    def __init__(self, password, write, on_tty, expected_hosts: set[str] | None = None,
+                 disarm_sentinel: bytes | None = None):
         self.password, self.write, self.on_tty = password, write, on_tty
+        self.expected_hosts = expected_hosts
+        self.disarm_sentinel = disarm_sentinel
         self.seen, self.tail, self.typed = bytearray(), b"", {}
         self.unanswered = False
+        self.disarmed = False
+        self._lock = threading.Lock()
+
+    def disarm(self) -> None:
+        with self._lock:
+            self.disarmed = True
 
     def feed(self, data: bytes) -> None:
         self.seen += data
         if self.on_tty:
             self.on_tty(data)
-        self.tail = (self.tail + data)[-400:]
-        shown = terminal.plain(self.tail)  # Windows' console ends a prompt with escapes
-        if terminal.PASSWORD_PROMPT.search(shown):
-            who, password = terminal.prompt_password(self.password, shown)
-            self.tail = b""
-            if password and terminal.may_type(self.password, who, self.typed, 2):
-                self.typed[who] = self.typed.get(who, 0) + 1
-                self.write((password + "\r").encode("utf-8"))
-            else:
-                self.unanswered = True
-        elif PASSPHRASE_PROMPT.search(shown):
-            self.tail = b""
-            self.write(b"\r")
+        with self._lock:
+            if self.disarmed:
+                return
+            combined = self.tail + data
+            shown_all = terminal.plain(combined)
+            if self.disarm_sentinel and (self.disarm_sentinel in self.seen or self.disarm_sentinel in shown_all):
+                self.disarmed = True
+                self.tail = b""
+                return
+            self.tail = combined[-400:]
+            shown = terminal.plain(self.tail)  # Windows' console ends a prompt with escapes
+            if terminal.PASSWORD_PROMPT.search(shown):
+                who, password = terminal.prompt_password(self.password, shown)
+                self.tail = b""
+                asker = terminal.ASKER.findall(shown)
+                if not isinstance(self.password, dict) and self.expected_hosts:
+                    if asker:
+                        asked_host = asker[-1][1].decode("utf-8", "replace")
+                        if asked_host not in self.expected_hosts:
+                            self.unanswered = True
+                            return
+                if password and terminal.may_type(self.password, who, self.typed, 1):
+                    self.typed[who] = self.typed.get(who, 0) + 1
+                    self.write((password + "\r").encode("utf-8"))
+                else:
+                    # After auth has already typed a password, ignore non-SSH command output
+                    # ending in e.g. 'encrypted-password:' (no user@host and not a standalone prompt).
+                    last_line = shown.rsplit(b"\n", 1)[-1].rsplit(b"\r", 1)[-1]
+                    if any(self.typed.values()) and not asker and (
+                        isinstance(self.password, dict) or not _STANDALONE_PROMPT.search(last_line)
+                    ):
+                        return
+                    self.unanswered = True
+            elif PASSPHRASE_PROMPT.search(shown):
+                self.tail = b""
+                self.write(b"\r")
 
     def text(self) -> str:
         shown = self.seen.decode("utf-8", "replace")
