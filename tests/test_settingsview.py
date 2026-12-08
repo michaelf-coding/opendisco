@@ -29,7 +29,8 @@ APP = (SRC / "opendisco" / "app.py").read_text(encoding="utf-8")
 # the capability the platform needed for it (None: every desktop).
 OLD = {"language": None, "appearance": None, "check_app_updates": "updates", "check_cve_updates": None,
        "check_firmware": None, "keep_addresses": "aliases", "sweep_subnets": None, "subnets_per_vlan": "aliases",
-       "networks": "aliases", "saved_logins": None, "update_status": "updates", "nvd_notice": None}
+       "networks": "aliases", "saved_logins": None, "save_device_credentials": None, "update_status": "updates",
+       "nvd_notice": None}
 # and what it said, each text once
 OLD_TEXTS = ("Language", "A new language takes effect the next time OpenDisco opens.", "Appearance",
              "Check for OpenDisco updates when opening", "Check for new CVEs when opening",
@@ -79,7 +80,7 @@ class EverySettingHasItsSection(unittest.TestCase):
                                             "nvd_notice"])
         self.assertEqual(found["scanning"], ["check_firmware", "keep_addresses", "sweep_subnets", "subnets_per_vlan"])
         self.assertEqual(found["networks"], ["networks"])
-        self.assertEqual(found["logins"], ["saved_logins"])
+        self.assertEqual(found["logins"], ["saved_logins", "save_device_credentials"])
         self.assertEqual(found["updates"], ["update_status"])
         self.assertEqual([title for _section, title in settingsview.SECTIONS],
                          ["General", "Scanning", "Networks", "Saved logins", "Updates"])
@@ -335,7 +336,7 @@ class TheDesktopWindow(unittest.TestCase):
                  "Subnets probed per VLAN": "Scanning",
                  "Networks probed through temporary addresses": "Networks", "Restore defaults": "Networks",
                  "Saved logins": "Saved logins", "Add…": "Saved logins", "Edit…": "Saved logins",
-                 "Remove": "Saved logins"}
+                 "Remove": "Saved logins", "Save credentials for devices (by MAC)": "Saved logins"}
         for text, section in where.items():
             found = [name for name, said in pages.items() for line in said if line == text]
             self.assertEqual(found, [section], text)
