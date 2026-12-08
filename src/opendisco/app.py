@@ -78,7 +78,7 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # of subnets every scan also sweeps (records.SWEEP_KEY), "site_name" the last Site Report's site and
 # "saved_logins" / "default_login" Settings' saved logins (their passwords are in the credential store).
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins",
-                  "save_device_credentials", *SETTINGS, "update",
+                  "save_device_credentials", "cred_checked", *SETTINGS, "update",
                   "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
                   records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # The desktop main window's own: light or dark, the columns switched off, and the panes' sizes
@@ -316,6 +316,8 @@ class OpenDiscoApp(toga.App):
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
         core.FACTORY_LOGINS_FOUND = self.settings.setdefault("factory_logins", {})  # kept with the settings
+        # MACs already credential-checked, so a scan checks each device at most once (a recheck re-tries)
+        self._cred_checked = set(self.settings.get("cred_checked") or [])
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
             core.SUDO_ASKPASS = self._ask_password  # no terminal here, so the GUI asks
@@ -429,6 +431,7 @@ class OpenDiscoApp(toga.App):
         self.spinner = toga.ActivityIndicator()
         self.status = toga.Label(_("Ready."), style=Pack(flex=1, margin_left=6))
         self.export_button = toga.Button(_("Export…"), on_press=self.on_export, enabled=False)
+        self.recheck_button = toga.Button(_("Recheck credentials"), on_press=self.on_recheck_creds, enabled=False)
         self.hold_button = toga.Button(_("Keep addresses"), on_press=self.on_hold, enabled=False)
 
         # Phones' title bars have room for the short name only.
@@ -1052,7 +1055,7 @@ class OpenDiscoApp(toga.App):
         for button in (self.start_button, self.stop_button):  # as wide as their words: the bar is short of room
             del button.style.width
         bar = [toga.Label(_("Mode")), self.mode, toga.Label(_("Interface")), self.port, self.start_button,
-               self.stop_button, self.search_count, self.search, self.export_button,
+               self.stop_button, self.search_count, self.search, self.export_button, self.recheck_button,
                toga.Button(_("Settings"), on_press=lambda widget, **kwargs: self.preferences())]
         self.theme_button = toga.Button("", on_press=self.on_theme)
         bar.append(self.theme_button)
@@ -1951,6 +1954,8 @@ class OpenDiscoApp(toga.App):
                 return
             opts.selected_logins = self._selected_saved_logins()
             opts.save_device_credentials = self.settings.get("save_device_credentials", True)
+            opts.cred_checked = self._cred_checked  # each device is checked at most once across scans
+            opts.recheck_targets = None
             if self.demo is not None:  # only now, when nothing can call the scan off: the demo's devices go
                 self.demo.end()
                 self.demo = None
@@ -2197,6 +2202,8 @@ class OpenDiscoApp(toga.App):
                                 tr("{status}. No gear here? Help › Try the demo network shows made-up devices.",
                                    status=self.status.text))
         self.export_button.enabled = bool(result.devices or result.trunks)
+        self.recheck_button.enabled = bool(result.devices)
+        self._persist_cred_checked()
         self._update_find_buttons()
         if self.kept is not None:
             self.kept.learn(result.devices)
@@ -4140,6 +4147,21 @@ class OpenDiscoApp(toga.App):
         d = self._selected_device()
         if d is not None:
             self._show_details(d)
+
+    def _persist_cred_checked(self):
+        """Keep the set of credential-checked MACs with the settings, so a device isn't rechecked
+        on every scan."""
+        try:
+            self.settings["cred_checked"] = sorted(self._cred_checked)
+            self._save_settings()
+        except Exception as e:
+            self._append_log(f"Couldn't save the credential-check list: {e}", False)
+
+    def on_recheck_creds(self, widget, **kwargs):
+        """The toolbar's Recheck credentials: recheck every listed device (forced, bypassing the
+        once-per-device memory)."""
+        from opendisco import devicegui
+        asyncio.create_task(devicegui.recheck_all(self))
 
     def _update_key(self):
         """This install's update key (updatekey.py): never logged or shown beyond its hint."""
