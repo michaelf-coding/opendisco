@@ -395,7 +395,6 @@ MODEL_NAMES = {
     "NSM5": "NanoStation M5",
     "NSM5-Bulk": "NanoStation M5",
     "NVR": "Network Video Recorder",
-    "openwrt": "Mobile Router",
     "P1E": "mPower mini",
     "P1U": "mPower mini",
     "P2B-400": "PowerBeam M2 400",

@@ -32,12 +32,13 @@ import platform
 import re
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from html import escape
 from pathlib import Path
 
-from opendisco import __version__, core, i18n, pcapng, records, vulns
+from opendisco import __version__, core, i18n, pcapng, records, util, vulns
 from opendisco.i18n import _, N_, tr
 
 ACTIVITY_KEPT = 2000  # lines kept per device, the oldest dropped first
@@ -46,26 +47,28 @@ FIRMWARE_FOLDER = "firmware"  # in the app's cache folder (devicegui's and phone
 FIRMWARE_FILE = "firmware-latest.json"  # health.FIRMWARE_FILE, in the data folder
 STORED = (".pcapng", ".bin", ".tar", ".gz", ".zip", ".img")  # kept as they are: compressing gains little
 # settings.json keys that hold logins, dropped whole (the rest is checked key by key, CREDENTIAL)
-LOGIN_SETTINGS = ("device_logins", "factory_logins", "ssh_user")
+LOGIN_SETTINGS = ("device_logins", "factory_logins", "ssh_user", "cred_checked")
 CREDENTIAL = re.compile(r"(?i)pass|secret|token|cred|login|auth|user|private|(?<![a-z])key(?![a-z])|_key\b|^key")
 PRIVATE = N_("It holds the config backups, with password hashes and Wi-Fi keys: keep it private.")
 # What's never in it, and why (manifest.json's "left_out", in English like the rest of the data)
 NEVER = [("Saved SSH passwords", "kept in the system's credential store (Keychain, Credential Manager...): never exported"),
          ("The update key and signing material", "they guard the app's updates: never exported"),
          ("SSH terminal output", "not kept by the app: it can be large, and it isn't saved anywhere to export")]
+_ACTIVITY_LOCK = threading.Lock()
 
 
 # -- what the device tools did, by device -------------------------------------------------------
 def activity(app) -> dict:
     """{device key: deque of (time, task, line)}, kept on the app while it runs."""
-    found = getattr(app, "device_activity", None)
-    if found is None:
-        found = {}
-        try:
-            app.device_activity = found
-        except AttributeError:  # (an object that takes no new attributes: kept for this call only)
-            pass
-    return found
+    with _ACTIVITY_LOCK:
+        found = getattr(app, "device_activity", None)
+        if found is None:
+            found = {}
+            try:
+                app.device_activity = found
+            except AttributeError:  # (an object that takes no new attributes: kept for this call only)
+                pass
+        return found
 
 
 def keep_activity(app, d, task: str, line: str) -> None:
@@ -74,8 +77,23 @@ def keep_activity(app, d, task: str, line: str) -> None:
     if app is None or d is None or not str(line).strip():
         return
     key = d if isinstance(d, str) else d.key
-    kept = activity(app).setdefault(key, collections.deque(maxlen=ACTIVITY_KEPT))
-    kept.append((time.time(), str(task), str(line).rstrip()[:ACTIVITY_WIDTH]))
+    with _ACTIVITY_LOCK:
+        found = getattr(app, "device_activity", None)
+        if found is None:
+            found = {}
+            try:
+                app.device_activity = found
+            except AttributeError:
+                pass
+        kept = found.setdefault(key, collections.deque(maxlen=ACTIVITY_KEPT))
+        kept.append((time.time(), str(task), str(line).rstrip()[:ACTIVITY_WIDTH]))
+
+
+def activity_snapshot(kept: dict, key: str) -> list:
+    """Thread-safe snapshot of one device's activity deque."""
+    with _ACTIVITY_LOCK:
+        dq = kept.get(key)
+        return list(dq) if dq else []
 
 
 def activity_text(lines) -> str:
@@ -86,15 +104,15 @@ def activity_text(lines) -> str:
 # -- names and sizes --------------------------------------------------------------------------
 def file_name(site: str = "") -> str:
     """opendisco-full-<site>-<YYYYMMDD-HHMM>.zip, a site's letters and digits in any language kept."""
-    name = re.sub(r"[^\w.-]+", "-", site or "").strip("-._")[:40]
+    name = util.safe_filename(site, "", limit=40, sep="-")
     return f"opendisco-full-{f'{name}-' if name else ''}{time.strftime('%Y%m%d-%H%M')}.zip"
 
 
 def _folder_name(d, taken: set) -> str:
     """devices/<ip>-<name>: only characters every file system takes, never twice."""
     who = d.name or d.model or ""
-    base = re.sub(r"[^\w.-]+", "-", f"{d.ip or (d.mac or '').replace(':', '-') or 'no-address'}-{who}")
-    base = base.strip("-._")[:60] or "device"
+    base = util.safe_filename(f"{d.ip or (d.mac or '').replace(':', '-') or 'no-address'}-{who}",
+                              "device", limit=60, sep="-")
     name, n = base, 1
     while name.lower() in taken:
         n += 1
@@ -128,9 +146,53 @@ def size_text(size: int) -> str:
             if size >= 1e5 else tr("{size} KB", size=max(1, round(size / 1e3))) if size else tr("{size} KB", size=0))
 
 
+def _backup_timestamp(p: Path) -> float:
+    meta = records._sidecar(p)
+    if meta is not None:
+        try:
+            saved = json.loads(meta.read_text(encoding="utf-8")).get("saved")
+            if isinstance(saved, str) and saved.strip():
+                from datetime import datetime, timezone
+                s = saved.strip()
+                if s.endswith("Z"):
+                    s = s[:-1] + "+00:00"
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.timestamp()
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _device_backups(d, by_mac: dict) -> list:
+    """Resolve all config backups across d's primary and secondary MACs, deduplicated and sorted newest first."""
+    out, seen = [], set()
+    for mac in util.device_macs(d):
+        for p in by_mac.get(mac, ()):
+            key = str(p.resolve()) if p.exists() else str(p)
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
+    if len(out) > 1:
+        out.sort(key=_backup_timestamp, reverse=True)
+    return out
+
+
 def chooser_extra(devices, cache) -> str:
     """Export's words on the Full Export: how big its config backups and firmware are."""
-    backups = _bytes(p for d in devices for p in _with_sidecars(records.backups_for(d)))
+    by_mac = dict(records.all_backups())
+    seen, unique = set(), []
+    for d in devices:
+        for p in _device_backups(d, by_mac):
+            key = str(p.resolve()) if p.exists() else str(p)
+            if key not in seen:
+                seen.add(key)
+                unique.append(p)
+    backups = _bytes(_with_sidecars(unique))
     return tr("backups {backups}, firmware {firmware}", backups=size_text(backups),
               firmware=size_text(_bytes(firmware_files(cache))))
 
@@ -138,8 +200,8 @@ def chooser_extra(devices, cache) -> str:
 def _with_sidecars(paths):
     for p in paths:
         yield p
-        meta = p.with_name(p.name + ".json")
-        if meta.is_file():
+        meta = records._sidecar(p)
+        if meta:
             yield meta
 
 
@@ -344,9 +406,11 @@ def _fill(out: _Zip, res, notes, log_text, site, extras, demo, progress) -> dict
     left_out = [{"what": what, "why": why} for what, why in NEVER]
     taken = set()
     folders = [(d, _folder_name(d, taken)) for d in devices]
-    backups = {d.key: records.backups_for(d) for d in devices}
-    in_scan = {core.norm_mac(d.mac) for d in devices if d.mac}
-    others = [(mac, paths) for mac, paths in records.all_backups() if mac not in in_scan]
+    all_b = records.all_backups()
+    by_mac = dict(all_b)
+    backups = {d.key: _device_backups(d, by_mac) for d in devices}
+    in_scan = {mac for d in devices for mac in util.device_macs(d)}
+    others = [(mac, paths) for mac, paths in all_b if mac not in in_scan]
     if others:
         left_out.append({"what": f"Config backups of {len(others)} device(s) not in this scan",
                          "why": "not from this scan: Export > Config backups saves every backup"})
@@ -398,8 +462,9 @@ def _fill(out: _Zip, res, notes, log_text, site, extras, demo, progress) -> dict
         out.put(f"{top}/device.json", _json(dict(core.device_to_dict(d, full=True), hidden=d.key in hidden)))
         out.put(f"{top}/packets.txt", packets_text(d, res))
         out.pcapng(f"{top}/packets.pcapng", res, [(rec, d) for rec in device_records(d)])
-        if kept.get(d.key):
-            out.put(f"{top}/activity.txt", activity_text(kept[d.key]))
+        lines = activity_snapshot(kept, d.key)
+        if lines:
+            out.put(f"{top}/activity.txt", activity_text(lines))
         for p, name in zip(paths, names):
             out.copy(f"{top}/backups/{name}", p)
             meta = records._sidecar(p)

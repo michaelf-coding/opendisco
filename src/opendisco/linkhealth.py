@@ -17,14 +17,16 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
-from opendisco import core, i18n
+from opendisco import i18n, util
 from opendisco.i18n import _, N_, tr
 
 # The reading of each radio read this run, by MAC: {mac: reading}. diagnose puts it back on the
 # device after a new scan (apply). Not kept past the run: a link's numbers are of the moment.
 READINGS = {}
+_LOCK = threading.Lock()
 
 # Ubiquiti's guidance, from the UISP Help Center:
 # - "airMAX - Frequently Asked Questions (FAQs)", What is the best signal strength and noise floor?:
@@ -172,7 +174,7 @@ def _peer(s: dict, here_ac: bool | None) -> dict:
         return _round(tenths / 10, 1) if tenths is not None and tenths >= 0 else None
 
     return {
-        "mac": core.norm_mac(str(s["mac"])) if _MAC.fullmatch(str(s.get("mac", ""))) else "",
+        "mac": util.norm_mac(str(s["mac"])) if _MAC.fullmatch(str(s.get("mac", ""))) else "",
         "ip": "" if str(s.get("lastip") or "0.0.0.0") == "0.0.0.0" else str(s["lastip"]),
         "name": str(remote.get("hostname") or s.get("name") or ""),
         "model": str(remote.get("platform") or ""),
@@ -244,7 +246,7 @@ def parse(status_lines, stations_text: str, at: float | None = None) -> dict:
         "tx_power_dbm": _round(_number(mca.get("txPower"))),
         "noise_dbm": _round(_level(mca.get("noise"))),
         "stations_associated": _round(_number(mca.get("wlanConnections"))),
-        "ap_mac": (core.norm_mac(mca["apMac"]) if _MAC.fullmatch(mca.get("apMac", ""))
+        "ap_mac": (util.norm_mac(mca["apMac"]) if _MAC.fullmatch(mca.get("apMac", ""))
                    and mca["apMac"] != "00:00:00:00:00:00" else ""),  # all zeros: not associated
         "signal_dbm": None if ap else _round(_level(mca.get("signal"))),
         "chains_dbm": [] if ap else chains,
@@ -252,7 +254,7 @@ def parse(status_lines, stations_text: str, at: float | None = None) -> dict:
         "rx_rate_mbps": None if ap else _round(rate["wlanRxRate"], 1),
         "quality_pct": _round(_positive(mca.get("wlanPollingQuality"))) if polling else None,
         "capacity_pct": _round(_positive(mca.get("wlanPollingCapacity"))) if polling else None,
-        "ccq_pct": _round(ccq / 10 if ccq and ccq > 100 else ccq),
+        "ccq_pct": _round(ccq / 10) if ccq is not None else None,
         "distance_m": _round(_positive(mca.get("distance"))),
         "latency_ms": _round(_number(mca.get("wlanTxLatency"))),
         "stations": peers,
@@ -278,15 +280,19 @@ def parse(status_lines, stations_text: str, at: float | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 def keep(d, reading: dict) -> None:
-    """The reading on the device, and in READINGS by its MAC for the rest of the run."""
+    """The reading on the device, and in READINGS by its MACs for the rest of the run."""
     d.health["link"] = reading
-    if d.mac:
-        READINGS[core.norm_mac(d.mac)] = reading
+    macs = util.device_macs(d)
+    if macs:
+        with _LOCK:
+            for m in macs:
+                READINGS[m] = reading
 
 
 def apply(d) -> None:
     """Give a device found again (a new scan) its reading of this run (core.diagnose)."""
-    reading = READINGS.get(core.norm_mac(d.mac)) if d.mac else None
+    with _LOCK:
+        reading = next((READINGS[m] for m in util.device_macs(d) if m in READINGS), None)
     if reading is not None:
         d.health["link"] = reading
 
@@ -423,7 +429,7 @@ def issues(d, advice: bool = True) -> list:
             p, text = found[0]
             named = f" ({p['name']})" if p.get("name") else ""
             head = tr("{what} on its link to its AP{name}: {finding}.", what=_(WHAT[tag]), name=named, finding=text)
-        out.append((level, tag, i18n.sentences(head, core.shown(ADVICE[tag], **ADVICE_LIMITS)) if advice else head))
+        out.append((level, tag, i18n.sentences(head, util.shown(ADVICE[tag], **ADVICE_LIMITS)) if advice else head))
     return out
 
 
@@ -571,7 +577,8 @@ def summary(d) -> str:
     reading = reading_of(d)
     if not reading:
         return tr("Link health of {ip}: not read.", ip=d.ip)
-    flagged = [core.status_label(tag) for _, tag, _ in issues(d)]
+    from opendisco import core
+    flagged = [core.status_label(tag) for _lv, tag, _msg in issues(d)]
     peers = reading.get("stations") or []
     if reading["ap"]:
         what = tr("{count} station", count=len(peers)) if len(peers) == 1 else tr("{count} stations", count=len(peers))

@@ -16,7 +16,7 @@ from __future__ import annotations
 import ipaddress
 import struct
 
-from opendisco import __version__
+from opendisco import __version__, util
 
 SHB, IDB, EPB = 0x0A0D0D0A, 0x00000001, 0x00000006
 BYTE_ORDER = 0x1A2B3C4D
@@ -52,12 +52,7 @@ def _mac(text) -> bytes:
 
 
 def _checksum(data: bytes) -> int:
-    if len(data) % 2:
-        data += b"\x00"
-    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    return ~total & 0xFFFF
+    return util.icmp_checksum(data)
 
 
 def _ipv4(text) -> bytes | None:
@@ -118,7 +113,7 @@ class Writer:
         from, for its comment, with its VLAN and anything the checks found."""
         frame, rebuilt = frame_of(rec, mac, local_ip)
         index = self._iface(rec.iface or "")
-        micro = int(round(rec.at * 1_000_000))
+        micro = max(0, int(round(rec.at * 1_000_000)))
         comment = [REBUILT if rebuilt else "", note,
                    f"VLAN {rec.vlan}" if rec.vlan else "untagged" if rec.vlan == 0 else "",
                    f"via {rec.via}" if rec.via else "",

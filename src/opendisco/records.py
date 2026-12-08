@@ -30,7 +30,7 @@ from collections import Counter
 from html import escape
 from pathlib import Path
 
-from opendisco import __version__, core, i18n, vulns
+from opendisco import __version__, core, i18n, util, vulns
 from opendisco.i18n import _, N_, tr
 
 NOTES_FILE = "notes.json"
@@ -115,7 +115,7 @@ def filter_tree(devices, query: str, keep=None) -> list:
         return rows
     by_key = {d.key: d for d, _ in rows}
     kept = set()
-    for d, _ in rows:
+    for d, _depth in rows:
         if matches(d, query) and (keep is None or keep(d)):
             current = d
             while current is not None and current.key not in kept:
@@ -333,9 +333,33 @@ def backups_for(d) -> list:
     """d's saved config backups, newest first, as the config files' paths (each has its
     devicetools .json beside it); [] where it has none or this platform has no device tools."""
     tools = _devicetools()
-    if not d.mac or tools is None or not hasattr(tools, "list_backups"):
+    macs = util.device_macs(d)
+    if not macs or tools is None or not hasattr(tools, "list_backups"):
         return []
-    return _backups(tools, d.mac)
+    if len(macs) == 1:
+        return _backups(tools, macs[0])
+    out, seen = [], set()
+    for mac in macs:
+        try:
+            items = tools.list_backups(mac) or ()
+        except Exception:
+            continue
+        for item in items:
+            p = Path(getattr(item, "path", item))
+            if not p.is_file():
+                continue
+            key = str(p.resolve())
+            if key not in seen:
+                seen.add(key)
+                at = getattr(item, "when", None)
+                if at is None:
+                    try:
+                        at = p.stat().st_mtime
+                    except OSError:
+                        at = 0.0
+                out.append((float(at), p))
+    out.sort(key=lambda row: row[0], reverse=True)
+    return [p for _at, p in out]
 
 
 def all_backups() -> list:
@@ -427,7 +451,8 @@ def cve_fix(d) -> str:
     """The firmware version that fixes every known CVE of d's firmware that names a fix, or "".
     (A console's UniFi Network application has fixes of its own, in its own versions.)"""
     family = vulns.device_family(d)
-    fixes = [m.fixed for m in d.cves or () if m.fixed and (family is None or m.family == family[0])]
+    fixes = [m.fixed for m in d.cves or ()
+             if m.fixed and vulns.version_key(m.fixed) is not None and (family is None or m.family == family[0])]
     return max(fixes, key=vulns.version_key) if fixes else ""
 
 
@@ -492,11 +517,11 @@ def _who(d) -> str:
 
 def _plain(fn, *args) -> str:
     """Text from one of core's renderers without terminal colours."""
-    was, core.Style.on = core.Style.on, False
+    token = core._STYLE_OFF.set(True)
     try:
         return fn(*args)
     finally:
-        core.Style.on = was
+        core._STYLE_OFF.reset(token)
 
 
 def _packets_summary(text: str) -> str:
@@ -606,7 +631,7 @@ def _ports_html(d) -> str:
 
 
 def _safe(text: str, limit: int = 40) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-.")[:limit] or "device"
+    return util.safe_filename(text, "device", limit=limit, ascii_only=True, sep="-")
 
 
 def device_file_name(d, ext: str) -> str:
@@ -621,11 +646,15 @@ def write_device_export(path, d, res=None, backups=(), noted: str = "") -> None:
     backups = [Path(b) for b in backups]
     if path.suffix.lower() == ".zip":
         listed = [(name, _reason(b)) for b, name in zip(backups, _unique_names(backups))]
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr(path.stem + ".html", device_report(d, res, listed, noted))  # first: what to open
+        report_html = device_report(d, res, listed, noted)
+
+        def _fill_zip(z: zipfile.ZipFile) -> None:
+            z.writestr(path.stem + ".html", report_html)  # first: what to open
             _pack_backups(z, "backups", backups)
+
+        util.atomic_write_zip(path, _fill_zip)
         return
-    path.write_text(device_report(d, res, (), noted), encoding="utf-8")
+    util.atomic_write_text(path, device_report(d, res, (), noted), encoding="utf-8")
 
 
 def _unique_names(paths) -> list:
@@ -642,20 +671,28 @@ def _unique_names(paths) -> list:
 
 # -- the site-wide extras ------------------------------------------------------------------
 def security_rows(devices) -> list:
-    """[{"device", "cves", "worst", "latest", "outdated", "fix"}] for the devices whose firmware
-    is known or was checked: the ones with the worst known CVEs first, then outdated firmware,
-    then the rest, then those the CVE list doesn't cover."""
+    """[{"device", "cves", "worst", "latest", "outdated", "fix", "factory", "factory_msg", "default"}]
+    for the devices whose firmware is known or was checked, or that take a factory login / report
+    factory defaults: active factory logins and worst known CVEs first, then factory defaults /
+    outdated firmware, then the rest, then those the CVE list doesn't cover."""
     rows = []
     for d in devices:
         latest, outdated = latest_firmware(d)
-        if d.cves is None and not d.firmware and not latest:
+        factory = [m for _lv, t, m in d.issues if t == "FACTORY-LOGIN"]
+        default = [m for _lv, t, m in d.issues if t == "DEFAULT"]
+        if d.cves is None and not d.firmware and not latest and not factory and not default:
             continue
         worst = max((m.cve.get("score") or 0 for m in d.cves or ()), default=0)
         rows.append({"device": d, "cves": list(d.cves or ()), "worst": worst, "latest": latest,
-                     "outdated": outdated, "fix": cve_fix(d)})
+                     "outdated": outdated, "fix": cve_fix(d), "factory": bool(factory),
+                     "factory_msg": factory[0] if factory else "", "default": bool(default)})
+
     def order(r):
-        group = 0 if r["cves"] else 1 if r["outdated"] else 3 if r["device"].cves is None else 2
-        return group, -r["worst"], -len(r["cves"]), core._ip_sort_key(r["device"])
+        group = (0 if r["factory"] or r["cves"]
+                 else 1 if r["default"] or r["outdated"]
+                 else 3 if r["device"].cves is None else 2)
+        return group, not r["factory"], -r["worst"], -len(r["cves"]), core._ip_sort_key(r["device"])
+
     return sorted(rows, key=order)
 
 
@@ -671,20 +708,25 @@ _SEVERITY_ORDER = (N_("critical"), N_("high"), N_("medium"), N_("low"), N_("unra
 
 
 def security_report(devices) -> str:
-    """Known CVEs and outdated firmware, device by device, as HTML."""
+    """Known CVEs, factory logins, and outdated firmware, device by device, as HTML."""
     devices = list(devices)
     rows = security_rows(devices)
+    with_factory = [r for r in rows if r["factory"]]
     with_cves = [r for r in rows if r["cves"]]
     outdated = [r for r in rows if r["outdated"]]
     unchecked = [r for r in rows if r["device"].cves is None]
     tally = _severities([m for r in with_cves for m in r["cves"]])
     counts = ", ".join(f"{tally[s]} {_(s)}" for s in _SEVERITY_ORDER if tally.get(s))
     latest_known = any(r["latest"] for r in rows)  # the firmware check during the scan found the latest
-    found = [tr("{count} with known CVEs", count=len(with_cves)) + (f" ({counts})" if counts else "")]
+    found = []
+    if with_factory:
+        found.append(tr("{count} taking a factory login", count=len(with_factory)))
+    cve_part = tr("{count} with known CVEs", count=len(with_cves)) + (f" ({counts})" if counts else "")
+    if not latest_known:
+        cve_part = tr("{found}; the latest firmware wasn't looked up for any of them", found=cve_part)
+    found.append(cve_part)
     if latest_known:
         found.append(tr("{count} running older firmware than the latest", count=len(outdated)))
-    else:
-        found[0] = tr("{found}; the latest firmware wasn't looked up for any of them", found=found[0])
     if unchecked:
         found.append(tr("{count} the CVE list doesn't cover", count=len(unchecked)))
     summary = tr("{count} device(s) with firmware to check: {found}.", count=len(rows), found=", ".join(found))
@@ -698,16 +740,23 @@ def security_report(devices) -> str:
                 else _("not checked") if d.cves is None else f'<span class="ok">{_("none known")}</span>')
         latest = (escape(r["latest"]) + (f' <b class="warn">{_("newer")}</b>' if r["outdated"] else "")
                   if r["latest"] else "?")
+        factory_cell = (f'<span class="error">{_("Factory login")}</span>' if r["factory"]
+                        else f'<span class="warn">{_("Factory default")}</span>' if r["default"] else "")
         table.append([escape(d.ip or "-"), escape(d.name or ""), escape(d.model or ""), escape(d.firmware or "?"),
-                      *([latest] if latest_known else []), cves,
+                      *([latest] if latest_known else []), factory_cell, cves,
                       escape(tr("{version} or later", version=r["fix"])) if r["fix"] else ""])
-    head = ["IP", _("Name"), _("Model"), _("Firmware"), *([_("Latest")] if latest_known else []), _("Known CVEs"),
-            _("Fixed by")]
+    head = ["IP", _("Name"), _("Model"), _("Firmware"), *([_("Latest")] if latest_known else []), _("Factory login"),
+            _("Known CVEs"), _("Fixed by")]
     out = [f"<h1>{_('Security report')}</h1><p>{escape(summary)}</p>", _table(head, table)]
     if left_out:
         out.append('<p class="muted">'
                    + tr("{count} other device(s) reported no firmware, so nothing could be checked for them.",
                         count=left_out) + "</p>")
+    if with_factory:
+        items = "".join(f'<li><b>{escape(r["device"].ip or r["device"].mac or "-")}</b> '
+                        f'{escape(_who(r["device"]) if _who(r["device"]) != r["device"].ip else "")}: '
+                        f'{escape(r["factory_msg"])}</li>' for r in with_factory)
+        out.append(f"<h2>{_('Factory logins')}</h2><ul>{items}</ul>")
     for r in with_cves:
         d = r["device"]
         out.append(f"<h2>{escape(d.ip or d.mac or '-')} {escape(_who(d) if _who(d) != d.ip else '')}</h2>"
@@ -723,15 +772,16 @@ def security_csv(devices) -> str:
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["IP", "MAC", "Model", "Name", "Firmware", "Latest firmware", "Outdated", "Known CVEs",
-                     *(s.capitalize() for s in _SEVERITY_ORDER[:4]), "Fixed by", "CVE IDs"])
+                     *(s.capitalize() for s in _SEVERITY_ORDER[:4]), "Fixed by", "CVE IDs", "Factory login"])
     for r in security_rows(devices):
         d = r["device"]
         sev = _severities(r["cves"])
+        factory_val = "yes" if r["factory"] else "default" if r["default"] else ""
         writer.writerow(core.csv_row([d.ip, d.mac or "", d.model, d.name, d.firmware, r["latest"],
                                       {True: "yes", False: "no"}.get(r["outdated"], ""),
                                       len(r["cves"]) if d.cves is not None else "not checked",
                                       *(sev.get(s, 0) for s in _SEVERITY_ORDER[:4]), r["fix"],
-                                      " ".join(m.cve["id"] for m in r["cves"])]))
+                                      " ".join(m.cve["id"] for m in r["cves"]), factory_val]))
     return out.getvalue()
 
 
@@ -780,15 +830,21 @@ def write_backups_zip(path, backups, notes: Notes | None = None, devices=()) -> 
     """Every config backup given ([(mac, [paths])], as all_backups() lists them) in a .zip, a
     folder a device named like devicetools' (aa-bb-cc-dd-ee-ff), each backup with its .json, and an
     index.txt naming the devices. Returns how many backups went in."""
-    known = {d.mac: d for d in devices if d.mac}
-    lines, count = [tr("OpenDisco config backups, {date}", date=time.strftime("%Y-%m-%d %H:%M")), ""], 0
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+    known = {}
+    for d in devices:
+        for mac in util.device_macs(d):
+            known.setdefault(mac, d)
+    lines = [tr("OpenDisco config backups, {date}", date=time.strftime("%Y-%m-%d %H:%M")), ""]
+
+    def _fill_zip(z: zipfile.ZipFile) -> int:
+        count = 0
         for mac, paths in backups:
-            d = known.get(mac)
-            entry = notes.items.get(mac, {}) if notes else {}
+            norm = util.norm_mac(mac) if mac else ""
+            d = known.get(norm)
+            entry = notes.items.get(norm, {}) if notes else {}
             who = (d.name or d.model) if d else entry.get("name") or entry.get("model") or ""
             ip = d.ip if d else entry.get("ip") or ""
-            folder = (mac or "unknown").replace(":", "-")
+            folder = (norm or "unknown").replace(":", "-")
             lines.append(f"{folder}/  {ip}  {who}".rstrip())
             for p, name in zip(paths, _pack_backups(z, folder, paths)):
                 why = _reason(p)
@@ -796,13 +852,15 @@ def write_backups_zip(path, backups, notes: Notes | None = None, devices=()) -> 
                              + (f"  ({_(why)})" if why else ""))  # (kept in English: "before upload"…)
                 count += 1
         z.writestr("index.txt", "\n".join(lines) + "\n")
-    return count
+        return count
+
+    return util.atomic_write_zip(path, _fill_zip)
 
 
 def _write(path, text: str) -> None:
     # A byte order mark on CSV, or Excel reads it in the PC's legacy code page (as core.write_export)
-    with open(path, "w", encoding="utf-8-sig" if str(path).lower().endswith(".csv") else "utf-8", newline="") as f:
-        f.write(text)
+    util.atomic_write_text(path, text, encoding="utf-8-sig" if str(path).lower().endswith(".csv") else "utf-8",
+                           newline="")
 
 
 def write_site_export(kind: str, path, devices=(), notes: Notes | None = None, log_text: str = "") -> None:
@@ -1036,7 +1094,7 @@ def _summary(devices, ids: dict) -> str:
                       if issues else _("none")))
     out = ['<div class="tiles">' + "".join(f'<div class="tile {cls}"><b>{n}</b>{escape(what)}<br><span>{escape(sub)}'
                                           f"</span></div>" for cls, n, what, sub in tiles) + "</div>"]
-    groups, families = {}, {d.model: family_name(d) for d in devices if family_name(d)}
+    groups, families = {}, {d.model: family_name(d) for d in devices if d.model and family_name(d)}
     for d in devices:  # (one whose family isn't known takes another of its model's)
         groups.setdefault((d.vendor or _("Unknown vendor"), family_name(d) or families.get(d.model, "")), []).append(
             d.model or "?")
@@ -1084,7 +1142,7 @@ def _cve_section(devices, ids: dict) -> str:
             found.setdefault(m.cve["id"], (m, []))[1].append(d)
             if m.fixed:  # (each family and model its own: airMAX AC 8.7.21, airMAX M 6.3.24)
                 fixes.setdefault(m.cve["id"], set()).add(m.fixed)
-    with_cves = [d for d in devices if d.cves or any(tag == "CVE" for _, tag, _ in d.issues)]
+    with_cves = [d for d in devices if d.cves or any(tag == "CVE" for _lv, tag, _msg in d.issues)]
     unchecked = sum(1 for d in devices if d.cves is None and d.firmware)
     listed = escape(vulns.list_label())
     if with_cves:
@@ -1110,10 +1168,12 @@ def _cve_section(devices, ids: dict) -> str:
     for cve_id, (m, hit) in sorted(found.items(), key=lambda f: (-(f[1][0].cve.get("score") or 0), f[0])):
         severity = m.cve.get("severity") or "unrated"
         score = m.cve.get("score")
+        cve_fixes = sorted(fixes.get(cve_id, ()),
+                           key=lambda v: (vulns.version_key(v) is None, vulns.version_key(v) or ((0, 0, 0, 0), 0), str(v)))
         rows.append([f'<a href="{escape(vulns.nvd_url(cve_id))}">{escape(cve_id)}</a>',
                      f'<span class="{_LEVEL_CLASS[vulns.LEVELS.get(severity, "warn")]}">{escape(_(severity))}'
                      f'{f" {score:g}" if score is not None else ""}</span>',
-                     escape(", ".join(sorted(fixes.get(cve_id, ()), key=vulns.version_key)) or _("none named")),
+                     escape(", ".join(cve_fixes) or _("none named")),
                      escape(m.cve.get("summary") or ""),
                      ", ".join(_ip_link(d, ids) for d in hit)])
     if rows:
@@ -1160,7 +1220,7 @@ def _firmware_section(devices, ids: dict) -> str:
 
 
 def _ms(value: float) -> str:
-    return f"{value:.1f}" if value < 10 else f"{value:.0f}"
+    return util.fmt_ms(value)
 
 
 def _latency_cells(d) -> list:
@@ -1188,10 +1248,11 @@ def _latency_table(devices, tags, ids: dict) -> str:
         replies = d.health["latency"].get("replies_ms") or []
         return sum(replies) / len(replies) if replies else -1
 
-    flagged = [m for m in measured if any(tag in tags for _, tag, _ in m[0].issues)]
-    rest = sorted((m for m in measured if m not in flagged), key=lambda m: -average(m[0]))
+    flagged = [m for m in measured if any(tag in tags for _lv, tag, _msg in m[0].issues)]
+    flagged_keys = {d.key for d, _c in flagged}
+    rest = sorted((m for m in measured if m[0].key not in flagged_keys), key=lambda m: -average(m[0]))
     rows = [[_ip_link(d, ids), escape(d.name), escape(d.model), *cells] for d, cells in flagged + rest[:LATENCY_SHOWN]]
-    answered = sum(1 for d, _ in measured if average(d) >= 0)
+    answered = sum(1 for d, _c in measured if average(d) >= 0)
     count, total = answered, len(measured)
     if flagged:
         said = (tr("{count} of {total} devices pinged after the scan answered; those flagged come first, then the rest "
@@ -1208,7 +1269,7 @@ def _latency_table(devices, tags, ids: dict) -> str:
                          wide=True)]
     left = [(d, cells) for d, cells in rest[LATENCY_SHOWN:] if average(d) >= 0]  # (the silent: counted above)
     if left:
-        slowest = _ms(max(average(d) for d, _ in left))
+        slowest = _ms(max(average(d) for d, _c in left))
         out.append('<p class="muted">'
                    + (tr("{count} other devices answered in {milliseconds} ms or less on average.", count=len(left),
                          milliseconds=slowest) if len(left) != 1
@@ -1232,12 +1293,33 @@ def _link_section(devices, title, tags, ids: dict) -> str:
                           + f"{reading}</div>")
     if not blocks:
         return ""
-    flagged = sum(1 for d in devices if any(tag in tags for _, tag, _ in d.issues))
+    flagged = sum(1 for d in devices if any(tag in tags for _lv, tag, _msg in d.issues))
+    return f"<h2>{escape(_(title))}{f' ({flagged})' if flagged else ''}</h2>" + "\n".join(blocks)
+
+
+def _ethernet_section(devices, title, tags, ids: dict) -> str:
+    """Devices with Ethernet link findings or readings (ethlink): each one's findings and details."""
+    blocks = []
+    for d in devices:
+        found = [i for i in d.issues if i[1] in tags]
+        reading = core.ethlink.reading_of(d)
+        if found or reading:
+            rows = core.ethlink.detail_rows(d) if reading else []
+            detail = ('<table class="link">'
+                      + "".join(f"<tr><th>{escape(label)}</th><td>{escape(text)}</td></tr>" for label, text in rows)
+                      + "</table>") if rows else ""
+            blocks.append(f'<div class="device">{_device_heading(d, ids)}'
+                          + (f"<ul>{_issue_list(d, found)}</ul>" if found
+                             else f'<p class="ok">{_("Nothing flagged.")}</p>')
+                          + f"{detail}</div>")
+    if not blocks:
+        return ""
+    flagged = sum(1 for d in devices if any(tag in tags for _lv, tag, _msg in d.issues))
     return f"<h2>{escape(_(title))}{f' ({flagged})' if flagged else ''}</h2>" + "\n".join(blocks)
 
 
 def _notes_section(rows, ids: dict) -> str:
-    noted = [d for d, _ in rows if d.note]
+    noted = [d for d, _depth in rows if d.note]
     if not noted:
         return ""
     return (f"<h2>{tr('Device notes ({count})', count=len(noted))}</h2>"
@@ -1249,7 +1331,7 @@ def _notes_section(rows, ids: dict) -> str:
 def report_file_name(site: str) -> str:
     """opendisco-site-report-<site>-<when>.html, with only characters every file system takes: a
     site's letters and digits in any language stay ("本社", "São-Paulo"), where _safe kept ASCII only."""
-    name = re.sub(r"[^\w.-]+", "-", site).strip("-._")[:40]
+    name = util.safe_filename(site, "", limit=40, sep="-")
     return f"opendisco-site-report-{f'{name}-' if name else ''}{time.strftime('%Y%m%d-%H%M')}.html"
 
 
@@ -1260,7 +1342,7 @@ def site_report(res, site: str = "", demo: bool = False) -> str:
     device, and the devices' notes. site: the name in its heading; demo: stamped as the demo
     network's (DEMO_STAMP)."""
     rows = core.tree_order(res.devices)
-    devices = [d for d, _ in rows]
+    devices = [d for d, _depth in rows]
     ids = {d.key: n for n, d in enumerate(devices, 1)}
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(getattr(res, "finished", None) or time.time()))
     networks = scanned_networks(res)
@@ -1280,14 +1362,27 @@ def site_report(res, site: str = "", demo: bool = False) -> str:
            _device_table(rows, ids) if rows else f"<p>{_('No devices were found.')}</p>", _cve_section(devices, ids)]
     title, tags = REPORT_SECTIONS[0]
     found = _issue_section(devices, tags, ids)
-    out.append(f"<h2>{escape(_(title))}{f' ({len(found)})' if found else ''}</h2>" + ("\n".join(found) if found else
-               f'<p class="ok">{_("No device takes its factory login or reports factory defaults.")}</p>'))
+    if found:
+        factory_body = "\n".join(found)
+    elif not getattr(res.opts, "check_default_login", False):
+        factory_body = (f'<p class="muted">'
+                        f'{_("Default-login check was not run on this scan; no device reported factory defaults in discovery.")}'
+                        f"</p>")
+    elif (getattr(res, "cred_probed", 0) == 0
+          and any(d.vendor == "Ubiquiti" or d.ubnt_packets or d.console for d in devices)):
+        factory_body = (f'<p class="muted">'
+                        f'{_("Default-login check ran, but no Ubiquiti device could be probed; no device reported factory defaults in discovery.")}'
+                        f"</p>")
+    else:
+        factory_body = f'<p class="ok">{_("No device takes its factory login or reports factory defaults.")}</p>'
+    out.append(f"<h2>{escape(_(title))}{f' ({len(found)})' if found else ''}</h2>" + factory_body)
     out.append(_firmware_section(devices, ids))
     title, tags = REPORT_SECTIONS[1]
     found = _issue_section(devices, tags, ids)
     out.append(f"<h2>{escape(_(title))}{f' ({len(found)})' if found else ''}</h2>"
                + _latency_table(devices, tags, ids) + "\n".join(found))
     out.append(_link_section(devices, *REPORT_SECTIONS[2], ids))
+    out.append(_ethernet_section(devices, *REPORT_SECTIONS[3], ids))
     others = _issue_section(devices, None, ids)
     out.append(f"<h2>{tr('Other issues ({count})', count=len(others))}</h2>" + "\n".join(others) if others else
                f'<h2>{_("Other issues")}</h2><p class="ok">{_("None.")}</p>')
@@ -1296,7 +1391,7 @@ def site_report(res, site: str = "", demo: bool = False) -> str:
     if wire:
         out.append(f"<h2>{escape(_(res.wire_title()))}</h2><pre>{escape(wire)}</pre>")
     if res.notes:
-        out.append(f"<h2>{_('Scan notes')}</h2><ul>" + "".join(f"<li>{escape(msg)}</li>" for _, msg in res.notes)
+        out.append(f"<h2>{_('Scan notes')}</h2><ul>" + "".join(f"<li>{escape(msg)}</li>" for _lv, msg in res.notes)
                    + "</ul>")
     made = tr("Made {date} by OpenDisco {version}.", date=time.strftime("%Y-%m-%d %H:%M"), version=__version__)
     out.append(f"<footer>{made}</footer>")

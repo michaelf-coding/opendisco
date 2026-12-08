@@ -16,9 +16,11 @@ The earlier folder is never changed or removed, so an earlier version still find
 """
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -64,11 +66,11 @@ def _has_data(folder: Path) -> bool:
 
 
 def _files(folder: Path) -> dict[str, Path]:
-    """The folder's files by their path inside it, leaving out NOT_DATA and MARKER at the top."""
+    """The folder's files by their path inside it, leaving out NOT_DATA, MARKER and symlinks."""
     files = {}
     for path in folder.rglob("*"):
         rel = path.relative_to(folder)
-        if rel.parts[0] in (*NOT_DATA, MARKER) or path.is_dir():
+        if rel.parts[0] in (*NOT_DATA, MARKER) or path.is_dir() or path.is_symlink():
             continue
         files[rel.as_posix()] = path
     return files
@@ -84,10 +86,23 @@ def _read(marker: Path) -> dict:
 
 def _write(marker: Path, state: dict) -> None:
     """Written whole or not at all: a half-written note would read as no note."""
-    part = marker.with_name(marker.name + ".part")
-    part.write_text(json.dumps({**state, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}),
-                    encoding="utf-8")
-    os.replace(part, marker)
+    payload = json.dumps({**state, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    fd, tmp_name = tempfile.mkstemp(prefix=".moved-", suffix=".part", dir=marker.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_name, marker)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _remove(path: Path) -> None:
@@ -97,16 +112,89 @@ def _remove(path: Path) -> None:
         path.unlink()
 
 
+def _pid_alive(pid: int) -> bool:
+    """Self-contained liveness check so datafolder stays a leaf module."""
+    if pid <= 0:
+        return False
+    if sys.platform.startswith("win"):
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return bool(ok) and code.value == 259
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def _move_lock(new: Path):
+    """Cross-process lock beside `new` (outside `new` so `new` holds only data and MARKER)."""
+    lock_path = new.parent / f".{new.name}.moving.lock"
+    f = open(lock_path, "a+b")
+    try:
+        if sys.platform.startswith("win"):
+            import msvcrt
+            f.seek(0)
+            if f.tell() == 0 and os.fstat(f.fileno()).st_size == 0:
+                f.write(b"\0")
+                f.flush()
+                f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+    finally:
+        f.close()
+
+
 def _bring(old: Path, new: Path) -> None:
     """Copies old into new, checked file by file before anything in new changes. Raises OSError
     if the copy isn't complete and identical."""
+    pid_pat = re.compile(rf"^{re.escape(new.name + STAGING)}(\d+)-")
+    my_pid = os.getpid()
     for leftover in new.parent.glob(f"{new.name}{STAGING}*"):  # from an attempt that was cut short
+        m = pid_pat.match(leftover.name)
+        if m:
+            other_pid = int(m.group(1))
+            if other_pid != my_pid and _pid_alive(other_pid):
+                continue  # another live process owns this staging folder
         shutil.rmtree(leftover, ignore_errors=True)
-    staging = Path(tempfile.mkdtemp(prefix=f"{new.name}{STAGING}", dir=new.parent))
+    staging = Path(tempfile.mkdtemp(prefix=f"{new.name}{STAGING}{my_pid}-", dir=new.parent))
     try:
-        shutil.copytree(old, staging, dirs_exist_ok=True,
-                        ignore=lambda folder, names: [n for n in names if n in NOT_DATA]
-                        if Path(folder) == old else [])
+        def _ignore(folder, names):
+            cur = Path(folder)
+            skip = [n for n in names if (cur / n).is_symlink()]
+            if cur == old:
+                skip.extend(n for n in names if n in (*NOT_DATA, MARKER))
+            return skip
+
+        shutil.copytree(old, staging, dirs_exist_ok=True, ignore=_ignore)
         wanted, copied = _files(old), _files(staging)
         missing = sorted(set(wanted) - set(copied))
         if missing:
@@ -117,6 +205,8 @@ def _bring(old: Path, new: Path) -> None:
         # Until MARKER says done, nothing else writes to new (the app and the command line use the
         # earlier folder), so what's there came from an earlier try at this: the copy replaces it.
         for item in staging.iterdir():
+            if item.name == MARKER:
+                continue
             target = new / item.name
             _remove(target)
             os.replace(item, target)
@@ -133,25 +223,26 @@ def move_old_data(new: Path) -> Path:
     old = None
     try:
         new.mkdir(parents=True, exist_ok=True)
-        state = _read(marker)
-        if state.get("done"):
-            return new
-        old = Path(state["from"]) if state.get("from") else None
-        if old is None:
-            if _has_data(new):  # in use already, as it's named now: nothing to bring
-                _write(marker, {"done": True, "from": None})
+        with _move_lock(new):
+            state = _read(marker)
+            if state.get("done"):
                 return new
-            old = next((p for p in earlier_folders(new) if _has_data(p)), None)
-            if old is None:  # a first install
-                _write(marker, {"done": True, "from": None})
+            old = Path(state["from"]) if state.get("from") else None
+            if old is None:
+                if _has_data(new):  # in use already, as it's named now: nothing to bring
+                    _write(marker, {"done": True, "from": None})
+                    return new
+                old = next((p for p in earlier_folders(new) if _has_data(p)), None)
+                if old is None:  # a first install
+                    _write(marker, {"done": True, "from": None})
+                    return new
+                _write(marker, {"done": False, "from": str(old)})
+            if not old.is_dir():  # the earlier folder went away since: nothing left to bring
+                _write(marker, {"done": True, "from": str(old)})
                 return new
-            _write(marker, {"done": False, "from": str(old)})
-        if not old.is_dir():  # the earlier folder went away since: nothing left to bring
+            _bring(old, new)
             _write(marker, {"done": True, "from": str(old)})
             return new
-        _bring(old, new)
-        _write(marker, {"done": True, "from": str(old)})
-        return new
     except OSError:
         global in_use
         if old is None:  # (new couldn't even be made or read)

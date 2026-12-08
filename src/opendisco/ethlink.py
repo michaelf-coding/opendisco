@@ -23,12 +23,14 @@ Standard library only, like core (which imports it).
 from __future__ import annotations
 
 import re
+import threading
 import time
 
-from opendisco import i18n
+from opendisco import i18n, util
 from opendisco.i18n import _, N_, tr
 
 READINGS = {}  # {mac: reading} read by logging in this run; core.diagnose gives them back (apply)
+_LOCK = threading.Lock()
 
 RANK = {"wire": 0, "cdp": 1, "lldp": 2, "neighbor": 2, "device": 3}  # a better source replaces a worse one
 
@@ -89,7 +91,7 @@ def from_lldp(info: dict) -> dict | None:
     return None
 
 
-_MODE = re.compile(r"(\d+(?:\.\d+)?)(G?)[Bb]ase-?[A-Za-z0-9]*?(?:/?(Full|Half|FD|HD)\b)?")
+_MODE = re.compile(r"(\d+(?:\.\d+)?)(G?)[Bb]ase-?[A-Za-z0-9]*?(?:/?(Full|Half|FD|HD)\b)?", re.I)
 
 
 def _mode_speed(text: str) -> int | None:
@@ -97,7 +99,7 @@ def _mode_speed(text: str) -> int | None:
     if not m:
         return None
     n = float(m.group(1)) * (1000 if m.group(2) else 1)
-    if not m.group(2) and "Gig" in text[m.start():m.end() + 3]:
+    if not m.group(2) and "gig" in text[m.start():m.end() + 3].lower():
         n *= 1000
     return int(n)
 
@@ -152,10 +154,10 @@ def parse_ethtool(lines) -> dict:
             continue
         here = found[name]
         label, sep, value = line.strip().partition(":")
-        if sep and not re.fullmatch(r"\s*[\d.]+[GM]?[Bb]ase.*", label):
+        if sep and not re.fullmatch(r"\s*[\d.]+[GM]?[Bb]ase.*", label, re.I):
             key = label.strip().lower()
             if key == "speed":
-                here["speed"] = _int(re.sub(r"\D", "", value)) if re.search(r"\d", value) else None
+                here["speed"] = parse_media(value)[0] or (_int(value.strip()) if value.strip().isdigit() else None)
             elif key == "duplex":
                 v = value.strip().lower()
                 here["duplex"] = v if v in ("full", "half") else ""
@@ -199,15 +201,15 @@ def from_lldpcli(values: dict) -> dict | None:
     current = next((v for k, v in values.items() if k.endswith("auto-negotiation.current")), "")
     speed = _mode_speed(current)
     low = current.lower()
-    duplex = ("full" if "full duplex" in low or re.search(r"\dFD\b|base\w*FD\b", current) else
-              "half" if "half duplex" in low or re.search(r"base\w*HD\b", current) else "")
+    duplex = ("full" if "full duplex" in low or re.search(r"\dFD\b|base\w*FD\b", current, re.I) else
+              "half" if "half duplex" in low or re.search(r"base\w*HD\b", current, re.I) else "")
     if not speed and not duplex:
         return None
     enabled = values.get("port.auto-negotiation.enabled")
     autoneg = None if enabled is None else enabled == "yes"
     best = None
     for k, v in values.items():
-        m = re.search(r"auto-negotiation\.(?:advertised\.)?([^.]*[Bb]ase[^.]*)\.(hd|fd)$", k)
+        m = re.search(r"auto-negotiation\.(?:advertised\.)?([^.]*[Bb]ase[^.]*)\.(hd|fd)$", k, re.I)
         if m and v == "yes":
             best = max(best or 0, _mode_speed(m.group(1)) or 0) or None
     return _port(values.get("port.descr", "") or values.get("port.ifname", ""), speed, duplex, autoneg,
@@ -241,13 +243,18 @@ def keep(d, reading: dict | None, remember: bool = False) -> None:
     if old and RANK.get(old["source"], 0) > RANK.get(reading["source"], 0):
         return
     d.health["ethernet"] = reading
-    if remember and d.mac:
-        READINGS[d.mac.lower()] = reading
+    if remember:
+        macs = util.device_macs(d)
+        if macs:
+            with _LOCK:
+                for m in macs:
+                    READINGS[m] = reading
 
 
 def apply(d) -> None:
     """Give a device found again (a new scan) the reading taken by logging in this run."""
-    reading = READINGS.get(d.mac.lower()) if d.mac else None
+    with _LOCK:
+        reading = next((READINGS[m] for m in util.device_macs(d) if m in READINGS), None)
     if reading is not None:
         keep(d, reading)
 
@@ -302,8 +309,7 @@ def _mbps(speed) -> str:
 
 
 def _duplex_word(duplex: str, english: bool = False) -> str:
-    from opendisco import core
-    return core.shown({"full": N_("full"), "half": N_("half")}[duplex], english) if duplex else ""
+    return util.shown({"full": N_("full"), "half": N_("half")}[duplex], english) if duplex else ""
 
 
 def port_findings(p: dict) -> list:
@@ -361,9 +367,8 @@ def issues(d) -> list:
             item = by_tag.setdefault(tag, [level, []])
             item[0] = "warn" if "warn" in (item[0], level) else level
             item[1].append(tr("{port}: {finding}", port=p["port"], finding=text) if many and p["port"] else text)
-    from opendisco import core
     return [(level, tag, i18n.sentences(tr("{what}: {findings}.", what=_(STATUS_LABELS[tag]),
-                                           findings="; ".join(texts)), core.shown(ADVICE[tag])))
+                                           findings="; ".join(texts)), util.shown(ADVICE[tag])))
             for tag, (level, texts) in by_tag.items()]
 
 
@@ -372,11 +377,10 @@ def issues(d) -> list:
 # ---------------------------------------------------------------------------
 
 def _port_cell(p: dict, english: bool) -> str:
-    from opendisco import core
     if p.get("speed"):
         return " ".join(x for x in (speed_text(p["speed"]), _duplex_word(p.get("duplex", ""), english)) if x)
     if p.get("duplex"):
-        return core.shown(N_("{duplex} duplex"), english, duplex=_duplex_word(p["duplex"], english))
+        return util.shown(N_("{duplex} duplex"), english, duplex=_duplex_word(p["duplex"], english))
     return ""
 
 

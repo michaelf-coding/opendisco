@@ -22,6 +22,7 @@ Standard library only, like core. devicetools (which imports core) is imported w
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -38,7 +39,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from opendisco import core, vulns
+from opendisco import util, vulns
 from opendisco.i18n import _, N_, tr
 
 FIRMWARE_FILE = "firmware-latest.json"  # in the app's data folder
@@ -138,7 +139,8 @@ class Firmware:
             try:
                 found = self._look_up(wanted)
             except Exception as e:  # never let a lookup take the app down
-                self._failed = time.time()
+                with self._lock:
+                    self._failed = time.time()
                 self._say(f"Firmware versions not checked: {type(e).__name__}: {e}")
             with self._lock:
                 self._found.update(found)
@@ -150,12 +152,16 @@ class Firmware:
     def _look_up(self, wanted: dict) -> dict:
         from opendisco import devicetools
         now = time.time()
-        kept = self._releases or self._read()
-        if not (kept and 0 <= now - kept[0] < FIRMWARE_TTL) and now - self._failed >= FIRMWARE_RETRY:
+        with self._lock:
+            releases = self._releases
+            failed = self._failed
+        kept = releases or self._read()
+        if not (kept and 0 <= now - kept[0] < FIRMWARE_TTL) and now - failed >= FIRMWARE_RETRY:
             try:
                 items = devicetools.firmware_index()
             except devicetools.ToolError as e:
-                self._failed = time.time()
+                with self._lock:
+                    self._failed = time.time()
                 self._say(f"Firmware versions not checked: {e}" + (
                     f" Using its list of {_day(kept[0])}." if kept else ""))
             else:
@@ -163,7 +169,8 @@ class Firmware:
                 self._write(kept, devicetools.INDEX_URL)
         if not kept:
             return {}
-        self._releases = kept
+        with self._lock:
+            self._releases = kept
         listed = _day(kept[0])
         found = {}
         for key, d in wanted.items():
@@ -188,11 +195,8 @@ class Firmware:
         if not self.path:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            part = self.path.with_suffix(".part")
-            part.write_text(json.dumps({"fetched": kept[0], "source": source, "releases": kept[1]}),
-                            encoding="utf-8")
-            os.replace(part, self.path)
+            payload = json.dumps({"fetched": kept[0], "source": source, "releases": kept[1]})
+            util.atomic_write_text(self.path, payload, encoding="utf-8")
         except OSError:
             pass  # still answers this time; the next run asks again
 
@@ -229,7 +233,7 @@ def firmware_cell(d, english: bool = False) -> str:
     english: as the CSV export keeps it."""
     newer = newer_firmware(d)
     if newer:
-        return core.shown(N_("{current} (latest: {latest})"), english, current=newer[0], latest=newer[1])
+        return util.shown(N_("{current} (latest: {latest})"), english, current=newer[0], latest=newer[1])
     return d.firmware
 
 
@@ -245,7 +249,7 @@ def latest_version(d) -> str:
 def pingable(d, holding: bool = False) -> bool:
     """Whether to ping it after a scan: it has an address, and one this computer can still reach.
     One reached only through a temporary address isn't, once the address is gone (holding: kept)."""
-    return bool(d.ip) and core._usable_ip(d.ip) and (holding or not d.alias or d.direct)
+    return bool(d.ip) and util.usable_ip(d.ip) and (holding or not d.alias or d.direct)
 
 
 def measure(devices, count: int = PINGS) -> str:
@@ -254,7 +258,7 @@ def measure(devices, count: int = PINGS) -> str:
     the result is kept. Returns how it pinged; raises OSError when it can't ping at all."""
     by_ip = {}
     for d in devices:
-        if d.ip:
+        if d.ip and util.usable_ip(d.ip):
             by_ip.setdefault(d.ip, []).append(d)
     if not by_ip:
         return ""
@@ -291,8 +295,8 @@ def ping_many(ips: list, count: int, how: str = "") -> tuple:
     """Ping each address count times: (how, {ip: [round trip in ms, or None when lost, per ping]}).
     how picks the way (one that worked before); otherwise the first of them the system allows."""
     # Windows has no ICMP datagram sockets, and nothing else has IcmpSendEcho.
-    ways = [("IcmpSendEcho" if core.IS_WINDOWS else N_("ICMP socket"),
-             _ping_windows if core.IS_WINDOWS else _ping_socket), (N_("ping program"), _ping_program)]
+    ways = [("IcmpSendEcho" if util.IS_WINDOWS else N_("ICMP socket"),
+             _ping_windows if util.IS_WINDOWS else _ping_socket), (N_("ping program"), _ping_program)]
     problems = []
     for name, ping in sorted(ways, key=lambda way: way[0] != how):
         try:
@@ -327,7 +331,7 @@ def _ping_socket(ips, count, timeout, interval) -> dict:
                 _, ip, k = plan[sent]
                 sent += 1
                 head = struct.pack("!BBHHH", 8, 0, 0, ident, seq)
-                packet = struct.pack("!BBHHH", 8, 0, core._icmp_checksum(head + body), ident, seq) + body
+                packet = struct.pack("!BBHHH", 8, 0, util.icmp_checksum(head + body), ident, seq) + body
                 try:
                     sock.sendto(packet, (ip, 0))
                     pending[seq] = (ip, k, time.perf_counter())
@@ -363,8 +367,8 @@ def _take_replies(sock, pending: dict, times: dict, idents: set) -> None:
         if len(data) < 8:
             continue
         kind, _code, _sum, ident, n = struct.unpack("!BBHHH", data[:8])
-        if kind in core.ICMP_KINDS:  # an error quoting one of the echoes
-            echo = core.quoted_echo(data)
+        if kind in util.ICMP_KINDS:  # an error quoting one of the echoes
+            echo = util.quoted_echo(data)
             if echo and echo[0] in idents and echo[1] in pending and pending[echo[1]][0] == echo[2]:
                 del pending[echo[1]]  # unreachable: lost now rather than at the timeout
             continue
@@ -437,7 +441,7 @@ UNIX_REPLY = re.compile(r"\bttl=\d+.*?\btime([=<])\s*(\d+(?:\.\d+)?)\s*ms", re.I
 
 def program_times(text: str, count: int) -> list:
     """The round trips in a ping program's output, None for each ping it got no reply to."""
-    pattern = WINDOWS_REPLY if core.IS_WINDOWS else UNIX_REPLY
+    pattern = WINDOWS_REPLY if util.IS_WINDOWS else UNIX_REPLY
     times = []
     for line in text.splitlines():
         m = pattern.search(line)
@@ -450,24 +454,29 @@ def program_times(text: str, count: int) -> list:
 def _ping_program(ips, count, timeout, interval) -> dict:
     """The system's ping program, PING_PROGRAMS at once: where no ICMP socket is allowed (Linux
     when net.ipv4.ping_group_range leaves the user out) and Windows' API can't be used."""
-    exe = core.find_tool("ping") or next((p for p in ("/system/bin/ping", "/sbin/ping", "/bin/ping")
+    exe = util.find_tool("ping") or next((p for p in ("/system/bin/ping", "/sbin/ping", "/bin/ping")
                                           if os.path.exists(p)), None)
     if not exe:
         raise OSError("no ping program")
-    if core.IS_WINDOWS:  # Windows' ping waits a second between pings; -w is its timeout in ms
+    if util.IS_WINDOWS:  # Windows' ping waits a second between pings; -w is its timeout in ms
         flags = ["-n", str(count), "-w", str(int(timeout * 1000))]
     elif sys.platform == "darwin":  # -W in ms
         flags = ["-n", "-c", str(count), "-i", str(interval), "-W", str(int(timeout * 1000))]
     else:  # iputils, BusyBox: -W in whole seconds (older iputils take no fraction)
         flags = ["-n", "-c", str(count), "-i", str(interval), "-W", str(max(1, math.ceil(timeout)))]
-    env = None if core.IS_WINDOWS else dict(os.environ, LC_ALL="C")
-    window = getattr(subprocess, "CREATE_NO_WINDOW", 0) if core.IS_WINDOWS else 0
+    env = None if util.IS_WINDOWS else dict(os.environ, LC_ALL="C")
+    window = getattr(subprocess, "CREATE_NO_WINDOW", 0) if util.IS_WINDOWS else 0
     limit = count * max(interval, 1.0) + timeout + 5
 
     def one(ip: str) -> tuple:
         """(round trips, why it couldn't ping: "" when it could)"""
         try:
-            done = subprocess.run([exe, *flags, ip], capture_output=True, text=True, errors="replace", env=env,
+            ip = str(ipaddress.ip_address(str(ip).strip()))
+        except ValueError:
+            return [None] * count, f"invalid IP address: {ip!r}"
+        argv = [exe, *flags, ip] if util.IS_WINDOWS else [exe, *flags, "--", ip]
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, errors="replace", env=env,
                                   timeout=limit, creationflags=window)
         except subprocess.TimeoutExpired:
             return [None] * count, ""
@@ -476,7 +485,7 @@ def _ping_program(ips, count, timeout, interval) -> dict:
         times = program_times(done.stdout, count)
         # No replies and no statistics: it never pinged (with LC_ALL=C they say "packets transmitted";
         # Windows' are in its own language, so there silence and failure look the same).
-        if any(t is not None for t in times) or core.IS_WINDOWS or "transmitted" in done.stdout:
+        if any(t is not None for t in times) or util.IS_WINDOWS or "transmitted" in done.stdout:
             return times, ""
         said = done.stderr.strip().splitlines() or [f"it stopped with status {done.returncode}"]
         why = next((line for line in said if re.search(r"(?i)permi|denied", line)), said[-1])
@@ -491,7 +500,7 @@ def _ping_program(ips, count, timeout, interval) -> dict:
 
 
 def _ms(value: float) -> str:
-    return f"{value:.1f}" if value < 10 else f"{value:.0f}"
+    return util.fmt_ms(value)
 
 
 def _loss(lat: dict) -> int:
@@ -518,11 +527,11 @@ def latency_cell(d, english: bool = False) -> str:
     if not lat:
         return ""
     if not lat["received"]:
-        return core.shown(N_("no reply"), english)
+        return util.shown(N_("no reply"), english)
     avg = lat["avg_ms"]
     text = "<1 ms" if avg < 1 else f"{avg:.0f} ms"
     if lat["received"] < lat["sent"]:
-        return core.shown(N_("{latency}, {loss}% loss"), english, latency=text, loss=_loss(lat))
+        return util.shown(N_("{latency}, {loss}% loss"), english, latency=text, loss=_loss(lat))
     return text
 
 
@@ -555,7 +564,7 @@ def summary(devices) -> str:
         d = devices[0]
         return tr("Latency to {ip}: {latency}.", ip=d.ip, latency=latency_cell(d) or _("not measured"))
     lats = [_latency(d) or {} for d in devices]
-    flagged = Counter(tag for d in devices for _, tag, _ in issues(d))
+    flagged = Counter(tag for d in devices for _lv, tag, _msg in issues(d))
     bits = [tr("{answered} of {count} devices answered", answered=sum(1 for lat in lats if lat.get("received")),
                count=len(devices))]
     if flagged["PING-LOSS"]:
@@ -653,5 +662,6 @@ def check_scan(res, opts, log) -> None:
             log("Firmware versions not checked: Ubiquiti's firmware server is slow to answer.")
         lookup.add(res.devices)
     if res.diag_args:
+        from opendisco import core
         core.diagnose(res.inv, *res.diag_args)
         res.devices = core.sorted_devices(res.inv)

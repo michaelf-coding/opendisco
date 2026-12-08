@@ -21,14 +21,14 @@ from __future__ import annotations
 import collections
 import html
 import json
-import os
 import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from opendisco import __version__, datafolder, i18n, tls
+from opendisco import __version__, datafolder, i18n, tls, util
 from opendisco.i18n import _, N_, sentences, tr
 
 FORMAT = 1  # of cves.json; a saved list in another format is ignored
@@ -69,7 +69,11 @@ _VERSION = re.compile(r"v?(\d{1,9}(?:\.\d{1,9})*)(?:-hotfix\.?(\d{1,9}))?")  # (
 # "XC.qca955x.v8.7.11.46972.220614.0419", "e50.v2.0.9-hotfix.7.5622731.230615.0857": the platform,
 # its chip, then the version, a build number (or commit) and the build's date and time.
 _FIRMWARE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9_-]+)?\.v(\d[\w.+-]*)$")
-_BUILD_TAIL = re.compile(r"\.[0-9A-Fa-f]{4,}\.\d{6}\.\d{4}$")
+_DATE_TAIL = re.compile(r"\.\d{6}\.\d{4}$")
+_PLUS_BUILD = re.compile(r"\+[\w.-]+$")
+_BUILD_FOURTH = re.compile(
+    r"^(v?\d+\.\d+\.\d+(?:\.\d{1,3})?(?:-hotfix\.?\d+)?(?:-[A-Za-z][\w.]*?)?)\.[0-9A-Fa-f]{4,}$"
+)
 _PLAIN = re.compile(r"v?\d+(?:\.\d+){1,2}(?:\.\d{1,3})?(?:-hotfix\.?\d+)?(?:-[A-Za-z][\w.]*)?")  # no build numbers
 
 
@@ -77,27 +81,27 @@ def version_key(text):
     """A comparable key for a firmware version, or None. "2.0.9-hotfix.7" sorts after 2.0.9
     and its earlier hotfixes; other suffixes ("-cs", "-beta.2") and build metadata ("+34061")
     don't count. A fourth number of four digits or more is a build number and is dropped."""
-    m = _VERSION.match(str(text).strip())
-    if not m:
+    parsed = util.parse_version_parts(text, drop_build4=True)
+    if not parsed:
         return None
-    nums = []
-    for part in m.group(1).split("."):
-        if len(nums) == 4 or (len(nums) == 3 and len(part) > 3):
-            break
-        nums.append(int(part))
+    nums, hotfix = parsed
     if len(nums) < 2:
         return None
-    return tuple(nums + [0] * (4 - len(nums))), int(m.group(2) or 0)
+    return tuple(nums + [0] * (4 - len(nums))), hotfix
 
 
 def firmware_version(firmware: str):
     """The version in a firmware string: "8.7.11" from XC.qca955x.v8.7.11.46972.220614.0419,
-    "2.0.9-hotfix.7" from e50.v2.0.9-hotfix.7.5622731..., "5.1.33" as consoles send it. None when
-    the string isn't one of those shapes."""
+    "2.0.9-hotfix.7" from e50.v2.0.9-hotfix.7.5622731..., "5.1.33" as consoles send it,
+    "6.5.62" from 6.5.62+14788 or 6.5.62.14788. None when the string isn't one of those shapes."""
     fw = (firmware or "").strip()
     m = _FIRMWARE.match(fw)
-    rest = _BUILD_TAIL.sub("", m.group(1)) if m else fw
-    return rest.lstrip("v") if _PLAIN.fullmatch(rest) else None
+    rest = m.group(1) if m else fw
+    rest = _DATE_TAIL.sub("", rest)
+    rest = _PLUS_BUILD.sub("", rest)
+    rest = _BUILD_FOURTH.sub(r"\1", rest)
+    ver = rest.lstrip("v")
+    return ver if _PLAIN.fullmatch(rest) and version_key(ver) is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +144,7 @@ NETWORK_CONSOLES = CONSOLES - set(CONSOLE_GROUPS["@nvr"]) - set(CONSOLE_GROUPS["
 UXG_GATEWAYS = {"UXG", "UXGB", "UXGA6AA", "UXGENT", "UXGPRO", "UXGPROV2"}
 # Firmware-string prefixes that differ from the platform the console reports
 CONSOLE_ALIASES = {"UEX": "UX", "UNVR4": "UNVR"}
+_CONSOLE_ALIASES_CF = {k.casefold(): v for k, v in CONSOLE_ALIASES.items()}
 UNIFI_APS = {"BZ2", "BZ2LR", "U2HSR", "U2IW", "U2Lv2", "U2O", "U2Sv2", "U5O", "U6ENT", "U6ENTIW", "U6EXT", "U6IW",
              "U6M", "U6MP", "U7EDU", "U7HD", "U7IW", "U7IWP", "U7LR", "U7LT", "U7MP", "U7MSH", "U7NHD", "U7P", "U7PG2",
              "U7PIW", "U7PRO", "U7PROMAX", "U7SHD", "U7UKU", "UAE6", "UAIW6", "UAL6", "UALR6", "UALR6v2", "UALRPL6",
@@ -171,7 +176,7 @@ FAMILY_SOFTWARE = {"airmax-ac": "airOS", "airmax-m": "airOS", "edgeos": "EdgeOS"
 
 def _family_of(name):
     name = str(name or "").strip()
-    name = CONSOLE_ALIASES.get(name, name)
+    name = _CONSOLE_ALIASES_CF.get(name.casefold(), name)
     hit = _FAMILY_OF.get(name.casefold())
     if hit:
         return hit
@@ -203,10 +208,10 @@ def targets(d) -> list:
     found = [(family, model, version)]
     network = info.get("version")
     if family == "unifi-os" and model in NETWORK_CONSOLES and isinstance(network, str):
-        network = network.strip().lstrip("v")
-        key = version_key(network)
+        network = firmware_version(network)
+        key = version_key(network) if network else None
         # Only a version that can be UniFi Network's (5.x and up), and not the firmware's again
-        if key and key[0][0] >= 5 and _PLAIN.fullmatch(network) and key != version_key(version):
+        if network and key and key[0][0] >= 5 and key != version_key(version):
             found.append(("unifi-network", model, network))
     return found
 
@@ -269,19 +274,22 @@ Match = collections.namedtuple("Match", "cve family version fixed")
 
 
 def _applies(a: dict, family: str, model: str, key) -> bool:
-    if a["family"] != family:
+    if key is None or a.get("family") != family:
         return False
     models = a.get("models") or DEFAULT_MODELS.get(family)
     if models and model not in models:
         return False
     for floor in (a.get("from"), FAMILY_FLOORS.get(family)):
-        if floor and key < version_key(floor):
-            return False
+        if floor:
+            fk = version_key(floor)
+            if fk is None or key < fk:
+                return False
     if a.get("before"):
-        return key < version_key(a["before"])
+        bk = version_key(a["before"])
+        return bk is not None and key < bk
     if a.get("through"):  # as precise as the bound: "through 5.1.33" includes 5.1.33.44
         bound, n = version_key(a["through"]), _precision(a["through"])
-        return (key[0][:n], key[1]) <= (bound[0][:n], bound[1])
+        return bound is not None and (key[0][:n], key[1]) <= (bound[0][:n], bound[1])
     return False
 
 
@@ -301,6 +309,8 @@ def check(d):
     matches = []
     for family, model, version in found:
         key = version_key(version)
+        if key is None:
+            continue
         for cve in cves:
             hit = next((a for a in cve.get("affects", ()) if _applies(a, family, model, key)), None)
             if hit:
@@ -340,8 +350,8 @@ def issue(matches) -> tuple:
                    version=version, count=n, tally=tally, ids=ids) if n == 1 else
                 tr("{software} {version} has {count} known vulnerabilities ({tally}): {ids}.", software=name,
                    version=version, count=n, tally=tally, ids=ids))
-        fixes = [m.fixed for m in group if m.fixed]
-        unfixed = ", ".join(m.cve["id"] for m in group if not m.fixed)
+        fixes = [m.fixed for m in group if m.fixed and version_key(m.fixed) is not None]
+        unfixed = ", ".join(m.cve["id"] for m in group if not (m.fixed and version_key(m.fixed) is not None))
         if fixes:
             best = max(fixes, key=version_key)
             if family == "unifi-network":
@@ -807,7 +817,7 @@ _BULLETIN_NAMES = [
 ]
 BULLETIN_NAMES = {name.casefold(): spec for spec, *names in _BULLETIN_NAMES for name in names}
 _NAME_LIST = re.compile(r",\s*(?:and\s+)?|\s+and\s+")
-_AFFECTED = re.compile(r"(?P<names>[^()]+?)\s*\((?:Version\s*|v)(?P<version>\d[\w.-]*) and earlier\)\.?")
+_AFFECTED = re.compile(r"(?P<names>[^()]+?)\s*\((?:Version\s*|v)(?P<version>\d[\w.-]*) and earlier\)\.?", re.I)
 _FIX = re.compile(r"Update (?P<names>.+?) (?:firmware )?(?:to )?(?:Version |v)?(?P<version>\d[\w.-]*?) "
                   r"or (?:later|newer)(?: version)?\.?", re.I)
 _HEADERS = re.compile(r"(?:Summary \d+ of \d+|Overview|Published:.*|Updated:.*|First Published:.*|Version: [\d.]+|"
@@ -966,14 +976,14 @@ def _wait_turn(deadline: float) -> None:
         now = time.monotonic()
         while _sent and now - _sent[0] > window:
             _sent.popleft()
-        wait = window - (now - _sent[0]) + 0.5 if len(_sent) >= count else 0
-        if now + wait > deadline:
+        slot = max(now, _sent[0] + window + 0.5) if len(_sent) >= count else now
+        if slot > deadline:
             raise TimeoutError("ran out of time waiting for the NVD's rate limit")
-        if wait:
-            time.sleep(wait)
-        _sent.append(time.monotonic())
+        _sent.append(slot)
         if len(_sent) > count:
             _sent.popleft()
+    if slot > now:
+        time.sleep(slot - now)
 
 
 def fetch_nvd(log=None, timeout: float = 60.0, request_timeout: float = 15.0) -> list:
@@ -1049,7 +1059,8 @@ def fetch_bulletins(timeout: float = 30.0, request_timeout: float = 15.0, since:
     headers = {"User-Agent": f"OpenDisco/{__version__}"}
     new, cursor = [], None
     while True:
-        page = get(urllib.request.Request(BULLETIN_FEED + (f"&cursor={cursor}" if cursor else ""), headers=headers))
+        q = f"&cursor={urllib.parse.quote(str(cursor), safe='')}" if cursor else ""
+        page = get(urllib.request.Request(BULLETIN_FEED + q, headers=headers))
         items = page.get("items")
         if not isinstance(items, list):
             raise ValueError("the list of bulletins has changed shape")
@@ -1102,16 +1113,14 @@ def refresh(cache_dir, log=None, timeout: float = 60.0) -> bool:
         return False
     path = Path(cache_dir) / CACHE_NAME
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(dumps(data), encoding="utf-8")
-        os.replace(tmp, path)
+        util.atomic_write_text(path, dumps(data), encoding="utf-8")
     except OSError as e:
         say(f"Couldn't save the CVE list in {path.parent}: {e}")
         return False
-    global CACHE_DIR
-    CACHE_DIR = cache_dir
-    reload()
+    global CACHE_DIR, _current
+    with _lock:
+        CACHE_DIR = cache_dir
+        _current = None
     found = sum(c.get("source") == "advisory" for c in data["cves"])
     say(f"CVE list updated: {len(data['cves'])} CVEs as of {data['generated']}"
         + (f" ({found} from advisories newer than the built-in list)" if found else "") + f", saved in {path}")

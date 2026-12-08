@@ -22,6 +22,8 @@ import argparse
 import atexit
 import bisect
 import collections
+import contextlib
+import contextvars
 import copy
 import errno
 import http.client
@@ -32,19 +34,17 @@ import random
 import re
 import select
 import selectors
-import shutil
 import signal
 import socket
 import ssl
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
-import threading
 import weakref
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -52,10 +52,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from opendisco import __version__  # one version for the app, the CLI and the installers
-from opendisco import datafolder, i18n, models, terms, vulns
+from opendisco import datafolder, i18n, models, terms, ubnt, util, vendors, vulns
 from opendisco.i18n import _, N_, tr
-from opendisco import health  # the latest firmware and latency (it imports core back)
-from opendisco import linkhealth  # airMAX link health, read over SSH (it imports core back)
+from opendisco import health  # the latest firmware and latency
+from opendisco import linkhealth  # airMAX link health, read over SSH
 from opendisco import ethlink  # Ethernet link speed and duplex (the Ethernet column)
 
 UBNT_PORT = 10001
@@ -72,25 +72,51 @@ CHECK_PORTS = (22, 80, 443, 8080, 8443)
 # Where a device can say which port its web UI or SSH is on, best source first.
 PORT_SOURCES = {"discovery": N_("its discovery reply"), "redirect": N_("its HTTP redirect"),
                 "mDNS": N_("its mDNS services"), "UPnP": N_("its UPnP description")}
-IS_WINDOWS = sys.platform.startswith("win")
-IS_APPLE = sys.platform in ("darwin", "ios")  # macOS and iOS: the same BSD socket options
+
+# Re-exported leaf helpers from opendisco.util (#91)
+IS_WINDOWS = util.IS_WINDOWS
+IS_APPLE = util.IS_APPLE
+platform_name = util.platform_name
+norm_mac = util.norm_mac
+valid_mac = util.valid_mac
+device_macs = util.device_macs
+_ones_sum = util.ones_sum
+_icmp_checksum = util.icmp_checksum
+ICMP_KINDS = util.ICMP_KINDS
+quoted_echo = util.quoted_echo
+_usable_ip = util.usable_ip
+find_tool = util.find_tool
+shown = util.shown
 
 STOP = threading.Event()  # a GUI's Stop button: ends the scan early, the way Ctrl+C does
 SUDO_ASKPASS = None  # a GUI sets this to fn(reason) -> password or None; the CLI lets sudo prompt
 # Factory logins the device tools found working, by MAC: {mac: [user, password]}, which diagnose flags
 # (FACTORY-LOGIN). devicetools.note_login keeps it; a GUI makes it one of its settings, so it outlives
-# rescans and restarts.
+# rescans and restarts. Kept as a single plain dict object for demo.Demo monkey-patching.
+FACTORY_LOGIN_PAIRS = frozenset({("ubnt", "ubnt"), ("ui", "ui"), ("root", "ubnt"), ("root", "ui")})
+FACTORY_LOGINS_LOCK = threading.RLock()
 FACTORY_LOGINS_FOUND = {}
 
 
-def platform_name() -> str:
-    if sys.platform == "ios" or getattr(sys.implementation, "_multiarch", "").endswith(("iphoneos", "iphonesimulator")):
-        return "ios"
-    if sys.platform == "android" or hasattr(sys, "getandroidapilevel"):
-        return "android"
-    if sys.platform == "darwin":
-        return "macos"
-    return "windows" if IS_WINDOWS else "linux"
+def valid_factory_pair(pair) -> tuple[str, str] | None:
+    """Return (user, password) iff pair is a recognized Ubiquiti factory credential pair, else None."""
+    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+        cand = (pair[0], pair[1])
+        if cand in FACTORY_LOGIN_PAIRS:
+            return cand
+    return None
+
+
+def device_factory_login(d) -> tuple[str, str] | None:
+    """Active validated factory (user, password) for device d, checking all MACs and d.factory_login."""
+    if d is None:
+        return None
+    with FACTORY_LOGINS_LOCK:
+        for m in device_macs(d):
+            pair = valid_factory_pair(FACTORY_LOGINS_FOUND.get(m))
+            if pair is not None:
+                return pair
+    return valid_factory_pair(getattr(d, "factory_login", None))
 
 
 def capabilities() -> dict:
@@ -108,527 +134,67 @@ def capabilities() -> dict:
         caps["listen"] = winnet.npcap() is not None
     return caps
 
-# Ubiquiti IEEE OUIs, from Wireshark's manuf database (Oct 2026). Add new ones with --oui.
-UBNT_OUIS = {
-    "00156D", "002722", "0418D6", "0CEA14", "18E829", "1C0B8B", "1C6A1B", "245A4C",
-    "24A43C", "28704E", "2CE5BD", "44D9E7", "58D61F", "602232", "682E3C", "687251",
-    "68D79A", "6C63F8", "70A741", "7483C2", "74ACB9", "74F92C", "74FA29", "784558",
-    "788A20", "802AA8", "847848", "8C3066", "8CEDE1", "9041B2", "942A6F", "9C05D6",
-    "A4F8FF", "A89C6C", "AC8BA9", "B4FBE4", "CC35D9", "D021F9", "D489C1", "D8B370",
-    "D8C262", "DC9FDB", "E063DA", "E43883", "F09FC2", "F492BF", "F4E2C6", "FCECDA",
-}
 
-# Other vendors' IEEE OUIs, from Wireshark's manuf database (Oct 2026). These are identified by
-# MAC address, LLDP and CDP only; UBNT discovery is never expected from them.
-OTHER_VENDOR_OUIS = {
-    "Meraki": """
-        00180A 00841E 086A0B 08711C 08F1B3 0C7BC8 0C8DDB 149F43 1CE587 2C3F0B 303B49 3456FE 388479
-        4027A8 4870D4 4CC8A1 5C0610 683A1E 684992 6C7DB7 6C7F0C 6CC3B2 6CDEA9 6CEFBD 780F81 881544
-        8C8881 981888 9CE330 A04E8D A05911 A8469D AC17C8 AC69CF ACBDF7 ACC3E5 ACD31D B4DF91 B80756
-        B8AB61 B8B4C9 BC3340 BCB1D3 BCDB09 C414A2 C48BA3 C4D666 C86340 CC03D9 CC6E2A CC9C3E D853AD
-        DCBBFA E0553D E0CBBC E0D3B4 E455A8 F89E28 FC942E
-    """,
-    "Cisco": """
-        00000C 000142 000143 000163 000164 000196 000197 0001C7 0001C9 000216 000217 00023D 00024A
-        00024B 00027D 00027E 0002B9 0002BA 0002FC 0002FD 000331 000332 00036B 00036C 00039F 0003A0
-        0003E3 0003E4 0003FD 0003FE 000427 000428 00044D 00044E 00046D 00046E 00049A 00049B 0004C0
-        0004C1 0004DD 0004DE 000500 000501 000531 000532 00055E 00055F 000573 000574 00059A 00059B
-        0005DC 0005DD 000628 00062A 000652 000653 00067C 0006C1 0006D6 0006D7 0006F6 00070D 00070E
-        00074F 000750 00077D 000784 000785 0007B3 0007B4 0007EB 0007EC 000820 000821 00082F 000830
-        000831 000832 00087C 00087D 0008A3 0008A4 0008C2 0008E2 0008E3 000911 000912 000943 000944
-        00097B 00097C 0009B6 0009B7 0009E8 0009E9 000A41 000A42 000A8A 000A8B 000AB7 000AB8 000AF3
-        000AF4 000B45 000B46 000B5F 000B60 000B85 000BBE 000BBF 000BFC 000BFD 000C30 000C31 000C85
-        000C86 000CCE 000CCF 000D28 000D29 000D65 000D66 000DBC 000DBD 000DEC 000DED 000E38 000E39
-        000E83 000E84 000ED6 000ED7 000F23 000F24 000F34 000F35 000F8F 000F90 000FF7 000FF8 001007
-        00100B 00100D 001011 001014 00101F 001029 00102F 001054 001079 00107B 0010A6 0010F6 0010FF
-        001120 001121 00115C 00115D 001192 001193 0011BB 0011BC 001200 001201 001243 001244 00127F
-        001280 0012D9 0012DA 001319 00131A 00135F 001360 00137F 001380 0013C3 0013C4 00141B 00141C
-        001469 00146A 0014A8 0014A9 0014F1 0014F2 00152B 00152C 001562 001563 0015C6 0015C7 0015F9
-        0015FA 001646 001647 00169C 00169D 0016C7 0016C8 00170E 00170F 00173B 001759 00175A 001794
-        001795 0017DF 0017E0 001818 001819 001873 001874 0018B9 0018BA 001906 001907 00192F 001930
-        001955 001956 0019A9 0019AA 0019E7 0019E8 001A2F 001A30 001A6C 001A6D 001AA1 001AA2 001AE2
-        001AE3 001B0C 001B0D 001B2A 001B2B 001B53 001B54 001B67 001B8F 001B90 001BD4 001BD5 001C0E
-        001C0F 001C57 001C58 001CB0 001CB1 001CF6 001CF9 001D45 001D46 001D70 001D71 001DA1 001DA2
-        001DE5 001DE6 001E13 001E14 001E49 001E4A 001E79 001E7A 001EBD 001EBE 001EF6 001EF7 001F26
-        001F27 001F6C 001F6D 001F9D 001F9E 001FC9 001FCA 00211B 00211C 002155 002156 0021A0 0021A1
-        0021D7 0021D8 00220C 00220D 002255 002256 002290 002291 0022BD 0022BE 002304 002305 002333
-        002334 00235D 00235E 0023AB 0023AC 0023EA 0023EB 002413 002414 002450 002451 002497 002498
-        0024C3 0024C4 0024F7 0024F9 002545 002546 002583 002584 0025B4 0025B5 00260A 00260B 002651
-        002652 002698 002699 0026CA 0026CB 00270C 00270D 002790 0027E3 0029C2 002A10 002A6A 002CC8
-        002F5C 003019 003024 003040 003071 003078 00307B 003080 003085 003094 003096 0030A3 0030B6
-        0030F2 003217 00351A 0038DF 003A7D 003A98 003A99 003A9A 003A9B 003A9C 003C10 00400B 004096
-        0041D2 00425A 004268 00451D 00500B 00500F 005014 00502A 00503E 005050 005053 005054 005073
-        005080 0050A2 0050A7 0050BD 0050D1 0050E2 0050F0 00562B 0057D2 00596C 0059DC 005D73 005F86
-        006009 00602F 00603E 006047 00605C 006070 006083 0062EC 006440 006BF1 006CBC 007278 007686
-        00778D 007888 007E95 0081C4 008731 008764 008A96 008E73 00900C 009021 00902B 00905F 00906D
-        00906F 009086 009092 0090A6 0090AB 0090B1 0090BF 0090D9 0090F2 009AD2 009E1E 00A289 00A2EE
-        00A38E 00A3D1 00A5BF 00A6CA 00A742 00AA6E 00AF1F 00B04A 00B064 00B08E 00B0C2 00B0E1 00B1E3
-        00B670 00B771 00B8B3 00BC60 00BE75 00BF77 00C164 00C1B1 00C88B 00CAE5 00CCFC 00D006 00D058
-        00D063 00D079 00D090 00D097 00D0BA 00D0BB 00D0BC 00D0C0 00D0D3 00D0E4 00D0FF 00D6FE 00D78F
-        00DA55 00DEFB 00DF1D 00E014 00E01E 00E034 00E04F 00E08F 00E0A3 00E0B0 00E0F7 00E0F9 00E0FE
-        00E16D 00EABD 00EBD5 00EEAB 00F28B 00F663 00F82C 00FCBA 00FD22 00FEC8 042AE2 0430FA 045FB9
-        046273 046C9D 0476B0 04A741 04BD97 04C5A4 04DAD2 04E387 04EB40 04FE7F 080FE5 081735 081FF3
-        0845D1 084FA9 084FF9 08638A 087B87 0896AD 089707 08CC68 08CCA7 08D09F 08ECF5 08F3FB 08F4F0
-        0ACD8F 0C1167 0C2643 0C2724 0C6803 0C72FB 0C75BD 0C8525 0CAF31 0CD0F8 0CD5D3 0CD996 0CF5A4
-        1005CA 1006ED 105725 108CCF 1096C6 10A829 10B3C6 10B3D5 10B3D6 10BD18 10E376 10E676 10F311
-        10F920 14169D 141923 148473 14A2A0 14BC68 14E22A 18339D 1859F5 188090 188B45 188B9D 189C5D
-        18E728 18EF63 18F935 1C17D3 1C1D86 1C2226 1C6A7A 1C84A6 1CAA07 1CD1E0 1CDEA7 1CDF0F 1CE6C7
-        1CE85D 1CFC17 200BC5 203706 203A07 204C9E 20BBC0 20CC27 20CFAE 20DBEA 20F120 2401C7 24161B
-        24169D 242A04 2436DA 246C84 247121 247E12 24813B 24B657 24BA23 24D5E4 24D79C 24E9B3 2834A2
-        285261 286B5C 286F7F 2893FE 28940F 28AC9E 28AFFD 28B591 28C7CE 2C01B5 2C0BE9 2C1A05 2C3124
-        2C3311 2C36F8 2C3ECF 2C3F38 2C4F52 2C542D 2C5741 2C5A0F 2C658D 2C73A0 2C86D2 2CA2E5 2CABEB
-        2CD02D 2CE38E 2CF814 2CF89B 3001AF 3037A6 308BB2 30E4DB 30F70D 30FEFA 341B2D 3454EF 34588A
-        345DA8 346288 346F90 347069 34732D 348818 34A84E 34B883 34BDC8 34C3FD 34DBFD 34ED1B 34F8E7
-        380E4D 381C1A 382056 3890A5 3891B7 38AA09 38ED18 38FDF8 3C08F6 3C0E23 3C13CC 3C26E4 3C410E
-        3C510E 3C5731 3C5EC3 3C8B7F 3CCE73 3CDF1E 3CFEAC 40017A 4006D5 400999 401482 404244 405539
-        406792 40A6E8 40B5C1 40CE24 40F078 40F49F 40F4EC 4403A7 441A5C 442B03 44643C 448816 448DD5
-        44ADD9 44AE25 44B6BE 44C20C 44D3CA 44E4D9 4800B3 481BA4 482E72 487410 488002 488B0A 4891D5
-        48A170 4C0082 4C01F7 4C421E 4C4E35 4C5D3C 4C710C 4C710D 4C776D 4C7A88 4CA64D 4CBC48 4CD0F9
-        4CE175 4CE176 4CEC0F 5000E0 500604 5006AB 500F80 5017FF 501CB0 501CBF 502FA8 503DE5 504921
-        5057A8 505C88 5061BF 5067AE 507164 508789 50BA84 50F722 544A00 5451DE 5475D0 54781A 547C69
-        547FEE 5486BC 5488DE 548ABA 549FC6 54A274 580A20 5835D9 58569F 588B1C 588D09 58971E 5897BD
-        58AC78 58BC27 58BFEA 58DF59 58F39C 5C3192 5C3E06 5C5015 5C5AC7 5C64F1 5C710D 5C838F 5CA48A
-        5CA62D 5CB12E 5CE176 5CFC66 6026AA 60735C 60A954 60B9C0 60D178 6400F1 640864 641225 64168D
-        643AEA 648F3E 649EF3 64A0E7 64AE0C 64D814 64D989 64E950 64F69D 680489 6815E4 681C52 682C7B
-        683B78 687161 687909 687DB4 6886A7 6887C6 6899CD 689CE2 689E0B 68BC0C 68BDAB 68CAE4 68D972
-        68E59E 68EFBD 6C0309 6C03B5 6C13D5 6C2056 6C29D2 6C310E 6C410E 6C416A 6C4EF6 6C4FA1 6C504D
-        6C5E3B 6C6CD3 6C710D 6C8BD3 6C8D77 6C9989 6C9CED 6CAB05 6CB2AE 6CD6E3 6CDD30 6CFA89 7001B5
-        700B4F 700F6A 70105C 7018A7 701F53 703509 70617B 70695A 706BB9 706D15 706E6D 70708B 7079B3
-        707DB9 708105 70A983 70B317 70BC48 70BD96 70C9C6 70CA9B 70D379 70DA48 70DB98 70DF2F 70E422
-        70EA1A 70F096 70F35A 740C2E 7411B2 7426AC 74860B 7488BB 748FC2 74A02F 74A2E6 74AD98 74E2E7
-        7802B1 780CF0 78119D 7824BE 7864A0 78725D 788517 78BAF9 78BC1A 78DA6E 78F1C6 7C0ECE 7C210D
-        7C210E 7C310E 7C62E7 7C69F6 7C8767 7C95F3 7CAD4F 7CAD74 7CB353 7CF880 80248F 80276C 802DBF
-        806132 806A00 80E01D 80E86F 840C6D 843DC6 845A3E 8478AC 847CEE 847D7E 84802D 848A8D 84B261
-        84B517 84B802 84DD84 84EBEF 84F147 84FFC2 881DFC 8843E1 884F59 885A92 887556 887ABC 88908D
-        889CAD 88F031 88F077 88FC5D 8C142A 8C1E80 8C44A5 8C604F 8C8442 8C941F 8C9461 8CB50E 8CB64F
-        905671 9077EE 908855 908A80 90E95E 90EB50 940D4B 9433D8 944667 94AEF0 94D469 98A2C0 98D7E1
-        98F04C 9C098B 9C3818 9C4DC2 9C4E20 9C5416 9C57AD 9C6697 9CA9B8 9CAFCA 9CD57D 9CE176 A00F37
-        A0239F A0334F A03D6E A03D6F A0554F A09351 A0A47F A0B439 A0BC6F A0C7D2 A0CF5B A0E0AF A0ECF9
-        A0F849 A4004E A40CC3 A410B6 A411BB A41875 A44C11 A4530E A45630 A46C2A A47806 A48873 A4934C
-        A49700 A49BCD A4A584 A4B239 A4B439 A4DCD5 A80C0D A84FB1 A89D21 A8B1D4 A8B456 AC2AA1 AC3A67
-        AC4A56 AC4A67 AC7A56 AC7E8A ACA016 ACBCD9 ACD400 ACF2C5 ACF5E6 B000B4 B01BFC B02680 B02B64
-        B07D47 B08BCF B08BD0 B08D57 B0907E B0A651 B0AA77 B0C53C B0FAEB B40216 B41489 B44C90 B4A4E3
-        B4A8B9 B4CADD B4DE31 B4E9B0 B8114B B83861 B857D6 B8621F B8A377 B8BEBF B8C924 B8FE90 BC1665
-        BC16F5 BC26C7 BC2CE6 BC4A56 BC5A56 BC671C BC8D1F BCABF5 BCB30E BCC493 BCD295 BCE712 BCF1F2
-        BCFAEB C014FE C0255C C02897 C02C17 C0582E C0626B C064E4 C067AF C07BBC C08B2A C08C60 C0F87F
-        C40ACB C4143C C418FC C444A0 C44606 C44B31 C44D84 C46413 C471FE C47295 C47D4F C47EE0 C4AA43
-        C4AB4D C4B239 C4B36A C4B9CD C4C603 C4F7D5 C80084 C828E5 C834E5 C84709 C84C75 C8608F C878F7
-        C88234 C884A1 C89C1D C8F9F9 CC167E CC36CF CC46D6 CC5A53 CC6A33 CC70ED CC79D7 CC7F75 CC7F76
-        CC8E71 CC9070 CC9891 CCB6C8 CCD342 CCD539 CCD8C1 CCDB93 CCED4D CCEF48 D009C8 D02C39 D0574C
-        D072DC D08543 D0A5A6 D0C282 D0C789 D0D0FD D0DC2C D0E042 D0EC35 D42B6F D42C44 D46624 D46A35
-        D46D50 D47798 D4789B D47F35 D48CB5 D4A02A D4AD71 D4ADBD D4C93C D4D748 D4E880 D4EB68 D824BD
-        D862CA D867D9 D8B190 DC0539 DC0B09 DC3979 DC5D89 DC774C DC7B94 DC8C37 DCA5F4 DCCEC1 DCD83B
-        DCEB94 DCF719 E00EDA E02A66 E02F6D E05FB9 E069BA E0899D E08C3C E0ACF1 E0D173 E0D491 E4135C
-        E41F7B E4379F E4387E E43A85 E44E2D E462C4 E489CA E4A41C E4AA5D E4C722 E4D3F1 E80462 E80AB9
-        E84040 E85C0A E86549 E879A3 E8B748 E8BA70 E8BCE4 E8D322 E8DC6C E8EB34 E8EDF3 EC01D5 EC192E
-        EC1D8B EC3091 EC4476 ECA1CC ECA78D ECBB78 ECBD1D ECC018 ECC882 ECCE13 ECDD24 ECE1A9 ECF40C
-        F003BC F01D2D F02572 F02929 F04A02 F07816 F07F06 F09E63 F0B2E5 F0D805 F0F755 F40F1B F41FC2
-        F43392 F44E05 F45BB4 F47470 F47F35 F48974 F4ACC1 F4B821 F4BD9E F4CFE2 F4DBE6 F4EA67 F4EE31
-        F80BCB F80F6F F814DD F83918 F84F57 F866F2 F868FF F86BD9 F872EA F87A41 F87B20 F8A5C5 F8A73A
-        F8B7E2 F8C288 F8C650 F8E57E F8E94F FC2120 FC589A FC5B39 FC7288 FC9947 FCFBFB
-    """,
-    "Mimosa": "20B5C6 849CA4 8CB6C5 9070BF CC54FE D0B0DF",
-    "Siklu": "0024A4",
-    "Ceragon": "000A25 08BAB7 3C4CD0 F4B5BB",
-    "IgniteNet": "287610",
-    "Baicells": "48BF74",
-    "Tarana": "04F17D",
-}
-# Smaller IEEE blocks (MA-M /28, MA-S /36), matched on the first 7 or 9 hex digits.
-OTHER_VENDOR_PREFIXES = {"8002F4B": "Baicells"}
-_OUI_VENDOR = {oui: vendor for vendor, ouis in OTHER_VENDOR_OUIS.items() for oui in ouis.split()}
-
-# Vendor names as they show up in LLDP/CDP system descriptions and platforms.
-_VENDOR_WORDS = (
-    ("Ubiquiti", re.compile(r"ubiquiti|ubnt|unifi|airos|uisp|edge(?:switch|router|max)", re.I)),
-    ("Meraki", re.compile(r"meraki", re.I)),
-    ("Cisco", re.compile(r"cisco|ios-xe|nx-os", re.I)),
-    ("Mimosa", re.compile(r"mimosa", re.I)),
-    ("Siklu", re.compile(r"siklu|etherhaul|multihaul", re.I)),
-    ("Ceragon", re.compile(r"ceragon|fibeair", re.I)),
-    ("IgniteNet", re.compile(r"ignitenet|metrolinq", re.I)),
-    ("Baicells", re.compile(r"baicells", re.I)),
-    ("Tarana", re.compile(r"tarana", re.I)),
-)
-
-# Factory-default management addresses, from installer guides (not vendor documentation):
-# Siklu 192.168.0.1; Mimosa A5x/A6 192.168.1.20, A5/A5c 192.168.1.10; IgniteNet MetroLinq
-# DHCP falling back to 192.168.1.20; Baicells eNB 192.168.150.1. --direct probes these subnets.
-DEFAULT_ADDRESSES = {
-    "Ubiquiti": ("192.168.1.20",),
-    "Mimosa": ("192.168.1.20", "192.168.1.10"),
-    "IgniteNet": ("192.168.1.20",),
-    "Siklu": ("192.168.0.1",),
-    "Baicells": ("192.168.150.1",),
-}
-
-# Names that mark an mDNS/SSDP responder as Ubiquiti when nothing else does.
-UBNT_HINT = re.compile(
-    r"ubnt|ubiquiti|unifi|amplifi|wifiman|edgerouter|edgeswitch|airos|airmax"
-    r"|\b(?:udm|ucg|uck|unvr|uxg|udr|uap|usw|uvc)(?:[-_ ]|pro|\b)",
-    re.I,
-)
+# Re-exported vendor OUI tables and helpers from opendisco.vendors (#91; single shared UBNT_OUIS set)
+UBNT_OUIS = vendors.UBNT_OUIS
+OTHER_VENDOR_OUIS = vendors.OTHER_VENDOR_OUIS
+OTHER_VENDOR_PREFIXES = vendors.OTHER_VENDOR_PREFIXES
+_OUI_VENDOR = vendors._OUI_VENDOR
+_VENDOR_WORDS = vendors._VENDOR_WORDS
+DEFAULT_ADDRESSES = vendors.DEFAULT_ADDRESSES
+UBNT_HINT = vendors.UBNT_HINT
+is_ubnt_mac = vendors.is_ubnt_mac
+vendor_of = vendors.vendor_of
+vendor_from_text = vendors.vendor_from_text
 
 # "ssh": a device the device tools logged in to by its address (Scan from device with none selected)
 VIA_ORDER = ("ubnt", "mcast", "announce", "sniff", "wifi", "mdns", "ssdp", "arp", "from-device", "ssh")
 
-
-# ---------------------------------------------------------------------------
-# UBNT discovery protocol
-# ---------------------------------------------------------------------------
-# Packet: version(u8) command(u8) length(u16 BE), then TLVs of type(u8) length(u16 BE)
-# value. Requests are an empty v1 or v2 header. Replies are v1/cmd 0, v2/cmd 6 or 9,
-# or v0 (seen on UNVR). Field IDs follow Wireshark's packet-ubdp.c and Home
-# Assistant's unifi-discovery library.
-
-WLAN_MODES = {0: N_("none"), 2: N_("station"), 3: N_("access point")}  # Details translates them
-
-
-def _text(b: bytes) -> str:
-    return b.decode("utf-8", "replace").rstrip("\x00")
-
-
-def _text_or_hex(b: bytes) -> str:
-    s = b.rstrip(b"\x00")
-    if s and all(32 <= c < 127 for c in s):
-        return s.decode("ascii")
-    return b.hex()
-
-
-def _uint(b: bytes) -> int:
-    return int.from_bytes(b, "big")
-
-
-def _flag(b: bytes) -> bool:
-    return int.from_bytes(b, "big") != 0
-
-
-def _mac(b: bytes) -> str:
-    return ":".join(f"{x:02x}" for x in b[:6]) if len(b) >= 6 else b.hex()
-
-
-def _ipv4(b: bytes) -> str:
-    return socket.inet_ntoa(b[:4]) if len(b) >= 4 else b.hex()
-
-
-def _mac_ip(b: bytes):
-    return {"mac": _mac(b[:6]), "ip": _ipv4(b[6:10])} if len(b) >= 10 else b.hex()
-
-
-def _port_info(b: bytes):
-    # MAC(6) + IPv4(4) + JSON, e.g. {"type":"WAN","name":"eth1","plugged":true}
-    if len(b) < 10:
-        return b.hex()
-    out = {"mac": _mac(b[:6]), "ip": _ipv4(b[6:10])}
-    try:
-        extra = json.loads(b[10:].decode("utf-8"))
-        if isinstance(extra, dict):
-            out.update(extra)
-    except ValueError:
-        out["data"] = b[10:].hex()
-    return out
-
-
-def _webui(b: bytes):
-    if len(b) == 4:  # u16 flags + u16 port (observed 0x0001 0x01bb = 443)
-        flags, port = struct.unpack(">HH", b)
-        return {"port": port, "flags": flags}
-    return _text_or_hex(b)
-
-
-def _sysid(b: bytes) -> str:
-    return f"0x{int.from_bytes(b, 'little'):04x}" if len(b) == 2 else b.hex()
-
-
-def _wlan_mode(b: bytes) -> str:
-    n = _uint(b)
-    return WLAN_MODES.get(n, f"mode {n}")
-
-
-def _guid(b: bytes) -> str:
-    try:
-        return str(uuid.UUID(b.decode("ascii")))
-    except (ValueError, UnicodeDecodeError):
-        return b.hex()  # non-console devices reuse 0x2b for a binary blob
-
-
-# type -> (key, label, decoder, may repeat). Details translates the labels; the Packets tab keeps them English.
-TLV = {
-    0x01: ("mac", N_("MAC address"), _mac, False),
-    0x02: ("interfaces", N_("Interface MAC/IP"), _mac_ip, True),
-    0x03: ("firmware", N_("Firmware"), _text, False),
-    0x04: ("ip_addr", N_("IP address"), _ipv4, False),
-    0x05: ("mac_alt", N_("MAC address (alt)"), _mac, False),
-    0x06: ("display_name", N_("Display name"), _text, False),
-    0x07: ("salt", N_("Salt"), bytes.hex, False),
-    0x08: ("rnd_challenge", N_("Random challenge"), bytes.hex, False),
-    0x09: ("challenge", N_("Challenge"), bytes.hex, False),
-    0x0A: ("uptime", N_("Uptime"), _uint, False),
-    0x0B: ("hostname", N_("Hostname"), _text, False),
-    0x0C: ("platform", N_("Platform"), _text, False),
-    0x0D: ("essid", "ESSID", _text, False),
-    0x0E: ("wlan_mode", N_("Wireless mode"), _wlan_mode, False),
-    0x0F: ("webui", N_("Web UI"), _webui, False),
-    0x10: ("sysid", N_("System ID"), _sysid, False),
-    0x12: ("seq", N_("Sequence counter"), _uint, False),
-    0x13: ("serial_mac", N_("MAC address (serial)"), _mac, False),
-    0x14: ("model", N_("Model"), _text, False),
-    0x15: ("product_name", N_("Product name"), _text, False),
-    0x16: ("version", N_("Version"), _text, False),
-    0x17: ("is_default", N_("Factory default"), _flag, False),
-    0x18: ("locating", N_("Locating (LED blink)"), _flag, False),
-    0x19: ("dhcp_client", N_("DHCP client"), _flag, False),
-    0x1A: ("dhcp_bound", N_("DHCP lease bound"), _flag, False),
-    0x1B: ("platform_version", N_("Platform version"), _text_or_hex, False),
-    0x1C: ("ssh_port", N_("SSH port"), _uint, False),
-    0x20: ("device_id", N_("Device ID"), _text_or_hex, False),
-    0x2B: ("guid", N_("Console GUID"), _guid, False),
-    0x2F: ("primary_addr", N_("Primary address"), _mac_ip, False),
-    0x30: ("direct_connect_domain", N_("Direct-connect domain"), _text, False),
-    0x32: ("ports", N_("Port"), _port_info, True),
-    0x33: ("uuid", "UUID", _guid, False),
-}
-TLV_LABELS = {spec[0]: spec[1] for spec in TLV.values()}
-
-
-@dataclass
-class Packet:
-    version: int
-    command: int
-    length: int
-    fields: list
-    raw: bytes
-
-    @property
-    def is_request(self) -> bool:
-        return self.length == 0 and not self.fields
-
-
-def parse_packet(data: bytes) -> Packet | None:
-    if len(data) < 4:
-        return None
-    version, command, length = struct.unpack_from(">BBH", data)
-    if version > 2:
-        return None
-    body = data[4:4 + length]
-    fields, p = [], 0
-    while p + 3 <= len(body):
-        ftype, flen = struct.unpack_from(">BH", body, p)
-        p += 3
-        if p + flen > len(body):
-            break
-        fields.append((ftype, body[p:p + flen]))
-        p += flen
-    if version == 0 and not fields:
-        return None
-    return Packet(version, command, length, fields, data)
-
-
-def decode_fields(pkt: Packet):
-    info, unknown = {}, {}
-    for ftype, raw in pkt.fields:
-        spec = TLV.get(ftype)
-        if spec is None:
-            unknown[f"0x{ftype:02x}"] = raw.hex()
-            continue
-        key, _label, decoder, repeats = spec
-        try:
-            value = decoder(raw)
-        except Exception:
-            value = raw.hex()
-        if repeats:
-            info.setdefault(key, []).append(value)
-        else:
-            info[key] = value
-    return info, unknown
-
-
-# ---------------------------------------------------------------------------
-# Packet checks
-# ---------------------------------------------------------------------------
-# Ethernet's CRC catches most damage before the OS sees a frame, and the OS drops IP and UDP
-# packets with bad checksums (the interface and protocol error counters count both). What
-# gets through can still be cut short or garbled, so each discovery packet is checked against
-# the protocol's own structure. Damage that comes and goes points at the path; the same
-# oddity in every packet of a kind is just how that firmware writes it.
-
-TLV_SIZES = {0x01: 6, 0x02: 10, 0x04: 4, 0x05: 6, 0x0A: 4, 0x0E: 1, 0x10: 2, 0x12: 4, 0x13: 6, 0x2F: 10}
-TEXT_TLVS = (0x03, 0x06, 0x0B, 0x0C, 0x0D, 0x14, 0x15, 0x16, 0x30)
-PACKETS_KEPT = 60  # per device; damaged ones are kept in preference to sound ones
-FRAMING = {"short", "version", "cut-short", "overrun"}  # where its fields start and end is lost
-SOUND_ENOUGH = {"trailing", "stray", "fragment"}  # extra bytes, or not checkable: the fields still read right
-UNTRUSTED = FRAMING | {"ip-short", "udp-short", "udp-length", "udp-checksum",  # known damaged, or whose is unclear
-                       "size-01", "size-02", "size-05", "size-13", "size-2f"}
-SNAPLEN = 1600  # tcpdump's capture length (TCPDUMP_ARGS): longer frames arrive cut
-
-
-@dataclass
-class PacketRecord:
-    """One packet a device sent, kept so it can be inspected."""
-    at: float  # time.time() when it arrived
-    proto: str  # "UBNT", "mDNS", "SSDP", or what a captured frame carried (LLDP, CDP, ARP, DHCP...)
-    src: str  # "ip:port", or the source MAC of a frame without IP
-    via: str
-    iface: str = ""  # the interface it came in on, when known
-    vlan: int | None = None  # 0 = untagged, None = unknown
-    data: bytes = b""  # the UDP payload; for a captured frame of another kind, the whole frame
-    frame: bytes = b""  # the whole Ethernet frame, when it was captured off the wire
-    problems: list = field(default_factory=list)  # (code, message)
-    n: int = 0  # its number among the device's UBNT packets
-
-    @property
-    def kind(self) -> str:
-        if self.proto != "UBNT" or len(self.data) < 4:
-            return self.proto
-        return f"v{self.data[0]} cmd {self.data[1]}"
-
-
-def _tlv_walk(data: bytes):
-    """A UBNT packet's fields as [(offset, type, value)], plus what's wrong with its framing.
-    Offsets count from the start of the packet, as in the hex dump."""
-    if len(data) < 4:
-        return [], [("short", f"only {len(data)} bytes: too short for a UBNT header")]
-    version, _command, length = struct.unpack_from(">BBH", data)
-    if version > 2:
-        return [], [("version", f"the version byte is {version}: not a UBNT discovery packet, or its "
-                                "header is damaged")]
-    fields, problems = [], []
-    if 4 + length > len(data):
-        problems.append(("cut-short", f"the header says {length} bytes of fields follow, but only "
-                                      f"{len(data) - 4} arrived: cut short"))
-    elif 4 + length < len(data):
-        problems.append(("trailing", f"{len(data) - 4 - length} byte(s) after the {length} the header declares"))
-    end, p = min(len(data), 4 + length), 4
-    while p + 3 <= end:
-        ftype, flen = struct.unpack_from(">BH", data, p)
-        if p + 3 + flen > end:
-            problems.append(("overrun", f"field 0x{ftype:02x} at byte 0x{p:04x} says it's {flen} bytes, "
-                                        f"but only {end - p - 3} are left"))
-            return fields, problems
-        fields.append((p, ftype, data[p + 3:p + 3 + flen]))
-        p += 3 + flen
-    if p < end and 4 + length <= len(data):  # (when it was cut short, that's the next field's start)
-        problems.append(("stray", f"{end - p} stray byte(s) after the last field"))
-    return fields, problems
-
-
-def check_packet(data: bytes) -> list:
-    """What's wrong with a UBNT discovery packet, as [(code, message)]; [] when it's sound."""
-    fields, problems = _tlv_walk(data)
-    seen = Counter()
-    for off, ftype, value in fields:
-        seen[ftype] += 1
-        name = TLV[ftype][1] if ftype in TLV else f"field 0x{ftype:02x}"
-        want = TLV_SIZES.get(ftype)
-        if want and len(value) != want:
-            problems.append((f"size-{ftype:02x}", f"{name} at byte 0x{off:04x} is {len(value)} bytes, not {want}"))
-        elif ftype in TEXT_TLVS:
-            try:
-                bad = any(ord(c) < 32 or ord(c) == 127 for c in value.rstrip(b"\x00").decode("utf-8"))
-            except UnicodeDecodeError:
-                bad = True
-            if bad:
-                problems.append((f"text-{ftype:02x}", f"{name} at byte 0x{off:04x} has unreadable characters"))
-        elif ftype == 0x32 and len(value) > 10:
-            try:
-                json.loads(value[10:].decode("utf-8"))
-            except ValueError:
-                problems.append(("json-32", f"{name} at byte 0x{off:04x} carries broken JSON"))
-    problems += [(f"twice-{t:02x}", f"{TLV[t][1]} appears {n} times") for t, n in seen.items()
-                 if n > 1 and t in TLV and not TLV[t][3]]
-    return problems
-
-
-def _ones_sum(data: bytes) -> int:
-    if len(data) % 2:
-        data += b"\x00"
-    total = sum(struct.unpack(f">{len(data) // 2}H", data))
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    return total
-
-
-def check_ip_udp(ip: bytes, cut: bool = False):
-    """Check a captured IPv4/UDP packet's lengths and checksums (the OS drops packets that
-    fail these before any program sees them, so only a capture shows them). Returns
-    (problems, UDP payload); the payload is None when it can't be trusted to be whole.
-    cut: the capture kept only the start of the frame."""
-    ihl = (ip[0] & 0x0F) * 4
-    total, frag = struct.unpack_from(">H", ip, 2)[0], struct.unpack_from(">H", ip, 6)[0]
-    problems = []
-    if ihl < 20 or _ones_sum(ip[:ihl]) != 0xFFFF:
-        problems.append(("ip-checksum", "bad IPv4 header checksum"))
-    if frag & 0x3FFF:
-        return problems + [("fragment", "arrived in IP fragments, so only the first could be checked")], None
-    if total > len(ip):
-        if not cut:
-            problems.append(("ip-short", f"the IPv4 header says {total} bytes, but only {len(ip)} arrived"))
-        return problems, None
-    udp = ip[ihl:total]
-    if len(udp) < 8:
-        return problems + [("udp-short", "too short for a UDP header")], None
-    ulen, csum = struct.unpack_from(">HH", udp, 4)
-    if ulen != len(udp):
-        problems.append(("udp-length", f"the UDP header says {ulen} bytes, the IPv4 packet carries {len(udp)}"))
-        return problems, None
-    if csum and _ones_sum(ip[12:20] + struct.pack(">BBH", 0, 17, ulen) + udp) != 0xFFFF:
-        problems.append(("udp-checksum", "bad UDP checksum: the payload was damaged on the way"))
-    return problems, udp[8:]
+# Re-exported UBNT discovery protocol decoder and packet checks from opendisco.ubnt (#91)
+WLAN_MODES = ubnt.WLAN_MODES
+_text = ubnt._text
+_text_or_hex = ubnt._text_or_hex
+_uint = ubnt._uint
+_flag = ubnt._flag
+_mac = ubnt._mac
+_ipv4 = ubnt._ipv4
+_mac_ip = ubnt._mac_ip
+_port_info = ubnt._port_info
+_webui = ubnt._webui
+_sysid = ubnt._sysid
+_wlan_mode = ubnt._wlan_mode
+_guid = ubnt._guid
+TLV = ubnt.TLV
+TLV_LABELS = ubnt.TLV_LABELS
+TLV_SIZES = ubnt.TLV_SIZES
+TEXT_TLVS = ubnt.TEXT_TLVS
+PACKETS_KEPT = ubnt.PACKETS_KEPT
+FRAMING = ubnt.FRAMING
+SOUND_ENOUGH = ubnt.SOUND_ENOUGH
+UNTRUSTED = ubnt.UNTRUSTED
+SNAPLEN = ubnt.SNAPLEN
+Packet = ubnt.Packet
+PacketRecord = ubnt.PacketRecord
+_tlv_walk = ubnt._tlv_walk
+parse_packet = ubnt.parse_packet
+decode_fields = ubnt.decode_fields
+check_packet = ubnt.check_packet
+check_ip_udp = ubnt.check_ip_udp
+fmt_uptime = ubnt.fmt_uptime
+_fmt_value = ubnt._fmt_value
+hexdump = ubnt.hexdump
+packet_lines = ubnt.packet_lines
+describe_packet = ubnt.describe_packet
 
 
 # ---------------------------------------------------------------------------
 # Devices
 # ---------------------------------------------------------------------------
 
-def norm_mac(mac: str) -> str:
-    return ":".join(p.zfill(2) for p in re.split(r"[:-]", mac.strip())).lower()
-
-
-def valid_mac(mac: str | None) -> bool:
-    """Whether it's a MAC address (in any case, with : or -): what a device says it is can be
-    anything, and a MAC names files, folders and host keys."""
-    return bool(mac) and re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", norm_mac(mac)) is not None
-
-
 def local_addresses() -> set:
     """This computer's (or phone's) MACs and IPv4 addresses: what a device's ARP table lists of it
     once it has logged in. (Phones can't read their own MACs: the addresses still tell.)"""
     return set(local_macs()) | {i.ip for i in local_interfaces()}
-
-
-def is_ubnt_mac(mac: str | None) -> bool:
-    return bool(mac) and norm_mac(mac).replace(":", "")[:6].upper() in UBNT_OUIS
-
-
-def vendor_of(mac: str | None) -> str:
-    """Vendor from a MAC address: Ubiquiti or one of the other vendors this tool knows."""
-    try:
-        hexs = norm_mac(mac).replace(":", "").upper() if mac else ""
-    except (ValueError, AttributeError):
-        return ""
-    if hexs[:6] in UBNT_OUIS:
-        return "Ubiquiti"
-    return (OTHER_VENDOR_PREFIXES.get(hexs[:9]) or OTHER_VENDOR_PREFIXES.get(hexs[:7])
-            or _OUI_VENDOR.get(hexs[:6], ""))
-
-
-def vendor_from_text(text: str) -> str:
-    return next((vendor for vendor, words in _VENDOR_WORDS if text and words.search(text)), "")
-
-
-def fmt_uptime(sec) -> str:
-    if not isinstance(sec, int):
-        return ""
-    d, r = divmod(sec, 86400)
-    h, r = divmod(r, 3600)
-    m, s = divmod(r, 60)
-    if d:
-        return f"{d}d{h:02d}h"
-    if h:
-        return f"{h}h{m:02d}m"
-    if m:
-        return f"{m}m{s:02d}s"
-    return f"{s}s"
 
 
 @dataclass
@@ -679,10 +245,19 @@ class Device:
     # ethlink.py: "ethernet" (its wired port's speed and duplex)
     health: dict = field(default_factory=dict)
     note: str = ""  # what's written about it, kept by MAC (records.Notes puts it here)
+    factory_login: tuple[str, str] | None = None  # in-memory fallback for MAC-less devices (#53/#58)
 
     def add_ip(self, ip: str | None) -> None:
         if ip and ip != "0.0.0.0" and ip not in self.ips:
             self.ips.append(ip)
+            ref = getattr(self, "_inv", None)
+            inv = ref() if ref is not None else None
+            if inv is not None:
+                inv._index_ip(self, ip)
+
+    def all_macs(self) -> list[str]:
+        """Deduplicated normalized valid MACs of this device: primary first, then other_macs."""
+        return device_macs(self)
 
     def owns_mac(self, mac: str) -> bool:
         """Whether a MAC seen at one of its addresses (in ARP, mDNS, SSDP, a capture) is this
@@ -718,7 +293,11 @@ class Device:
         """The model to show: the product name for a short code Ubiquiti gear reports ("Switch Pro
         24 PoE" for US24PRO, "NanoBeam 5AC" for NBE-5AC-Gen2), else what it reports (model_code)."""
         code = self.model_code
-        return models.product_name(code) or code
+        if self.vendor == "Ubiquiti" or (
+            self.vendor == "" and code.strip().lower() not in _GENERIC_MODEL_CODES
+        ):
+            return models.product_name(code) or code
+        return code
 
     @property
     def model_code(self) -> str:
@@ -774,8 +353,31 @@ class Device:
         for mac in (self.mac, self.lldp.get("chassis_mac"), *sorted(self.other_macs)):
             if vendor_of(mac):
                 return vendor_of(mac)
-        return (vendor_from_text(" ".join(self.lldp.get(k, "") for k in ("description", "platform", "system")))
-                or self.wifi.get("vendor", ""))
+        lldp_vendor = vendor_from_text(" ".join(self.lldp.get(k, "") for k in ("description", "platform", "system")))
+        if lldp_vendor:
+            return lldp_vendor
+        if self.wifi.get("vendor"):
+            return self.wifi["vendor"]
+        ssdp_text = " ".join(str(self.ssdp.get(k, "")) for k in ("manufacturer", "modelName", "modelDescription"))
+        ssdp_vendor = vendor_from_text(ssdp_text)
+        if ssdp_vendor:
+            return ssdp_vendor
+        if ssdp_text and UBNT_HINT.search(ssdp_text):
+            return "Ubiquiti"
+        mdns_text = " ".join(list(self.mdns.get("hostnames", ())) + list(self.mdns.get("services", ()))
+                             + list(self.mdns.get("instances", ())))
+        mdns_vendor = vendor_from_text(mdns_text)
+        if mdns_vendor:
+            return mdns_vendor
+        if mdns_text and UBNT_HINT.search(mdns_text):
+            return "Ubiquiti"
+        code = self.model_code
+        if code and (
+            (code.strip().lower() not in _GENERIC_MODEL_CODES and models.product_name(code))
+            or UBNT_HINT.search(code)
+        ):
+            return "Ubiquiti"
+        return ""
 
     @property
     def name(self) -> str:
@@ -812,6 +414,11 @@ class Device:
         for ip in other.ips:
             self.add_ip(ip)
         self.other_macs |= other.other_macs
+        ref = getattr(self, "_inv", None)
+        inv = ref() if ref is not None else None
+        if inv is not None:
+            for m in other.other_macs:
+                inv._index_mac(self, m)
         for k, v in other.info.items():
             self.info.setdefault(k, v)
         for k, v in other.variants.items():
@@ -832,6 +439,7 @@ class Device:
         self.tftp = self.tftp or other.tftp
         self.found_by = self.found_by or other.found_by
         self.note = self.note or other.note
+        self.factory_login = self.factory_login or other.factory_login
         self.mdns = self.mdns or other.mdns
         self.ssdp = self.ssdp or other.ssdp
         self.api = self.api or other.api
@@ -856,106 +464,231 @@ class Device:
         self.last_seen = max(self.last_seen, other.last_seen)
 
 
+_GENERIC_MODEL_CODES = frozenset({"nvr", "esp32", "software", "controller", "cloud"})
 WATCH_KEYS = ("is_default", "locating", "dhcp_bound", "firmware", "version", "hostname")
+
+
+class _DeviceDict(dict):
+    """dict backing Inventory.devices that keeps O(1) _by_mac and _by_ip indices synchronized
+    even when callers mutate inv.devices[key] = dev or del inv.devices[key] directly."""
+
+    def __init__(self, inv: "Inventory"):
+        super().__init__()
+        self._inv = inv
+
+    def __setitem__(self, key: str, dev: Device) -> None:
+        with self._inv._lock:
+            old = super().get(key)
+            if old is not None and old is not dev:
+                self._inv._unindex(old)
+            super().__setitem__(key, dev)
+            self._inv._index(dev)
+
+    def __delitem__(self, key: str) -> None:
+        with self._inv._lock:
+            old = super().pop(key)
+            self._inv._unindex(old)
+
+    def pop(self, key, *args):
+        with self._inv._lock:
+            if key in self:
+                old = super().pop(key)
+                self._inv._unindex(old)
+                return old
+            return super().pop(key, *args)
+
+    def popitem(self):
+        with self._inv._lock:
+            key, old = super().popitem()
+            self._inv._unindex(old)
+            return key, old
+
+    def setdefault(self, key: str, default: Device = None):
+        with self._inv._lock:
+            if key in self:
+                return super().__getitem__(key)
+            super().__setitem__(key, default)
+            if isinstance(default, Device):
+                self._inv._index(default)
+            return default
+
+    def clear(self) -> None:
+        with self._inv._lock:
+            for old in list(self.values()):
+                self._inv._unindex(old)
+            super().clear()
+            self._inv._by_mac.clear()
+            self._inv._by_ip.clear()
+
+    def update(self, *args, **kwargs) -> None:
+        other = dict(*args, **kwargs)
+        with self._inv._lock:
+            for k, v in other.items():
+                self[k] = v
 
 
 class Inventory:
     """All devices seen, keyed by MAC (or "ip:<addr>" until a MAC turns up)."""
 
     def __init__(self):
-        self.devices: dict[str, Device] = {}
+        self._lock = threading.RLock()
+        self.lock = self._lock
+        self._by_mac: dict[str, Device] = {}
+        self._by_ip: dict[str, list[Device]] = {}
+        self.devices: dict[str, Device] = _DeviceDict(self)
         self.requesters: dict[str, set] = {}  # ip -> source ports of bare discovery probes
         self.garbled: dict[str, list] = {}  # ip -> packets on UDP 10001 too damaged to tell whose
         self.rounds: list = []  # (time, [(network, interface)]) of each round of probes sent
 
+    def _index_mac(self, dev: Device, mac: str) -> None:
+        if valid_mac(mac):
+            with self._lock:
+                self._by_mac[norm_mac(mac)] = dev
+
+    def _index_ip(self, dev: Device, ip: str) -> None:
+        if ip and ip != "0.0.0.0":
+            with self._lock:
+                lst = self._by_ip.setdefault(ip, [])
+                if not any(x is dev for x in lst):
+                    lst.append(dev)
+
+    def _index(self, dev: Device) -> None:
+        dev._inv = weakref.ref(self)
+        for m in dev.all_macs():
+            self._by_mac[m] = dev
+        for ip in dev.ips:
+            if ip and ip != "0.0.0.0":
+                lst = self._by_ip.setdefault(ip, [])
+                if not any(x is dev for x in lst):
+                    lst.append(dev)
+
+    def _unindex(self, dev: Device) -> None:
+        if getattr(dev, "_inv", None) is not None and dev._inv() is self:
+            dev._inv = None
+        for m in dev.all_macs():
+            if self._by_mac.get(m) is dev:
+                del self._by_mac[m]
+        for ip in dev.ips:
+            lst = self._by_ip.get(ip)
+            if lst:
+                kept = [x for x in lst if x is not dev]
+                if kept:
+                    self._by_ip[ip] = kept
+                else:
+                    del self._by_ip[ip]
+
+    def snapshot_devices(self) -> list[Device]:
+        """Thread-safe snapshot of all Device objects currently in the inventory."""
+        with self._lock:
+            return list(self.devices.values())
+
+    def add_other_mac(self, dev: Device, mac: str) -> None:
+        """Record a validated secondary MAC on dev and update the O(1) MAC index."""
+        if not valid_mac(mac):
+            return
+        nm = norm_mac(mac)
+        if nm in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+            return
+        with self._lock:
+            if dev.mac and nm == norm_mac(dev.mac):
+                return
+            dev.other_macs.add(nm)
+            self._by_mac[nm] = dev
+
     def keep_packet(self, dev: Device | None, rec: PacketRecord) -> None:
         """Keep a UBNT packet to inspect later: with its device, or by sender when it was too
         damaged to tell whose it is."""
-        if dev is None:
-            kept = self.garbled.setdefault(rec.src.rsplit(":", 1)[0], [])
-            kept.append(rec)
-            del kept[:-20]
-            return
-        rec.n = dev.ubnt_packets
-        dev.kind_counts[rec.kind] += 1
-        codes = {code for code, _ in rec.problems}
-        for code in codes:
-            dev.problem_counts[(rec.kind, code)] += 1
-        if not codes - SOUND_ENOUGH:
-            dev.sound_kinds.add(rec.kind)
-        if rec.via in ("ubnt", "mcast"):  # answers to our probes, for counting missed rounds
-            dev.reply_times.append(rec.at)
-            del dev.reply_times[:-20000]
-        dev.packets.append(rec)
-        if len(dev.packets) > PACKETS_KEPT:  # drop the oldest sound one, so damaged ones stay to be seen
-            del dev.packets[next((i for i, r in enumerate(dev.packets) if not r.problems), 0)]
+        with self._lock:
+            if dev is None:
+                kept = self.garbled.setdefault(rec.src.rsplit(":", 1)[0], [])
+                kept.append(rec)
+                del kept[:-20]
+                return
+            rec.n = dev.ubnt_packets
+            dev.kind_counts[rec.kind] += 1
+            codes = {code for code, _ in rec.problems}
+            for code in codes:
+                dev.problem_counts[(rec.kind, code)] += 1
+            if not codes - SOUND_ENOUGH:
+                dev.sound_kinds.add(rec.kind)
+            if rec.via in ("ubnt", "mcast"):  # answers to our probes, for counting missed rounds
+                dev.reply_times.append(rec.at)
+                del dev.reply_times[:-20000]
+            dev.packets.append(rec)
+            if len(dev.packets) > PACKETS_KEPT:  # drop the oldest sound one, so damaged ones stay to be seen
+                del dev.packets[next((i for i, r in enumerate(dev.packets) if not r.problems), 0)]
 
     def find(self, mac: str | None = None, ip: str | None = None) -> Device | None:
-        if mac:
-            mac = norm_mac(mac)
-            if mac in self.devices:
-                return self.devices[mac]
-            for d in self.devices.values():
-                if mac in d.other_macs:
+        with self._lock:
+            if mac:
+                mac = norm_mac(mac)
+                if mac in self.devices:
+                    return self.devices[mac]
+                d = self._by_mac.get(mac)
+                if d is not None and d.key in self.devices:
                     return d
-        if ip:
-            for d in self.devices.values():
-                if ip in d.ips:
-                    return d
-        return None
+            if ip:
+                for d in self._by_ip.get(ip, ()):
+                    if d.key in self.devices and ip in d.ips:
+                        return d
+            return None
 
     def route(self, d: Device) -> list:
         """The devices on the way to d, the nearest to this computer first: the devices it was found
         through (found_by), each through the one before. Empty for a device found directly."""
-        chain, seen, current = [], {d.key}, d
-        while current.found_by.get("key") in self.devices and current.found_by["key"] not in seen:
-            current = self.devices[current.found_by["key"]]
-            seen.add(current.key)
-            chain.insert(0, current)
-        return chain
+        with self._lock:
+            chain, seen, current = [], {d.key}, d
+            while current.found_by.get("key") in self.devices and current.found_by["key"] not in seen:
+                current = self.devices[current.found_by["key"]]
+                seen.add(current.key)
+                chain.insert(0, current)
+            return chain
 
     def lookup(self, mac: str | None = None, ip: str | None = None) -> Device:
         """Return the device for this MAC/IP, creating or re-keying records as needed. A MAC that
         isn't one (valid_mac) is left out."""
-        mac = norm_mac(mac) if valid_mac(mac) else None
-        if not mac and not ip:
-            raise ValueError("a device needs a MAC address or an IP address")
-        if mac:
-            dev = self.find(mac=mac)
-            orphan = next((d for d in self.devices.values() if d.mac is None and ip in d.ips), None) if ip else None
-            if dev is None and orphan is not None:
-                del self.devices[orphan.key]
-                orphan.key = orphan.mac = mac
-                self.devices[mac] = orphan
-                return orphan
+        with self._lock:
+            mac = norm_mac(mac) if valid_mac(mac) else None
+            if not mac and not ip:
+                raise ValueError("a device needs a MAC address or an IP address")
+            if mac:
+                dev = self.find(mac=mac)
+                orphan = (next((d for d in self._by_ip.get(ip, ()) if d.mac is None and d.key in self.devices), None)
+                          if ip else None)
+                if dev is None and orphan is not None:
+                    del self.devices[orphan.key]
+                    orphan.key = orphan.mac = mac
+                    self.devices[mac] = orphan
+                    return orphan
+                if dev is None:
+                    dev = self.devices[mac] = Device(key=mac, mac=mac)
+                elif orphan is not None and orphan is not dev:
+                    dev.merge(orphan)
+                    del self.devices[orphan.key]
+                return dev
+            dev = self.find(ip=ip)
             if dev is None:
-                dev = self.devices[mac] = Device(key=mac, mac=mac)
-            elif orphan is not None and orphan is not dev:
-                dev.merge(orphan)
-                del self.devices[orphan.key]
+                dev = self.devices["ip:" + ip] = Device(key="ip:" + ip)
+                dev.add_ip(ip)
             return dev
-        dev = self.find(ip=ip)
-        if dev is None:
-            dev = self.devices["ip:" + ip] = Device(key="ip:" + ip)
-            dev.add_ip(ip)
-        return dev
 
     def attach(self, ip: str, mac: str | None, via: str) -> Device:
         """Attach a sighting from a non-UBNT source (ARP, mDNS, SSDP) to the device with that MAC,
         else by IP. (By IP first, two devices sharing an address got linked to each other.) A MAC
         that isn't the IP's device's own (owns_mac) is another device on that address, listed on
         its own: the two get an IP conflict, rather than one hiding the other."""
-        mac = norm_mac(mac) if valid_mac(mac) else None
-        dev = (self.find(mac=mac) if mac else None) or self.find(ip=ip)
-        if dev is not None and mac and dev.mac and not dev.owns_mac(mac):
-            dev = self.devices[mac] = Device(key=mac, mac=mac)
-        elif dev is None or (dev.mac is None and mac):
-            dev = self.lookup(mac=mac, ip=ip)
-        elif mac and dev.mac and mac != dev.mac:
-            dev.other_macs.add(mac)
-        dev.add_ip(ip)
-        dev.via.add(via)
-        return dev
+        with self._lock:
+            mac = norm_mac(mac) if valid_mac(mac) else None
+            dev = (self.find(mac=mac) if mac else None) or self.find(ip=ip)
+            if dev is not None and mac and dev.mac and not dev.owns_mac(mac):
+                dev = self.devices[mac] = Device(key=mac, mac=mac)
+            elif dev is None or (dev.mac is None and mac):
+                dev = self.lookup(mac=mac, ip=ip)
+            elif mac and dev.mac and mac != dev.mac:
+                self.add_other_mac(dev, mac)
+            dev.add_ip(ip)
+            dev.via.add(via)
+            return dev
 
     def ingest_checked(self, pkt: Packet, rec: PacketRecord, addr, via: str):
         """ingest_ubnt for a checked packet, which is then kept with its device. A damaged
@@ -963,21 +696,22 @@ class Inventory:
         trusted (a broken MAC would show up as a phantom device), and not once the device has
         sent a sound packet of that kind (then the damage happened on the way, rather than
         being how its firmware writes them). One with a bad IP header is kept by sender."""
-        damage = {code for code, _ in rec.problems} - SOUND_ENOUGH
-        if "ip-checksum" in damage:  # even the sender's address may be wrong
-            self.keep_packet(None, rec)
-            return None, []
-        known = self.find(ip=addr[0])
-        if damage and (damage & UNTRUSTED or (known is not None and rec.kind in known.sound_kinds)):
-            dev, changes = self.lookup(ip=addr[0]), []
-            dev.via.add(via)
-            dev.protocols.add(f"v{pkt.version}")
-            dev.ubnt_packets += 1
-            dev.last_seen = time.time()
-        else:
-            dev, changes = self.ingest_ubnt(pkt, addr, via)
-        self.keep_packet(dev, rec)
-        return dev, changes
+        with self._lock:
+            damage = {code for code, _ in rec.problems} - SOUND_ENOUGH
+            if "ip-checksum" in damage:  # even the sender's address may be wrong
+                self.keep_packet(None, rec)
+                return None, []
+            known = self.find(ip=addr[0])
+            if damage and (damage & UNTRUSTED or (known is not None and rec.kind in known.sound_kinds)):
+                dev, changes = self.lookup(ip=addr[0]), []
+                dev.via.add(via)
+                dev.protocols.add(f"v{pkt.version}")
+                dev.ubnt_packets += 1
+                dev.last_seen = time.time()
+            else:
+                dev, changes = self.ingest_ubnt(pkt, addr, via)
+            self.keep_packet(dev, rec)
+            return dev, changes
 
     def ingest_ubnt(self, pkt: Packet, addr, via: str):
         info, unknown = decode_fields(pkt)
@@ -994,49 +728,56 @@ class Inventory:
         if mac in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
             mac = None
 
-        dev = self.lookup(mac=mac, ip=ip)
-        # One device can send differently shaped replies (a UniFi Express answers multicast
-        # with a full reply and broadcast with a short v2 one) that format the same field
-        # differently (firmware "5.2.10" vs "UXMAX.ipq5322.v5.2.10..."). Track each shape
-        # separately so watch mode compares like with like; the richest one wins in .info.
-        variant = (pkt.version, pkt.command, tuple(sorted({t for t, _ in pkt.fields})))
-        prev = dev.variants.get(variant, {})
-        before = {k: prev.get(k) for k in WATCH_KEYS}
-        before["uptime"] = dev.info.get("uptime")  # same meaning in every variant
-        old_ips = list(dev.ips)
-        is_new = dev.ubnt_packets == 0
+        with self._lock:
+            dev = self.lookup(mac=mac, ip=ip)
+            # Record every valid non-primary MAC reported in UBNT TLVs so multi-MAC radios/switches match (#82)
+            for cand in [info.get("mac"), (primary or {}).get("mac"),
+                         *(x.get("mac") for x in ifaces),
+                         info.get("serial_mac"), info.get("mac_alt")]:
+                if cand:
+                    self.add_other_mac(dev, cand)
+            # One device can send differently shaped replies (a UniFi Express answers multicast
+            # with a full reply and broadcast with a short v2 one) that format the same field
+            # differently (firmware "5.2.10" vs "UXMAX.ipq5322.v5.2.10..."). Track each shape
+            # separately so watch mode compares like with like; the richest one wins in .info.
+            variant = (pkt.version, pkt.command, tuple(sorted({t for t, _ in pkt.fields})))
+            prev = dev.variants.get(variant, {})
+            before = {k: prev.get(k) for k in WATCH_KEYS}
+            before["uptime"] = dev.info.get("uptime")  # same meaning in every variant
+            old_ips = list(dev.ips)
+            is_new = dev.ubnt_packets == 0
 
-        dev.add_ip(ip)
-        if primary:
-            dev.add_ip(primary["ip"])
-        for x in ifaces:
-            dev.add_ip(x["ip"])
-        dev.variants[variant] = info
-        dev.info = {}
-        for _, fields in sorted(dev.variants.items(), key=lambda kv: len(kv[0][2])):
-            dev.info.update(fields)
-        dev.unknown_tlvs.update(unknown)
-        dev.via.add(via)
-        dev.protocols.add(f"v{pkt.version}")
-        if pkt.version in (0, 2):
-            dev.console = True  # v0/v2 responders are UniFi OS consoles
-        dev.ubnt_packets += 1
-        dev.last_packet = pkt.raw
-        dev.last_seen = time.time()
+            dev.add_ip(ip)
+            if primary:
+                dev.add_ip(primary["ip"])
+            for x in ifaces:
+                dev.add_ip(x["ip"])
+            dev.variants[variant] = info
+            dev.info = {}
+            for _, fields in sorted(dev.variants.items(), key=lambda kv: len(kv[0][2])):
+                dev.info.update(fields)
+            dev.unknown_tlvs.update(unknown)
+            dev.via.add(via)
+            dev.protocols.add(f"v{pkt.version}")
+            if pkt.version in (0, 2):
+                dev.console = True  # v0/v2 responders are UniFi OS consoles
+            dev.ubnt_packets += 1
+            dev.last_packet = pkt.raw
+            dev.last_seen = time.time()
 
-        changes = []
-        if is_new:
-            changes.append(("NEW", ""))
-        else:
-            if old_ips and ip not in old_ips:
-                changes.append(("IP", f"{old_ips[0]} -> {ip}"))
-            ou, nu = before["uptime"], info.get("uptime")
-            if isinstance(ou, int) and isinstance(nu, int) and nu + 30 < ou:
-                changes.append(("REBOOT", f"uptime {fmt_uptime(ou)} -> {fmt_uptime(nu)}"))
-            for k in WATCH_KEYS:
-                if k in info and before[k] is not None and info[k] != before[k]:
-                    changes.append(("CHANGED", f"{TLV_LABELS.get(k, k)}: {before[k]} -> {info[k]}"))
-        return dev, changes
+            changes = []
+            if is_new:
+                changes.append(("NEW", ""))
+            else:
+                if old_ips and ip not in old_ips:
+                    changes.append(("IP", f"{old_ips[0]} -> {ip}"))
+                ou, nu = before["uptime"], info.get("uptime")
+                if isinstance(ou, int) and isinstance(nu, int) and nu + 30 < ou:
+                    changes.append(("REBOOT", f"uptime {fmt_uptime(ou)} -> {fmt_uptime(nu)}"))
+                for k in WATCH_KEYS:
+                    if k in info and before[k] is not None and info[k] != before[k]:
+                        changes.append(("CHANGED", f"{TLV_LABELS.get(k, k)}: {before[k]} -> {info[k]}"))
+            return dev, changes
 
 
 # ---------------------------------------------------------------------------
@@ -1083,12 +824,6 @@ class Link:
             return self.tag
         addrs = ", ".join(f"{i.ip}/{i.prefix}" for i in self.addrs) or "no IPv4"
         return f"{self.name} ({self.label}, {addrs})"
-
-
-def find_tool(name: str) -> str | None:
-    """A program's path, looking in the sbin folders too: Debian and openSUSE leave them out of
-    an ordinary user's PATH, though tcpdump, ip and iw live there on some releases."""
-    return shutil.which(name) or (None if IS_WINDOWS else shutil.which(name, path="/usr/sbin:/sbin:/usr/local/sbin"))
 
 
 def _run(cmd) -> str:
@@ -1398,8 +1133,8 @@ def describe_wifi(info: dict) -> str:
 def place_wifi_ap(inv: "Inventory", trunks) -> None:
     """Show the access point each Wi-Fi port is joined to: on the device it belongs to when one
     was found (BSSIDs share the AP MAC's last octets), otherwise as a row of its own."""
-    for tr in trunks:
-        info = tr.wifi
+    for trunk in trunks:
+        info = trunk.wifi
         if not info.get("bssid"):
             continue
         b = bytes.fromhex(info["bssid"].replace(":", ""))
@@ -1408,7 +1143,7 @@ def place_wifi_ap(inv: "Inventory", trunks) -> None:
             m = bytes.fromhex(norm_mac(mac).replace(":", ""))
             return m[3:5] == b[3:5] and abs(m[5] - b[5]) <= 16
 
-        match = next((d for d in inv.devices.values() for mac in [d.mac, *d.other_macs]
+        match = next((d for d in inv.snapshot_devices() for mac in [d.mac, *d.other_macs]
                       if mac and related(mac) and (not info.get("vendor") or d.vendor == info["vendor"])), None)
         if match is None:
             key = f"bssid:{info['bssid']}"
@@ -1648,6 +1383,8 @@ def parse_dns(buf: bytes):
             rtype, _rclass, _ttl, rdlen = struct.unpack_from(">HHIH", buf, off)
             off += 10
             rdata, end = off, off + rdlen
+            if end > len(buf):
+                raise ValueError("truncated")
             value = None
             if rtype == 1 and rdlen == 4:
                 value = socket.inet_ntoa(buf[rdata:end])
@@ -1660,13 +1397,15 @@ def parse_dns(buf: bytes):
                 strings, p = [], rdata
                 while p < end:
                     n = buf[p]
+                    if p + 1 + n > end:
+                        raise ValueError("truncated TXT")
                     strings.append(buf[p + 1:p + 1 + n].decode("utf-8", "replace"))
                     p += 1 + n
                 value = [s for s in strings if s]
             records.append((name, rtype, value))
             off = end
         return flags, records
-    except (struct.error, IndexError, ValueError):
+    except (struct.error, IndexError, ValueError, OSError):
         return None
 
 
@@ -1680,6 +1419,7 @@ def _set_mcast_if(sock: socket.socket, ip: str) -> bool:
 
 class MdnsBrowser:
     META = "_services._dns-sd._udp.local"
+    MAX_TYPES = 128
 
     def __init__(self, ifaces, local_ips):
         self.ifaces, self.local_ips = ifaces, local_ips
@@ -1725,7 +1465,7 @@ class MdnsBrowser:
             lname = name.lower()
             if rtype == 12 and lname == self.META:
                 t = value.lower()
-                if t not in self.types:
+                if t not in self.types and len(self.types) < self.MAX_TYPES:
                     self.types.add(t)
                     new_types.append(t)
             elif rtype == 12:
@@ -1743,27 +1483,41 @@ class MdnsBrowser:
 
 
 _INSECURE_CTX = None
+_SSL_LOCK = threading.Lock()
 
 
 def _insecure_ctx() -> ssl.SSLContext:
     """TLS without certificate checks: LAN gear uses self-signed certificates."""
     global _INSECURE_CTX
-    if _INSECURE_CTX is None:
-        _INSECURE_CTX = ssl.create_default_context()
-        _INSECURE_CTX.check_hostname = False
-        _INSECURE_CTX.verify_mode = ssl.CERT_NONE
-        try:  # and old gear's TLS too (airOS 5, ToughSwitch: TLS 1.0, small keys), refused by default since 3.10
-            _INSECURE_CTX.minimum_version = ssl.TLSVersion.TLSv1
-            _INSECURE_CTX.set_ciphers("DEFAULT:@SECLEVEL=0")
-        except (ValueError, ssl.SSLError, AttributeError):
-            pass
-    return _INSECURE_CTX
+    ctx = _INSECURE_CTX
+    if ctx is not None:
+        return ctx
+    with _SSL_LOCK:
+        if _INSECURE_CTX is None:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            try:  # and old gear's TLS too (airOS 5, ToughSwitch: TLS 1.0, small keys), refused by default since 3.10
+                ctx.minimum_version = ssl.TLSVersion.TLSv1
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            except (ValueError, ssl.SSLError, AttributeError):
+                pass
+            _INSECURE_CTX = ctx
+        return _INSECURE_CTX
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
 
 
 def _http_get(url: str, timeout: float, limit: int = 262144) -> bytes:
-    """GET without proxies or certificate checks (LAN devices use self-signed certs)."""
+    """GET without proxies, redirects, or certificate checks (LAN devices use self-signed certs)."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme: {url!r}")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                         urllib.request.HTTPSHandler(context=_insecure_ctx()))
+                                         urllib.request.HTTPSHandler(context=_insecure_ctx()),
+                                         _NoRedirect())
     req = urllib.request.Request(url, headers={"User-Agent": f"opendisco/{__version__}",
                                                "Accept": "application/json, text/xml, */*"})
     with opener.open(req, timeout=timeout) as resp:
@@ -1993,16 +1747,21 @@ def check_ports(devs, opts, log, everyone=()) -> None:
     web = [d for d in devs if d.services.get(80) == "http"]
     with ThreadPoolExecutor(16) as ex:
         redirects = list(ex.map(lambda d: web_redirect_port(d.ip), web))
+    need = []
     for d, port in zip(web, redirects):
         if port:
             d.port_hints.setdefault("https", {})["redirect"] = port
             if port not in d.services:
-                service, detail = identify_service(d.ip, port)
-                if service:
-                    d.ports = sorted(d.ports + [port])
-                    d.services[port] = service
-                    if detail:
-                        d.service_info[port] = detail
+                need.append((d, port))
+    if need:
+        with ThreadPoolExecutor(16) as ex:
+            redir_results = list(ex.map(lambda dp: identify_service(dp[0].ip, dp[1]), need))
+        for (d, port), (service, detail) in zip(need, redir_results):
+            if service:
+                d.ports = sorted(d.ports + [port])
+                d.services[port] = service
+                if detail:
+                    d.service_info[port] = detail
 
 
 def mdns_port_hints(d) -> None:
@@ -2075,29 +1834,6 @@ def probe_console_api(ip: str) -> dict:
 # Ping without the ping program (iOS can't run one)
 # ---------------------------------------------------------------------------
 
-ICMP_KINDS = {3: "Destination unreachable", 11: "Time to live exceeded"}
-
-
-def _icmp_checksum(data: bytes) -> int:
-    if len(data) % 2:
-        data += b"\0"
-    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
-    total = (total >> 16) + (total & 0xFFFF)
-    total += total >> 16
-    return ~total & 0xFFFF
-
-
-def quoted_echo(data: bytes):
-    """(ident, sequence number, the address it went to) of the echo an ICMP error quotes, data
-    being the error from its ICMP header on; None when it doesn't quote an echo whole."""
-    inner = data[8:]  # the quoted packet: its IP header, then the first 8 bytes of the echo
-    head = (inner[0] & 0x0F) * 4 if inner else 0
-    if head < 20 or len(inner) < head + 8 or inner[head] != 8:
-        return None
-    ident, seq = struct.unpack("!HH", inner[head + 4:head + 8])
-    return ident, seq, socket.inet_ntoa(inner[16:20])
-
-
 def ping(ip: str, out, stop, interval: float = 1.0, timeout: float = 2.0, count: int = 0) -> None:
     """Ping ip the way ping(8) does, a line per reply to out(line), until stop() is true (or count
     echoes have been answered or timed out), then the statistics. Through an unprivileged ICMP
@@ -2108,7 +1844,8 @@ def ping(ip: str, out, stop, interval: float = 1.0, timeout: float = 2.0, count:
     except OSError as e:
         out(f"ping: can't open an ICMP socket: {e.strerror or e}")
         return
-    ident, seq, size = os.getpid() & 0xFFFF, 0, 56
+    ident, seq, size = random.randrange(1, 0x10000), 0, 56
+    idents = {ident}
     pending, rtts, sent = {}, [], 0  # pending: seq -> when it was sent
     out(f"PING {ip}: {size} data bytes")
     next_send = time.monotonic()
@@ -2123,6 +1860,12 @@ def ping(ip: str, out, stop, interval: float = 1.0, timeout: float = 2.0, count:
                 try:
                     s.sendto(packet, (ip, 0))
                     pending[seq] = now
+                    try:
+                        bound = s.getsockname()[1]
+                        if bound:
+                            idents.add(bound)
+                    except OSError:
+                        pass
                 except OSError as e:
                     out(f"ping: sendto: {e.strerror or e}")
                 seq, sent, next_send = (seq + 1) & 0xFFFF, sent + 1, now + interval
@@ -2145,16 +1888,21 @@ def ping(ip: str, out, stop, interval: float = 1.0, timeout: float = 2.0, count:
                 continue
             ttl = None
             if data and data[0] >> 4 == 4:  # macOS and iOS hand over the IP header too; Linux doesn't
-                ttl, data = data[8], data[(data[0] & 0x0F) * 4:]
+                if len(data) < 20:
+                    continue
+                ihl = (data[0] & 0x0F) * 4
+                if ihl < 20 or ihl > len(data):
+                    continue
+                ttl, data = data[8], data[ihl:]
             if len(data) < 8:
                 continue
-            kind, _code, _sum, _ident, n = struct.unpack("!BBHHH", data[:8])
+            kind, _code, _sum, r_ident, n = struct.unpack("!BBHHH", data[:8])
             if kind in ICMP_KINDS:
                 echo = quoted_echo(data)  # (only an echo to ip: another ping's error isn't this one's)
-                if echo and echo[2] == ip and pending.pop(echo[1], None) is not None:
+                if echo and echo[0] in idents and echo[2] == ip and pending.pop(echo[1], None) is not None:
                     out(f"From {addr[0]} icmp_seq={echo[1]} {ICMP_KINDS[kind]}")
                 continue
-            if kind != 0 or n not in pending or addr[0] != ip:
+            if kind != 0 or r_ident not in idents or n not in pending or addr[0] != ip:
                 continue
             rtt = (time.monotonic() - pending.pop(n)) * 1000
             rtts.append(rtt)
@@ -2240,6 +1988,7 @@ def scan_tcp(ip: str, ports, on_open=None, progress=None, stop=None, timeout: fl
     called as each open port is found, progress(checked, total, open) now and then; stop()
     ends it early. Returns (open ports, ports checked)."""
     ports = list(ports)
+    rate = max(1, int(rate))
     lock = threading.Lock()
     state = {"next": 0, "done": 0, "tokens": 0.0, "at": time.monotonic()}
     found = []
@@ -2251,7 +2000,7 @@ def scan_tcp(ip: str, ports, on_open=None, progress=None, stop=None, timeout: fl
     def take(n: int) -> list:
         with lock:
             now = time.monotonic()
-            state["tokens"] = min(rate * 0.1, state["tokens"] + (now - state["at"]) * rate)
+            state["tokens"] = min(max(1.0, rate * 0.1), state["tokens"] + (now - state["at"]) * rate)
             state["at"] = now
             n = min(n, int(state["tokens"]), len(ports) - state["next"])
             if n <= 0:
@@ -2269,7 +2018,7 @@ def scan_tcp(ip: str, ports, on_open=None, progress=None, stop=None, timeout: fl
             on_open(port)
 
     def work() -> None:
-        sel = selectors.DefaultSelector()
+        sel = None if IS_WINDOWS else selectors.DefaultSelector()
         live, waiting, retry = {}, collections.deque(), []  # waiting: (deadline, socket), oldest first
         limit = budget
         try:
@@ -2289,7 +2038,8 @@ def scan_tcp(ip: str, ports, on_open=None, progress=None, stop=None, timeout: fl
                         sock.close()
                         finished(port, err == 0)
                         continue
-                    sel.register(sock, selectors.EVENT_WRITE, port)
+                    if sel is not None:
+                        sel.register(sock, selectors.EVENT_WRITE, port)
                     live[sock] = port
                     waiting.append((time.monotonic() + timeout, sock))
                 if not live:
@@ -2298,29 +2048,50 @@ def scan_tcp(ip: str, ports, on_open=None, progress=None, stop=None, timeout: fl
                             return
                     time.sleep(0.005)
                     continue
-                for key, _ in sel.select(0.02):
-                    sock = key.fileobj
+                if sel is None:
+                    # On Windows Winsock, failed non-blocking connect() (TCP RST) signals only in xlist.
+                    socks = list(live)
                     try:
-                        err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        _, writable, exceptional = select.select([], socks, socks, 0.02)
                     except OSError:
-                        err = -1
-                    sel.unregister(sock)
-                    live.pop(sock, None)
-                    sock.close()
-                    finished(key.data, err == 0)
+                        writable, exceptional = [], []
+                    for sock in set(writable) | set(exceptional):
+                        port = live.pop(sock, None)
+                        if port is None:
+                            continue
+                        try:
+                            err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        except OSError:
+                            err = -1
+                        sock.close()
+                        finished(port, err == 0)
+                else:
+                    for key, _ in sel.select(0.02):
+                        sock = key.fileobj
+                        try:
+                            err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        except OSError:
+                            err = -1
+                        sel.unregister(sock)
+                        live.pop(sock, None)
+                        sock.close()
+                        finished(key.data, err == 0)
                 now = time.monotonic()
                 while waiting and (waiting[0][1] not in live or waiting[0][0] <= now):
                     _, sock = waiting.popleft()
                     if sock in live:
                         port = live.pop(sock)
-                        sel.unregister(sock)
+                        if sel is not None:
+                            sel.unregister(sock)
                         sock.close()
                         finished(port, False)
         finally:
             for sock in live:
-                sel.unregister(sock)
+                if sel is not None:
+                    sel.unregister(sock)
                 sock.close()
-            sel.close()
+            if sel is not None:
+                sel.close()
 
     halted = threading.Event()  # Ctrl+C
     asked = stop
@@ -2334,11 +2105,14 @@ def scan_tcp(ip: str, ports, on_open=None, progress=None, stop=None, timeout: fl
             if alive:
                 alive[0].join(0.25)
             if progress:
-                progress(state["done"], len(ports), len(found))
+                with lock:
+                    done_n, found_n = state["done"], len(found)
+                progress(done_n, len(ports), found_n)
         except KeyboardInterrupt:
             halted.set()
         if not alive:
-            return sorted(found), state["done"]
+            with lock:
+                return sorted(found), state["done"]
 
 
 def find_ports(res: "ScanResult", d: Device, kind: str, log, progress=None) -> list:
@@ -2348,7 +2122,7 @@ def find_ports(res: "ScanResult", d: Device, kind: str, log, progress=None) -> l
     what answers on each open one, until the service turns up. STOP ends it early. Updates the
     device and every device's diagnostics; returns the ports the service answers on."""
     STOP.clear()
-    everyone = list(res.inv.devices.values())
+    everyone = res.inv.snapshot_devices()
 
     def answering() -> list:
         return sorted(p for p, k in d.services.items() if k == kind)
@@ -2475,42 +2249,6 @@ def _if_indextoname(index: int) -> str | None:
     import ctypes  # Android's Python 3.13 leaves it out: ask the C library
     name = ctypes.create_string_buffer(16)  # IF_NAMESIZE
     return name.value.decode(errors="replace") if ctypes.CDLL(None).if_indextoname(index, name) else None
-
-
-def hexdump(data: bytes, indent: str = "    ") -> str:
-    lines = []
-    for i in range(0, len(data), 16):
-        chunk = data[i:i + 16]
-        hx = " ".join(f"{b:02x}" for b in chunk)
-        asc = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
-        lines.append(f"{indent}{i:04x}  {hx:<47}  {asc}")
-    return "\n".join(lines)
-
-
-def packet_lines(data: bytes, problems=None) -> list:
-    """A UBNT packet field by field, each with its offset (@) to find it in the hex dump, then
-    what's wrong with it and the hex dump."""
-    fields, _ = _tlv_walk(data)
-    lines = []
-    for off, ftype, raw in fields:
-        spec = TLV.get(ftype)
-        try:
-            value = _fmt_value(spec[0], spec[2](raw), english=True) if spec else raw.hex()
-        except Exception:
-            value = raw.hex()
-        lines.append(f"   @{off:04x} 0x{ftype:02x} {spec[1] if spec else 'unknown':<22} {len(raw):>4}  {value}")
-    lines += [f"   !! {msg}" for _, msg in (check_packet(data) if problems is None else problems)]
-    lines.append(hexdump(data))
-    return lines
-
-
-def describe_packet(data: bytes, pkt: Packet | None, addr, via: str, problems=None) -> str:
-    head = f"<- {addr[0]}:{addr[1]} [{via}] {len(data)} bytes"
-    if pkt is None:
-        return f"{head}  (not a UBNT packet)\n" + "\n".join(packet_lines(data, problems))
-    kind = "discovery request" if pkt.is_request else "reply"
-    return "\n".join([f"{head}  UBNT v{pkt.version} cmd={pkt.command} len={pkt.length} {kind}"]
-                     + packet_lines(data, problems))
 
 
 class Scanner:
@@ -2648,12 +2386,16 @@ class Scanner:
         self.ifaces, self.limited_broadcast = alias_ifaces, False
         self.scoped = self._open_scoped(alias_ifaces)  # 255.255.255.255 out of the alias's port too
         self.alias_routes = routes
-        self.local_ips |= {i.ip for i in alias_ifaces}
+        added = {i.ip for i in alias_ifaces} - self.local_ips
+        self._added_local_ips = added
+        self.local_ips |= added
         self.set_sweep(hosts)
 
     def end_alias_round(self) -> None:
         self._close_scoped()
         self.ifaces, self.limited_broadcast, self.scoped = self._saved_ifaces
+        self.local_ips -= getattr(self, "_added_local_ips", set())
+        self._added_local_ips = set()
         self.alias_routes = []
         self.set_sweep([])
 
@@ -2726,7 +2468,7 @@ class Scanner:
     def _drain(self, sock) -> None:
         handler = self.handlers[sock]
         pktinfo = sock in self.pktinfo_socks
-        for _ in range(512):
+        for _i in range(512):
             try:
                 if pktinfo:
                     data, anc, _flags, addr = sock.recvmsg(65535, socket.CMSG_SPACE(12))
@@ -2790,7 +2532,7 @@ class Scanner:
     def finish_notes(self) -> None:
         # Replies prove discovery works (some broadcasts can fail on one interface while others, or the
         # unicast sweep, still get answers), so the note would only mislead then.
-        answered = any(d.ubnt_packets for d in self.inv.devices.values())
+        answered = any(d.ubnt_packets for d in self.inv.snapshot_devices())
         if not self.opts.listen and self.bcast_errors and self.bcast_ok == 0 and not answered:
             reason = "; ".join(sorted(set(self.bcast_errors.values())))
             msg = tr("Every discovery broadcast failed to send ({reason}).", reason=reason)
@@ -2998,7 +2740,7 @@ class Trunk:
             for rec in nb.samples.values():
                 dev.add_sample(rec)
             if dev.mac and nb.mac != dev.mac:
-                dev.other_macs.add(nb.mac)
+                inv.add_other_mac(dev, nb.mac)
             if nb.lldp and not dev.lldp:
                 dev.lldp = nb.lldp
             self.read_ethernet(dev, nb, sniff_all)
@@ -3019,10 +2761,35 @@ class Trunk:
         ethlink.keep(dev, ethlink.single(port))
 
 
-def _pump(stream, buf: bytearray, cap: int = 64 * 1024 * 1024) -> None:
-    for chunk in iter(lambda: stream.read1(65536), b""):
-        if len(buf) < cap:
-            buf += chunk
+def _pump(stream, rec: dict, cap: int = 64 * 1024 * 1024) -> None:
+    pcap_file = rec.get("pcap_file")
+    try:
+        for chunk in iter(lambda: stream.read1(65536), b""):
+            with rec["lock"]:
+                if rec["capped"] or rec["bytes"] >= cap or rec["bytes"] + len(chunk) > cap:
+                    rec["capped"] = True
+                    continue
+                rec["bytes"] += len(chunk)
+                rec["chunks"].append(chunk)
+            if pcap_file is not None:
+                try:
+                    pcap_file.write(chunk)
+                except OSError as e:
+                    rec["pcap_err"] = str(e)
+                    try:
+                        pcap_file.close()
+                    except OSError:
+                        pass
+                    pcap_file = None
+                    rec["pcap_file"] = None
+    finally:
+        if pcap_file is not None:
+            try:
+                pcap_file.flush()
+                pcap_file.close()
+            except OSError:
+                pass
+            rec["pcap_file"] = None
 
 
 TCPDUMP_ARGS = ["-w", "-", "-U", "-s", "1600", "-c", "200000", "ether multicast"]
@@ -3060,24 +2827,49 @@ def capture_frames(names, seconds: float, sudo, log, on_frames=None, stop=None, 
     # earlier, without a pty, drop a signal sent from their own group, so tcpdump wasn't stopped.
     own_group = {"process_group": 0} if sys.version_info >= (3, 11) else {"preexec_fn": os.setpgrp}
     for name in names:
-        r = {"proc": None, "buf": bytearray(), "pos": 0, "reader": CaptureReader(), "frames": [], "err": ""}
+        r = {"proc": None, "lock": threading.Lock(), "chunks": [], "bytes": 0, "capped": False,
+             "pcap_path": "", "pcap_file": None, "pcap_err": "", "reader": CaptureReader(), "frames": [], "err": ""}
+        if pcap:
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+            r["pcap_path"] = f"{pcap}-{safe}.pcap"
+            try:
+                r["pcap_file"] = open(r["pcap_path"], "wb")
+            except OSError as e:
+                log(f"  couldn't save {r['pcap_path']}: {e.strerror or e}")
+                r["pcap_path"] = ""
         try:
             r["proc"] = subprocess.Popen(sudo + [find_tool("tcpdump") or "tcpdump", "-i", name] + TCPDUMP_ARGS,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, **own_group)
-            r["pump"] = threading.Thread(target=_pump, args=(r["proc"].stdout, r["buf"]), daemon=True)
+            r["pump"] = threading.Thread(target=_pump, args=(r["proc"].stdout, r), daemon=True)
             r["pump"].start()
         except OSError as e:
             r["err"] = str(e)
+            if r["pcap_file"] is not None:
+                try:
+                    r["pcap_file"].close()
+                except OSError:
+                    pass
+                r["pcap_file"] = None
+            if r["pcap_path"]:
+                try:
+                    os.unlink(r["pcap_path"])
+                except OSError:
+                    pass
+                r["pcap_path"] = ""
         running[name] = r
 
     def collect():
         for name, r in running.items():
-            end = len(r["buf"])
-            if end > r["pos"]:
-                new = r["reader"].feed(bytes(r["buf"][r["pos"]:end]))
-                r["pos"] = end
+            with r["lock"]:
+                if not r["chunks"]:
+                    continue
+                chunks, r["chunks"] = r["chunks"], []
+            new = []
+            for chunk in chunks:
+                new += r["reader"].feed(chunk)
+            if new:
                 r["frames"] += new
-                if new and on_frames:
+                if on_frames:
                     on_frames(name, new)
 
     deadline = time.monotonic() + seconds
@@ -3100,19 +2892,28 @@ def capture_frames(names, seconds: float, sudo, log, on_frames=None, stop=None, 
                 proc.kill()
                 proc.wait()
             r["pump"].join(timeout=2)
-            if not r["buf"] and proc.returncode:
+            with r["lock"]:
+                total_bytes = r["bytes"]
+            if total_bytes == 0 and proc.returncode:
                 lines = [l for l in proc.stderr.read().decode("utf-8", "replace").splitlines() if l.strip()]
                 r["err"] = lines[-1] if lines else f"tcpdump exited with status {proc.returncode}"
     collect()
     for name, r in running.items():
-        if pcap and r["buf"]:
-            path = f"{pcap}-{name}.pcap"
-            try:
-                with open(path, "wb") as f:
-                    f.write(r["buf"])
-                log(f"  saved {path}")
-            except OSError as e:
-                log(f"  couldn't save {path}: {e.strerror or e}")
+        with r["lock"]:
+            total_bytes = r["bytes"]
+            capped = r["capped"]
+        if capped:
+            log(f"  {name}: capture reached the 64 MiB limit; later frames were not recorded")
+        if r["pcap_path"]:
+            if total_bytes == 0:
+                try:
+                    os.unlink(r["pcap_path"])
+                except OSError:
+                    pass
+            elif r["pcap_err"]:
+                log(f"  couldn't save {r['pcap_path']}: {r['pcap_err']}")
+            else:
+                log(f"  saved {r['pcap_path']}")
     return {name: (r["frames"], r["err"]) for name, r in running.items()}
 
 
@@ -3160,7 +2961,7 @@ class CaptureReader:
                     self.linktypes.append(struct.unpack_from(self.e + "H", buf, off + 8)[0])
                 elif btype == 6 and blen >= 32:  # enhanced packet
                     ifid, _, _, caplen = struct.unpack_from(self.e + "IIII", buf, off + 8)
-                    if ifid < len(self.linktypes) and self.linktypes[ifid] == 1:
+                    if caplen <= blen - 32 and ifid < len(self.linktypes) and self.linktypes[ifid] == 1:
                         frames.append(buf[off + 28:off + 28 + caplen])
                 off += blen
         elif self.fmt == "other":
@@ -3227,7 +3028,7 @@ def _cdp_ipv4(value: bytes) -> str | None:
     if len(value) < 4:
         return None
     off = 4
-    for _ in range(struct.unpack_from(">I", value)[0]):
+    for _i in range(struct.unpack_from(">I", value)[0]):
         if off + 2 > len(value):
             break
         ptype, plen = value[off], value[off + 1]
@@ -3236,7 +3037,7 @@ def _cdp_ipv4(value: bytes) -> str | None:
             break
         alen = struct.unpack_from(">H", value, off)[0]
         addr, off = value[off + 2:off + 2 + alen], off + 2 + alen
-        if ptype == 1 and proto == b"\xcc" and alen == 4:
+        if ptype == 1 and proto == b"\xcc" and alen == 4 and len(addr) == 4:
             return socket.inet_ntoa(addr)
     return None
 
@@ -3301,15 +3102,6 @@ def parse_dhcp(data: bytes) -> dict:
     return out
 
 
-def _usable_ip(ip: str) -> bool:
-    try:
-        a = ipaddress.IPv4Address(ip)
-    except ValueError:
-        return False
-    return not (a.is_unspecified or a.is_loopback or a.is_link_local or a.is_multicast
-                or ip.endswith(".255") or ip.endswith(".0"))
-
-
 def _tag_vlan(dev: Device, vid: int, parent: str) -> None:
     if dev.vlan is None:
         dev.vlan, dev.vlan_parent = vid, parent
@@ -3352,7 +3144,7 @@ def infer_targets(ips: Counter, pairs=(), known_targets=(), direct: bool = False
         fits = [t for t in known_targets if all(ipaddress.IPv4Address(a) in t.network for a in addrs)]
         return min(fits, key=lambda t: t.network.num_addresses) if fits else None
 
-    for ip, _ in ips.most_common():
+    for ip, _count in ips.most_common():
         group = members.get(find(ip), {ip})
         block = _covering(group)
         if len(group) > 1 and block.prefixlen >= 22:
@@ -3462,14 +3254,14 @@ def neighbor_verdict(nb: Neighbor, dev: Device | None) -> str:
 
 def render_direct(trunks, inv: Inventory) -> str:
     lines = []
-    for tr in trunks:
-        media = link_media(tr.link.name)
-        lines.append(f"  {tr.link.name} ({tr.link.label}{', ' + media if media else ''}), listened {tr.seconds:g}s")
-        if tr.error:
-            lines.append(f"    capture failed: {tr.error}")
+    for trunk in trunks:
+        media = link_media(trunk.link.name)
+        lines.append(f"  {trunk.link.name} ({trunk.link.label}{', ' + media if media else ''}), listened {trunk.seconds:g}s")
+        if trunk.error:
+            lines.append(f"    capture failed: {trunk.error}")
             continue
-        found = talkers(tr)
-        if tr.shared:
+        found = talkers(trunk)
+        if trunk.shared:
             gear = [nb for nb in found if nb.vendor]
             lines.append(f"    {len(found)} devices are talking here: a shared network, not a direct wire to one device. "
                          + ("Gear this tool recognises:" if gear else "None of them is gear this tool recognises."))
@@ -3521,9 +3313,9 @@ def trunk_to_dict(tr: Trunk) -> dict:
 
 def render_trunks(trunks, verbose: bool = False) -> str:
     lines = []
-    for tr in trunks:
-        head = f"{tr.link.name} ({tr.link.label}), listened {tr.seconds:g}s"
-        speakers = tr.speakers()
+    for trunk in trunks:
+        head = f"{trunk.link.name} ({trunk.link.label}), listened {trunk.seconds:g}s"
+        speakers = trunk.speakers()
         if len(speakers) == 1 and speakers[0].lldp.get("system"):
             peer = speakers[0].lldp
             port = peer.get("port_desc") or peer.get("port")
@@ -3531,13 +3323,13 @@ def render_trunks(trunks, verbose: bool = False) -> str:
         elif len(speakers) > 1:
             head += f": {len(speakers)} devices announce themselves over LLDP/CDP, so this is a shared segment"
         lines.append("  " + head)
-        if tr.error:
-            lines.append(f"    capture failed: {tr.error}")
+        if trunk.error:
+            lines.append(f"    capture failed: {trunk.error}")
             continue
-        names = tr.lldp.get("vlan_names", {})
-        pvid = tr.native()
-        for vid in sorted(set(tr.vlans) | set(tr.tagged_ids()), key=lambda v: (v != 0, v)):
-            stats = tr.vlans.get(vid, {"frames": 0, "ips": Counter()})
+        names = trunk.lldp.get("vlan_names", {})
+        pvid = trunk.native()
+        for vid in sorted(set(trunk.vlans) | set(trunk.tagged_ids()), key=lambda v: (v != 0, v)):
+            stats = trunk.vlans.get(vid, {"frames": 0, "ips": Counter()})
             if vid == 0:
                 label = f"untagged = VLAN {pvid} (LLDP/CDP)" if pvid else "untagged"
                 name = names.get(pvid)
@@ -3550,12 +3342,12 @@ def render_trunks(trunks, verbose: bool = False) -> str:
             if not stats["frames"]:
                 seen = "listed by the switch, no traffic seen"
             lines.append(f"    {label:<36} {seen or 'no IPv4 senders seen'}")
-        if not tr.vlans and not tr.lldp:
+        if not trunk.vlans and not trunk.lldp:
             lines.append("    nothing heard")
-        if tr.wifi:
-            lines.append("    " + describe_wifi(tr.wifi))
+        if trunk.wifi:
+            lines.append("    " + describe_wifi(trunk.wifi))
         if verbose:
-            found = talkers(tr)
+            found = talkers(trunk)
             lines.append(f"    talkers ({len(found)}{', first 40' if len(found) > 40 else ''}):")
             for nb in found[:40]:
                 for vid, seen in sorted(nb.vlans.items()):
@@ -3783,6 +3575,51 @@ def alias_context(link: Link, ip: str, net) -> dict:
             "network": str(net), "vlan": link.vlan or 0, "parent": link.parent or link.name}
 
 
+@contextlib.contextmanager
+def _alias_state_lock():
+    """Cross-process file lock guarding ALIAS_STATE_FILE read-modify-write."""
+    lock_path = ALIAS_STATE_FILE + ".lock"
+    f = None
+    try:
+        f = open(lock_path, "a+b")
+        if IS_WINDOWS:
+            import msvcrt
+            f.seek(0)
+            if os.fstat(f.fileno()).st_size == 0:
+                f.write(b"\0")
+                f.flush()
+                f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+            f = None
+    try:
+        yield
+    finally:
+        if f is not None:
+            try:
+                if IS_WINDOWS:
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                f.close()
+            except OSError:
+                pass
+
+
 class AliasManager:
     """Adds and removes temporary addresses and VLAN interfaces, and never leaves one behind.
 
@@ -3791,6 +3628,7 @@ class AliasManager:
 
     def __init__(self, log):
         self.log = log
+        self._lock = threading.RLock()
         # ("alias", iface, ip, prefix) / ("vlan", iface, parent, vid) / ("coexist", iface, was, 0), in order made
         self.active: list = []
         _MANAGERS.add(self)
@@ -3803,7 +3641,8 @@ class AliasManager:
 
     @property
     def used_ips(self) -> set:
-        return {ip for _, ip in self.used}
+        with self._lock:
+            return {ip for _, ip in self.used}
 
     @staticmethod
     def command(iface: str, ip: str, prefix: int, add: bool) -> list:
@@ -3881,21 +3720,21 @@ class AliasManager:
     def _save_state(self, entries) -> None:
         try:
             if entries:
-                tmp = ALIAS_STATE_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump([list(e) + ([pid] if pid else []) for e, pid in entries], f)
-                os.replace(tmp, ALIAS_STATE_FILE)
+                payload = json.dumps([list(e) + ([pid] if pid else []) for e, pid in entries])
+                util.atomic_write_text(ALIAS_STATE_FILE, payload, encoding="utf-8")
             elif os.path.exists(ALIAS_STATE_FILE):
                 os.remove(ALIAS_STATE_FILE)
         except OSError:
             pass
 
     def _remember(self, entry) -> None:
-        self._save_state(self._load_state() + [(entry, os.getpid())])
+        with self._lock, _alias_state_lock():
+            self._save_state(self._load_state() + [(entry, os.getpid())])
 
     def _forget(self, keep) -> None:
         """Strike this run's entries that keep() turns down; another run's stay."""
-        self._save_state([(e, pid) for e, pid in self._load_state() if pid != os.getpid() or keep(e)])
+        with self._lock, _alias_state_lock():
+            self._save_state([(e, pid) for e, pid in self._load_state() if pid != os.getpid() or keep(e)])
 
     def _run(self, cmd) -> str | None:
         try:
@@ -3910,9 +3749,10 @@ class AliasManager:
         """Windows refuses a static address on an adapter that uses DHCP unless DHCP/static
         coexistence is on (Windows 10 2004 and later). Turn it on, and back off afterwards if
         it was off; when Windows' wording can't be read, it's left on, which changes nothing."""
-        if iface in self.prepared:
-            return
-        self.prepared.add(iface)
+        with self._lock:
+            if iface in self.prepared:
+                return
+            self.prepared.add(iface)
         m = re.search(r"coexistence\s*:\s*(\w+)", _run(["netsh", "interface", "ipv4", "show", "interface", iface]), re.I)
         if m and m.group(1).lower() == "enabled":
             return
@@ -3924,16 +3764,18 @@ class AliasManager:
             self._forget(lambda e: e != entry)
             self.log(f"  couldn't allow a static address next to DHCP on {iface}: {err}")
         elif m:
-            self.active.append(entry)
+            with self._lock:
+                self.active.append(entry)
 
     def _restore_coexist(self, iface: str, was: str) -> None:
         err = self._run(["netsh", "interface", "ipv4", "set", "interface", iface, f"dhcpstaticipcoexistence={was}"])
         entry = ("coexist", iface, was, 0)
         if not err:
             self._forget(lambda e: e != entry)
-        if entry in self.active:
-            self.active.remove(entry)
-        self.prepared.discard(iface)
+        with self._lock:
+            if entry in self.active:
+                self.active.remove(entry)
+            self.prepared.discard(iface)
 
     def add(self, iface: str, ip: str, prefix: int, quiet: bool = False) -> bool:
         if IS_WINDOWS:
@@ -3946,16 +3788,18 @@ class AliasManager:
             if not quiet:
                 self.log(f"  couldn't add {ip}/{prefix} to {iface}: {err}")
             return False
-        self.active.append(entry)
-        self.used.add((iface, ip))
+        with self._lock:
+            self.active.append(entry)
+            self.used.add((iface, ip))
         return True
 
     def gone(self, iface: str, ip: str, prefix: int) -> None:
         """The address went without us (sleep, a cable unplugged, DHCP renewing): stop tracking it."""
         entry = ("alias", iface, ip, prefix)
         self._forget(lambda e: e != entry)
-        if entry in self.active:
-            self.active.remove(entry)
+        with self._lock:
+            if entry in self.active:
+                self.active.remove(entry)
 
     def remove(self, iface: str, ip: str, prefix: int) -> None:
         entry = ("alias", iface, ip, prefix)
@@ -3964,8 +3808,9 @@ class AliasManager:
             self.log(f"  warning: couldn't remove {ip} from {iface} ({err}); run --cleanup-aliases")
         else:
             self._forget(lambda e: e != entry)
-        if entry in self.active:
-            self.active.remove(entry)
+        with self._lock:
+            if entry in self.active:
+                self.active.remove(entry)
 
     def create_vlan(self, parent: str, vid: int) -> str | None:
         """Create a tagged interface for `vid` on `parent`; returns its name."""
@@ -3974,7 +3819,9 @@ class AliasManager:
                      "network card's driver or a Hyper-V switch can)")
             return None
         err = "no free interface name"
-        for name in self.vlan_names(vid, (e[1] for e in self.active if e[0] == "vlan")):
+        with self._lock:
+            taken = [e[1] for e in self.active if e[0] == "vlan"]
+        for name in self.vlan_names(vid, taken):
             entry = ("vlan", name, parent, vid)
             self._remember(entry)
             err = None
@@ -3983,7 +3830,8 @@ class AliasManager:
                 if err:
                     break
             if err is None:
-                self.active.append(entry)
+                with self._lock:
+                    self.active.append(entry)
                 return name
             for cmd in self.vlan_commands(name, parent, vid, False):  # undo a half-made interface
                 self._run(cmd)
@@ -4000,12 +3848,16 @@ class AliasManager:
             self.log(f"  warning: couldn't remove {name} ({err}); run --cleanup-aliases")
         else:
             self._forget(lambda e: not on_it(e))
-        self.active = [e for e in self.active if not on_it(e)]
+        with self._lock:
+            self.active = [e for e in self.active if not on_it(e)]
 
     def remove_all(self) -> None:
-        for entry in reversed(list(self.active)):
-            if entry not in self.active:  # went with its VLAN interface
-                continue
+        with self._lock:
+            snapshot = list(reversed(self.active))
+        for entry in snapshot:
+            with self._lock:
+                if entry not in self.active:  # went with its VLAN interface
+                    continue
             if entry[0] == "alias":
                 self.remove(*entry[1:])
             elif entry[0] == "coexist":
@@ -4017,32 +3869,37 @@ class AliasManager:
         """Remove what a run that died left behind, and return how many. What another OpenDisco
         still running holds (Keep addresses, --hold) stays, and so does what couldn't be removed
         (no administrator rights, say), still written down for the next try."""
-        kept, removed = [], 0
-        mine = {e for m in list(_MANAGERS) if m is not self for e in m.active}  # this app's kept addresses
-        for (kind, iface, a, b), pid in reversed(self._load_state()):
-            if pid and ((pid != os.getpid() and _process_alive(pid))
-                        or (pid == os.getpid() and (kind, iface, a, b) in mine)):
-                kept.append(((kind, iface, a, b), pid))
-                continue
-            if kind == "alias":
-                self.log(f"Removing leftover alias {a}/{b} from {iface}")
-                error = self._run(self.command(iface, a, b, False))
-                there = bool(error) and any(i.ip == a for i in local_interfaces() if i.name == iface)
-            elif kind == "coexist":
-                error = self._run(["netsh", "interface", "ipv4", "set", "interface", iface,
-                                   f"dhcpstaticipcoexistence={a}"])
-                there = bool(error)
-            else:
-                self.log(f"Removing leftover VLAN {b} interface {iface} (on {a})")
-                errors = [e for e in (self._run(cmd) for cmd in self.vlan_commands(iface, a, b, False)) if e]
-                error, there = (errors[-1] if errors else None), bool(errors) and iface in os_vlan_map()
-            if there:
-                self.log(f"  couldn't remove it ({error}): it's kept on the list for the next try")
-                kept.append(((kind, iface, a, b), None))
-            else:
-                removed += 1
-        self._save_state(list(reversed(kept)))
-        return removed
+        with self._lock, _alias_state_lock():
+            kept, removed = [], 0
+            mine = set()
+            for m in list(_MANAGERS):
+                if m is not self:
+                    with m._lock:
+                        mine.update(m.active)  # this app's kept addresses
+            for (kind, iface, a, b), pid in reversed(self._load_state()):
+                if pid and ((pid != os.getpid() and _process_alive(pid))
+                            or (pid == os.getpid() and (kind, iface, a, b) in mine)):
+                    kept.append(((kind, iface, a, b), pid))
+                    continue
+                if kind == "alias":
+                    self.log(f"Removing leftover alias {a}/{b} from {iface}")
+                    error = self._run(self.command(iface, a, b, False))
+                    there = bool(error) and any(i.ip == a for i in local_interfaces() if i.name == iface)
+                elif kind == "coexist":
+                    error = self._run(["netsh", "interface", "ipv4", "set", "interface", iface,
+                                       f"dhcpstaticipcoexistence={a}"])
+                    there = bool(error)
+                else:
+                    self.log(f"Removing leftover VLAN {b} interface {iface} (on {a})")
+                    errors = [e for e in (self._run(cmd) for cmd in self.vlan_commands(iface, a, b, False)) if e]
+                    error, there = (errors[-1] if errors else None), bool(errors) and iface in os_vlan_map()
+                if there:
+                    self.log(f"  couldn't remove it ({error}): it's kept on the list for the next try")
+                    kept.append(((kind, iface, a, b), None))
+                else:
+                    removed += 1
+            self._save_state(list(reversed(kept)))
+            return removed
 
 
 _MANAGERS: weakref.WeakSet = weakref.WeakSet()  # every AliasManager of this process
@@ -4078,7 +3935,66 @@ def _process_alive(pid: int) -> bool:
     return True
 
 
-def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts, log, result=None) -> dict:
+def _probe_alias_round(inv: Inventory, nets, alias_arp: dict, opts, log,
+                       checked=None, probed_this_scan: set | None = None,
+                       on_progress=None, on_saved=None, stats: dict | None = None) -> int:
+    """Run credprobe on Ubiquiti devices reached during an active alias/VLAN round before teardown."""
+    if (not getattr(opts, "check_default_login", False) or getattr(opts, "listen", False)
+            or getattr(opts, "demo", False) or STOP.is_set()):
+        return 0
+    for ip, mac in alias_arp.items():
+        if _in_any(ip, nets) and vendor_of(mac) == "Ubiquiti":
+            inv.attach(ip, mac, "arp")
+    from opendisco import credprobe
+    already = probed_this_scan if probed_this_scan is not None else set()
+    target_keys = {
+        d.key for d in inv.snapshot_devices()
+        if d.key not in already and credprobe.is_ubiquiti(d) and any(_in_any(ip, nets) for ip in d.ips)
+    }
+    if not target_keys:
+        return 0
+    checked_set = checked if checked is not None else getattr(opts, "cred_checked", None)
+    checked_before = set(checked_set) if checked_set is not None else set()
+    had_factory_before = {
+        d.key: (device_factory_login(d) is not None)
+        for d in inv.snapshot_devices() if d.key in target_keys
+    }
+    call_stats: dict = {"probed_keys": set()}
+
+    def _round_progress(d, success, done, total):
+        try:
+            refresh_factory_issue(d)
+        except Exception:
+            pass
+        mac_checked = (
+            bool(d.mac) and valid_mac(d.mac) and checked_set is not None
+            and norm_mac(d.mac) in checked_set and norm_mac(d.mac) not in checked_before
+        )
+        cleared = had_factory_before.get(d.key, False) and device_factory_login(d) is None
+        if success or mac_checked or cleared:
+            already.add(d.key)
+        if on_progress:
+            on_progress(d, success, done, total)
+
+    hits = credprobe.probe_inventory(
+        inv, opts, log, STOP,
+        on_progress=_round_progress,
+        checked=checked_set,
+        targets=getattr(opts, "recheck_targets", None),
+        device_filter=lambda d: d.key in target_keys,
+        on_saved=on_saved,
+        stats=call_stats,
+    )
+    already.update(call_stats.get("probed_keys", ()))
+    if call_stats.get("probed", 0) >= len(target_keys):
+        already.update(target_keys)
+    if stats is not None:
+        stats["probed"] = stats.get("probed", 0) + call_stats.get("probed", 0)
+    return hits
+
+
+def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts, log, result=None,
+                     probed_this_scan: set | None = None, cred_stats: dict | None = None) -> dict:
     """Probe each plan's networks from temporary addresses on its link, one link at a time
     (two interfaces holding the same subnet would make routing ambiguous). A plan for a VLAN
     first creates a tagged interface on the parent port and destroys it afterwards.
@@ -4095,7 +4011,7 @@ def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts
     def occupied(seen) -> set:
         # Our own earlier aliases don't count as taken; anything that answered does.
         ips = set(result["arp"]) | (set(sc.local_ips) - mgr.used_ips) | set(seen)
-        for d in inv.devices.values():
+        for d in inv.snapshot_devices():
             ips.update(d.ips)
         return ips
 
@@ -4103,7 +4019,7 @@ def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts
         return next((ip for ip in alias_candidates(target) if ip not in avoid), None)
 
     def seen_in(net) -> bool:
-        return (any(_in_any(ip, [net]) for d in inv.devices.values() for ip in d.ips)
+        return (any(_in_any(ip, [net]) for d in inv.snapshot_devices() for ip in d.ips)
                 or any(_in_any(ip, [net]) for ip in result["arp"]))
 
     def probe(link, plan, what) -> None:
@@ -4131,10 +4047,19 @@ def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts
             if heard:  # silent Ubiquiti gear: in TFTP recovery mode? Only reachable while the alias is up
                 with ThreadPoolExecutor(16) as ex:
                     result["tftp"].update(ip for ip, ok in zip(heard, ex.map(probe_tftp, heard)) if ok)
+            if (getattr(opts, "check_default_login", False) and not getattr(opts, "listen", False)
+                    and not getattr(opts, "demo", False) and not STOP.is_set()):
+                try:
+                    _probe_alias_round(inv, nets, result["arp"], opts, log,
+                                       checked=getattr(opts, "cred_checked", None),
+                                       probed_this_scan=probed_this_scan,
+                                       stats=cred_stats)
+                except Exception as e:
+                    log(f"  default login check during alias round failed: {e}")
             sc.end_alias_round()
             for t, ip in added:
                 mgr.remove(link.name, ip, t.network.prefixlen)
-        found = sum(1 for d in inv.devices.values() if any(_in_any(ip, nets) for ip in d.ips))
+        found = sum(1 for d in inv.snapshot_devices() if any(_in_any(ip, nets) for ip in d.ips))
         aliases = ", ".join(f"{ip}/{t.network.prefixlen}" for t, ip in added)
         log(f"  {link.tag}: {what} via {aliases}: {found} device(s)")
 
@@ -4182,6 +4107,8 @@ def run_alias_rounds(sc: Scanner, inv: Inventory, mgr: AliasManager, plans, opts
         finally:
             if made:
                 mgr.destroy_vlan(made, link.parent, link.vlan)
+                link.name = ""
+                sc.vlan_map.pop(made, None)
     return result
 
 
@@ -4227,7 +4154,7 @@ def hold_start(mgr: AliasManager, inv: Inventory, log) -> list:
         return []
     lines, held = [], set()
     vlan_ifaces = {(p, v): n for n, (v, p) in os_vlan_map().items()}  # already there, reuse
-    busy = {ip for d in inv.devices.values() for ip in d.ips}
+    busy = {ip for d in inv.snapshot_devices() for ip in d.ips}
     for (parent, vid, ip, prefix), devs in groups.items():
         net = ipaddress.IPv4Network(f"{ip}/{prefix}", strict=False)
         if ip in busy:  # the alias turned out to belong to a device; hold a free one instead
@@ -4300,7 +4227,13 @@ class KeptAddresses:
 
     def _ours(self) -> set:
         """Every temporary address this process has up (its scans' too)."""
-        return {e[2] for m in list(_MANAGERS) for e in m.active if e[0] == "alias"}
+        out = set()
+        for m in list(_MANAGERS):
+            with m._lock:
+                for e in m.active:
+                    if e[0] == "alias":
+                        out.add(e[2])
+        return out
 
     def keep(self, devices, busy=()) -> list:
         """Keep an address in each subnet these devices were reached through, where this computer
@@ -4344,13 +4277,14 @@ class KeptAddresses:
                         if not iface:
                             lines.append(f"  {net}: couldn't create VLAN {vid} on {parent}")
                             continue
-                        vlan_ifaces[(parent, vid)] = iface
                         self.made[iface] = (parent, vid)
                 if not self.mgr.add(iface, ip, net.prefixlen):
                     if made:
                         self._tidy_vlan(iface)
                     lines.append(f"  {net}: couldn't add {ip} to {iface}")
                     continue
+                if vid and made:
+                    vlan_ifaces[(parent, vid)] = iface
                 self.held[net] = {"iface": iface, "parent": parent, "vlan": vid, "ip": ip, "prefix": net.prefixlen}
                 busy.add(ip)
                 where = f"VLAN {vid} ({iface} on {parent})" if vid else iface
@@ -4427,8 +4361,9 @@ class KeptAddresses:
                         msgs.append(f"Kept {ip}/{prefix} is back on {iface}.")
                 else:
                     entry = ("alias", iface, ip, prefix)  # it may be there unseen: still removed on quitting
-                    self.mgr._remember(entry)
-                    self.mgr.active.append(entry)
+                    with self.mgr._lock:
+                        self.mgr._remember(entry)
+                        self.mgr.active.append(entry)
                     if not h.get("down"):
                         msgs.append(f"Kept {ip}/{prefix} went from {iface} and can't be put back yet (no link?): "
                                     "trying again every minute.")
@@ -4520,11 +4455,11 @@ def print_interfaces(links, all_ifaces) -> None:
 # Enrichment and diagnostics
 # ---------------------------------------------------------------------------
 
-def enrich(inv: Inventory, sc: Scanner, opts, log, alias_result=None) -> None:
+def enrich(inv: Inventory, sc: Scanner, opts, log, alias_result=None, active: bool = True) -> None:
     alias_result = alias_result or {"arp": {}, "ctx": {}}
     arp = dict(alias_result["arp"], **read_arp_table()) if opts.arp else {}
 
-    for d in list(inv.devices.values()):  # give IP-only records a MAC
+    for d in inv.snapshot_devices():  # give IP-only records a MAC
         if d.mac is None:
             for ip in d.ips:
                 if ip in arp:
@@ -4563,7 +4498,7 @@ def enrich(inv: Inventory, sc: Scanner, opts, log, alias_result=None) -> None:
         if vendor_of(mac) or (inv.find(ip=ip) and inv.find(ip=ip).via & {"ubnt", "mcast", "announce"}):
             inv.attach(ip, mac, "arp")
 
-    for d in inv.devices.values():  # gear only seen in the ARP table during an alias round
+    for d in inv.snapshot_devices():  # gear only seen in the ARP table during an alias round
         if not d.alias:
             d.alias = next((alias_result["ctx"][ip] for ip in d.ips if ip in alias_result["ctx"]), {})
 
@@ -4576,17 +4511,26 @@ def enrich(inv: Inventory, sc: Scanner, opts, log, alias_result=None) -> None:
         d = inv.find(ip=ip)
         if d:
             d.tftp = True
-    silent = [d for d in tftp_candidates(inv.devices.values()) if not d.tftp and not d.alias and not opts.listen]
+    silent = [d for d in tftp_candidates(inv.snapshot_devices()) if not d.tftp and not d.alias and not opts.listen]
     if silent:
         with ThreadPoolExecutor(16) as ex:
             for d, answered in zip(silent, ex.map(lambda d: probe_tftp(d.ip), silent)):
                 d.tftp = d.tftp or answered
 
+    if active:
+        enrich_active(inv, opts, log)
+
+
+def enrich_active(inv: Inventory, opts, log) -> None:
+    """Active layer-4/7 enrichment (TCP port checks and UniFi OS console API)."""
+    if getattr(opts, "listen", False):
+        return
+    devs = inv.snapshot_devices()
     if opts.ports or opts.deep:
-        check_ports(inv.devices.values(), opts, log)
+        check_ports(devs, opts, log)
 
     if opts.deep:
-        targets = [d for d in inv.devices.values()
+        targets = [d for d in devs
                    if d.ip and (d.console or (d.ports and 443 in d.ports))]
         if targets:
             log(f"Querying UniFi OS console API on {len(targets)} device(s)...")
@@ -4606,17 +4550,19 @@ def drop_strangers(inv: Inventory, shared, all_ifaces, alias_result=None) -> Non
         return
     nets = [i.network for i in all_ifaces if i.prefix < 32]
     nets += (alias_result or {}).get("probed", [])
-    for key, d in list(inv.devices.items()):
+    with inv._lock:
+        items = list(inv.devices.items())
+    for key, d in items:
         if (d.vlan_parent in shared and d.via <= {"sniff"} and not d.ubnt_packets and not d.alias
                 and not any(_in_any(ip, nets) for ip in d.ips)):
-            del inv.devices[key]
+            inv.devices.pop(key, None)
 
 
 def assign_vlans(inv: Inventory, all_ifaces, vlan_map, natives) -> None:
     """Settle each device's VLAN: the interface it answered on, else the alias that reached
     it, else the local subnet it's in. Untagged shows as the port's native VLAN (from LLDP),
     or 1 when the switch didn't say."""
-    for d in inv.devices.values():
+    for d in inv.snapshot_devices():
         if d.vlan is None and d.alias:
             d.vlan, d.vlan_parent = d.alias.get("vlan", 0), d.alias.get("parent", d.alias["interface"])
         if d.vlan is None:  # when several interfaces share the subnet, prefer one whose native VLAN is known
@@ -4652,7 +4598,7 @@ def unanswered_ubnt(inv: "Inventory", replied, ifaces, arp: dict, limit: int = F
         return []
     own = {i.ip for i in ifaces}
     seen = dict(arp)
-    for d in inv.devices.values():
+    for d in inv.snapshot_devices():
         for ip in d.ips:
             seen.setdefault(ip, d.mac)
     out = [ip for ip, mac in seen.items()
@@ -4822,11 +4768,11 @@ def damage_summary(d: Device, found: dict) -> list:
     return bad + [f"#{n} {msg.split(': ', 1)[1]}" for n, msg in found["uptime"] if "rebooted" not in msg]
 
 
-def factory_login_text(user: str, password: str) -> str:
+def factory_login_text(user: str, password: str = "") -> str:
     """The FACTORY-LOGIN issue, which the device tools also show when the login works."""
-    return tr("Takes its factory login ({user}/{password}): anyone who can reach it can log in and change its "
+    return tr("Takes its factory login (username: {user}): anyone who can reach it can log in and change its "
               "settings. Give it a new password: Change login does that on airMAX gear and EdgeRouters, its web UI "
-              "on the rest, and adopting a UniFi device gives it its own.", user=user, password=password)
+              "on the rest, and adopting a UniFi device gives it its own.", user=user)
 
 
 def _airmax_wifi_ip(d: Device, ip: str) -> bool:
@@ -4844,14 +4790,15 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
     # these, and the temporary addresses the scan used, are where this computer had an address
     reached_nets = local_nets + [n for n in (alias_nets or ()) if n not in local_nets]
     mobile = platform_name() in ("ios", "android")
-    odd_ports = port_outliers(inv.devices.values())
+    devs = inv.snapshot_devices()
+    odd_ports = port_outliers(devs)
     owners: dict = {}
-    for d in inv.devices.values():
+    for d in devs:
         for ip in d.ips:
             if not _airmax_wifi_ip(d, ip):
                 owners.setdefault(ip, set()).add(d.key)
 
-    for d in inv.devices.values():
+    for d in devs:
         issues, info = [], d.info
         heard_ubnt = d.ubnt_packets > 0
 
@@ -4912,7 +4859,7 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
                 issues.append(("note", "OFF-SUBNET", i18n.sentences(
                     tr("Answered discovery, but its address is in another subnet than this phone's ({networks}), "
                        "so its web UI can't be reached from here.", networks=nets),
-                    manual_address_hint(d, inv.devices.values()))))
+                    manual_address_hint(d, devs))))
             else:
                 issues.append(("note", "OFF-SUBNET",
                                tr("Answered discovery, but its address is in another subnet than this computer's "
@@ -4990,7 +4937,7 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
                    "off on the device, UDP 10001 filtered (firewall, client isolation), or the "
                    "model doesn't support it.", via=seen), hint)))
         elif not heard_ubnt and not d.ips and "sniff" in d.via and not d.wifi:
-            sibling = mac_neighbour(d, inv.devices.values())
+            sibling = mac_neighbour(d, devs)
             issues.append(("note", "MAC-ONLY", i18n.sentences(
                 _("Heard on the wire by its MAC address only: it sent no ARP or IPv4 while listening, so it "
                   "couldn't be probed and its name, model and firmware aren't known. Nothing about it was checked."),
@@ -5053,9 +5000,9 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
         issues += linkhealth.issues(d)
         ethlink.apply(d)  # its ports as read by logging in earlier in the run
         issues += ethlink.issues(d)
-        factory = FACTORY_LOGINS_FOUND.get(norm_mac(d.mac)) if d.mac else None
+        factory = device_factory_login(d)
         if factory:
-            issues.append(("warn", "FACTORY-LOGIN", factory_login_text(*factory)))
+            issues.append(("error", "FACTORY-LOGIN", factory_login_text(factory[0])))
         d.cves = vulns.check(d)
         if d.cves:
             level, msg = vulns.issue(d.cves)
@@ -5063,9 +5010,21 @@ def diagnose(inv: Inventory, all_ifaces, scan_nets, opts, alias_used=(), skipped
         d.issues = issues
 
 
+def refresh_factory_issue(d: Device) -> None:
+    """O(1) per-device update of FACTORY-LOGIN in d.issues without re-running diagnose() or vulns.check()."""
+    factory = device_factory_login(d)
+    updated = [issue for issue in d.issues if issue[1] != "FACTORY-LOGIN"]
+    if factory:
+        updated.append(("error", "FACTORY-LOGIN", factory_login_text(factory[0])))
+    d.issues = updated
+
+
 # ---------------------------------------------------------------------------
 # Output
 # ---------------------------------------------------------------------------
+
+_STYLE_OFF: contextvars.ContextVar[bool] = contextvars.ContextVar("opendisco_style_off", default=False)
+
 
 class Style:
     on = False
@@ -5073,7 +5032,7 @@ class Style:
 
     @classmethod
     def paint(cls, text: str, code: str) -> str:
-        return f"\033[{code}m{text}\033[0m" if cls.on and code else text
+        return f"\033[{code}m{text}\033[0m" if cls.on and not _STYLE_OFF.get() and code else text
 
     @classmethod
     def level(cls, text: str, level: str) -> str:
@@ -5122,7 +5081,7 @@ def tree_order(devices) -> list:
 
 
 def sorted_devices(inv: Inventory) -> list:
-    return [d for d, _ in tree_order(inv.devices.values())]
+    return [d for d, _ in tree_order(inv.snapshot_devices())]
 
 
 def nested_ip(d: Device, depth: int) -> str:
@@ -5157,23 +5116,13 @@ def status_label(tag: str, english: bool = False) -> str:
     return label if english else _(label)
 
 
-def shown(text: str, english: bool = False, **values) -> str:
-    """A text marked with N_(), filled in with values like tr(): in the app's language, or with english
-    as written, for what stays English (the CSV export's vocabularies, the Packets tab)."""
-    template = text if english else _(text)
-    try:
-        return template.format(**values) if values else template
-    except (KeyError, IndexError, ValueError):  # a translation's placeholders don't match: English, then
-        return text.format(**values)
-
-
 ALERT = "\u2757"  # a red exclamation mark (an emoji, so it's red without colour support)
 
 
 def status_cell(d: Device, english: bool = False) -> tuple:
     """Plain and coloured text for the Status column: the finding in a word or two, or "Multiple
     issues" when there's more than one (Details and the issue list name them all). A device with
-    known CVEs starts with a red exclamation mark. english: as the CSV export keeps it."""
+    known CVEs or an active factory login starts with a red exclamation mark. english: as the CSV export keeps it."""
     if not d.issues:
         text, level = (N_("Console"), "note") if d.console else (N_("OK"), "ok")
         text = shown(text, english)
@@ -5184,8 +5133,9 @@ def status_cell(d: Device, english: bool = False) -> tuple:
         text = shown(N_("Multiple issues ({count})"), english, count=len(d.issues))
         level = max((lv for lv, _, _ in d.issues), key=LEVEL_ORDER.index)
     plain, coloured = text, Style.level(text, level)
-    if d.cves:
-        plain, coloured = f"{ALERT} {plain}", f"{Style.paint('!', '1;31') if Style.on else ALERT} {coloured}"
+    if d.cves or any(tag == "FACTORY-LOGIN" for _lv, tag, _msg in d.issues):
+        style_active = Style.on and not _STYLE_OFF.get()
+        plain, coloured = f"{ALERT} {plain}", f"{Style.paint('!', '1;31') if style_active else ALERT} {coloured}"
     return plain, coloured
 
 
@@ -5205,31 +5155,9 @@ def render_table(devs) -> str:
         rows.append(([_trunc(v, w) for v, (_, w) in zip(vals, cols)], status_cell(d)))
     widths = [max([len(h)] + [len(r[0][i]) for r in rows]) for i, (h, _) in enumerate(cols)]
     out = [Style.bold("  ".join(h.ljust(w) for (h, _), w in zip(cols, widths)) + "  STATUS")]
-    for vals, (_, status) in rows:
+    for vals, (_plain, status) in rows:
         out.append("  ".join(v.ljust(w) for v, w in zip(vals, widths)) + "  " + status)
     return "\n".join(out)
-
-
-def _fmt_value(key: str, value, english: bool = False) -> str:
-    """A field's value as Details shows it; english: as the Packets tab does."""
-    if key == "uptime" and isinstance(value, int):
-        return f"{fmt_uptime(value)} ({value}s)"
-    if isinstance(value, bool):
-        return shown(N_("yes") if value else N_("no"), english)
-    if isinstance(value, dict):
-        if key == "webui" and "port" in value:
-            web = (N_("port {port}, flags 0x{flags:04x} (the web UI)") if value.get("flags", 0) & 1
-                   else N_("port {port}, flags 0x{flags:04x} (not marked as the web UI)"))
-            return shown(web, english, port=value["port"], flags=value.get("flags", 0))
-        bits = [str(value[k]) for k in ("name", "type") if value.get(k)]
-        if "plugged" in value:
-            bits.append(shown(N_("link up") if value["plugged"] else N_("no link"), english))
-        bits += [str(value[k]) for k in ("mac", "ip") if k in value]
-        bits += [f"{k}={v}" for k, v in value.items() if k not in ("name", "type", "plugged", "mac", "ip")]
-        return "  ".join(bits)
-    if key == "wlan_mode" and value in WLAN_MODES.values():
-        return shown(value, english)
-    return str(value)
 
 
 def web_url(d: Device, fallback: bool = False) -> str:
@@ -5452,10 +5380,10 @@ def render_packets(d: Device, inv: Inventory | None = None, counters: dict | Non
             f", VLAN {_vlan_cell(r.vlan)}" if r.vlan is not None else "")
 
     shown = set()
-    for r in [r for r in packets if any(c != "fragment" for c, _ in r.problems)][:6]:
+    for r in [r for r in packets if any(c != "fragment" for c, _msg in r.problems)][:6]:
         out.append(f"\n  Damaged packet #{r.n}, {r.kind}, {len(r.data)} bytes, {where(r)}  (@ = offset in the hex dump)")
         out += packet_lines(r.data, r.problems)
-        if r.frame and any(c.startswith(("ip-", "udp-")) for c, _ in r.problems):
+        if r.frame and any(c.startswith(("ip-", "udp-")) for c, _msg in r.problems):
             out += ["   The whole frame as captured:", hexdump(r.frame)]
         shown.add(id(r))
     latest = {r.kind: r for r in packets}
@@ -5538,7 +5466,7 @@ def render_notes(inv: Inventory, sc: Scanner, opts) -> list:
             msg = i18n.sentences(msg, _("More than one controller on a network can adopt devices out from under "
                                         "each other."))
         notes.append((level, msg))
-    checked = [d for d in inv.devices.values() if d.cves is not None]
+    checked = [d for d in inv.snapshot_devices() if d.cves is not None]
     if checked:
         info = vulns.list_info()
         notes.append(("note", i18n.sentences(
@@ -5621,13 +5549,12 @@ def parse_args(argv=None):
     g.add_argument("--ports", action="store_true", help=f"check TCP {', '.join(map(str, CHECK_PORTS))}")
     g.add_argument("--deep", action="store_true", help="--ports plus the UniFi OS console API")
     g.add_argument("--check-default-login", action="store_true",
-                   help="after discovery, try the Ubiquiti factory default (ubnt/ubnt) on Ubiquiti "
-                        "devices that have SSH open, plus up to two saved logins when given. "
-                        "Max 3 attempts per device, stop on first success. Each device is checked once. "
-                        "Skips devices that already have a saved login for their MAC. "
-                        "Successful factory logins are flagged FACTORY-LOGIN and optionally saved.")
-    g.add_argument("--save-device-credentials", action="store_true", default=True,
-                   help="when a probed login succeeds, save it against the device MAC "
+                   help="after discovery, defensively test Ubiquiti factory logins (ubnt/ubnt, ui/ui, "
+                        "root/ubnt, root/ui by device family) over SSH with HTTPS/HTTP web UI fallback, "
+                        "plus up to two selected saved logins when given, stopping on first success. "
+                        "Factory logins are flagged FACTORY-LOGIN and are never saved to the credential store.")
+    g.add_argument("--save-device-credentials", action=argparse.BooleanOptionalAction, default=True,
+                   help="when a probed non-factory login succeeds, save it against the device MAC "
                         "(default: on when --check-default-login is used)")
     g.add_argument("--all-ports", action="store_true",
                    help="check every TCP port on the TARGET addresses given and name what answers on each "
@@ -5745,6 +5672,10 @@ def parse_args(argv=None):
         opts.sweep = opts.mdns = opts.ssdp = False
         if opts.targets:
             p.error("--listen sends nothing, so it can't be combined with targets")
+        if opts.ports or opts.deep:
+            p.error("--listen sends nothing, so it can't be combined with --ports or --deep")
+        if opts.check_default_login:
+            p.error("--listen sends nothing, so it can't be combined with --check-default-login")
     if opts.watch and opts.json:
         p.error("--watch prints a live event log; it can't be combined with --json")
     if opts.all_ports:
@@ -5753,7 +5684,7 @@ def parse_args(argv=None):
         if any("/" in t and not t.endswith(("/32", "/31")) for t in opts.targets):
             p.error("--all-ports takes single addresses, not subnets: it checks 65535 ports on each")
     if opts.demo and (opts.targets or opts.listen or opts.watch or opts.alias_mode or opts.sniff
-                      or opts.cleanup_aliases or opts.list_interfaces):
+                      or opts.cleanup_aliases or opts.list_interfaces or opts.check_default_login):
         p.error("--demo lists made-up devices: it can't be combined with scanning options or targets")
     if opts.timeout is None:
         opts.timeout = 30.0 if opts.listen else 6.0
@@ -5850,7 +5781,7 @@ def run_watch(sc: Scanner, inv: Inventory, opts) -> int:
         while True:
             sc.run(max(opts.interval, sc.sweep_seconds()))
             now = time.time()
-            for d in list(inv.devices.values()):
+            for d in inv.snapshot_devices():
                 if d.ubnt_packets and d.key not in lost and now - d.last_seen > lost_after:
                     lost.add(d.key)
                     line("LOST", d, f"silent for {int(now - d.last_seen)}s")
@@ -5878,6 +5809,7 @@ class ScanResult:
     diag_args: tuple = ()  # diagnose()'s other arguments, to diagnose again after a rescan
     finished: float = field(default_factory=time.time)  # when the scan ended (the Site Report's date)
     probed: list = field(default_factory=list)  # the networks a temporary address was added on, in order
+    cred_probed: int = 0  # number of Ubiquiti devices definitively probed for default/saved logins
 
     def wire_title(self) -> str:
         """The Wire tab's heading, in English (the Site Report translates it)."""
@@ -5889,6 +5821,15 @@ class ScanResult:
         if not self.trunks:
             return ""
         return render_direct(self.trunks, self.inv) if self.opts.direct else render_trunks(self.trunks, verbose)
+
+
+def empty_scan_result() -> ScanResult:
+    """A scan result with no devices yet, populated with valid default diag_args so
+    diagnose() / _rediagnose() work after Scan from address before any full scan."""
+    opts = parse_args([])
+    ifaces = local_interfaces()
+    diag_args = (ifaces, [], opts, (), (), set(), [])
+    return ScanResult(opts, [], [], [], ifaces, [], [], Inventory(), None, 0.0, diag_args=diag_args)
 
 
 def result_to_dict(res: ScanResult, full: bool = False) -> dict:
@@ -5953,8 +5894,16 @@ def export_csv(res: ScanResult) -> str:
 def csv_row(cells) -> list:
     """Cells a spreadsheet won't take for formulas: a name a device gives itself ("=HYPERLINK(…)")
     starts with ' then, as spreadsheets expect for text. (Numbers like -79 stay as they are.)"""
-    return ["'" + c if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r")
-            and not re.fullmatch(r"[-+]?\d[\d.,]*(?: ?[A-Za-z%]+)?|-", c) else c for c in cells]
+    out = []
+    for c in cells:
+        if (isinstance(c, str)
+                and (c[:1] in ("=", "+", "-", "@", "\t", "\r", "\n")
+                     or c.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@"))
+                and not re.fullmatch(r"[-+]?\d[\d.,]*(?: ?[A-Za-z%]+)?|-", c)):
+            out.append("'" + c)
+        else:
+            out.append(c)
+    return out
 
 
 def export_html(res: ScanResult, site: str = "", demo: bool = False) -> str:
@@ -5981,8 +5930,7 @@ def write_export(res: ScanResult, path: str, site: str = "", demo: bool = False)
         return
     text = export_text(res, ext, site, demo)
     # A byte order mark, or Excel reads the CSV in the PC's legacy code page and garbles ✓ and ✗.
-    with open(path, "w", encoding="utf-8-sig" if ext == ".csv" else "utf-8", newline="") as f:
-        f.write(text)
+    util.atomic_write_text(path, text, encoding="utf-8-sig" if ext == ".csv" else "utf-8", newline="")
 
 
 def run_scan(opts, log, progress=None, on_inventory=None):
@@ -6118,6 +6066,7 @@ def run_scan(opts, log, progress=None, on_inventory=None):
         return run_watch(sc, inv, opts)
 
     mgr = None
+    prev_signals: dict = {}
     if opts.alias_mode:
         mgr = AliasManager(log)
         try:
@@ -6136,7 +6085,9 @@ def run_scan(opts, log, progress=None, on_inventory=None):
         if threading.current_thread() is threading.main_thread():  # a GUI scans in a worker thread
             for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # whichever this OS has
                 if hasattr(signal, name):
-                    signal.signal(getattr(signal, name), exit_on_signal)
+                    sig = getattr(signal, name)
+                    prev_signals[sig] = signal.getsignal(sig)
+                    signal.signal(sig, exit_on_signal)
 
     duration = max(opts.timeout, sc.sweep_seconds() + 2.5)
     what = []
@@ -6158,6 +6109,8 @@ def run_scan(opts, log, progress=None, on_inventory=None):
     counters_before = interface_counters(watched)
     t0 = time.monotonic()
     alias_result, trunks, interrupted, judged, deaf = None, [], False, set(), set()
+    probed_this_scan: set = set()
+    alias_cred_stats = {"probed": 0}
 
     def crowded(tr):  # --direct: more than two hosts on a port nobody named is a network, not a wire
         return tr.link.name not in wire and host_count(tr) > 2
@@ -6168,219 +6121,267 @@ def run_scan(opts, log, progress=None, on_inventory=None):
         judged.add(tr.link.name)
 
     try:
-        if ifaces:
-            sc.run(duration, (lambda e, t: progress(e, t, inv)) if progress else None)
-            clear_progress()
-        listen_on = ports if opts.direct else list({l.name: l for l in (ports if opts.vlans else [])
-                                                     + (links if opts.sniff else [])}.values())
-        if not listen_on and (opts.vlans or opts.direct or opts.sniff):
-            log("Not listening: there's no wired or Wi-Fi interface to listen on (VPN, bridge and virtual "
-                "interfaces are left out). See --interfaces.")
-        if listen_on and (opts.vlans or opts.direct or opts.sniff):
-            if not capabilities()["listen"]:
-                if IS_WINDOWS:
-                    from opendisco import winnet
-                    raise SystemExit(f"error: listening (--sniff, --vlans, --direct): {winnet.NPCAP_HELP}")
-                raise SystemExit("error: listening (--sniff, --vlans, --direct) needs tcpdump")
-            sudo = mgr.sudo if mgr else AliasManager(log).sudo
-            if not mgr and sudo:
-                authorize_sudo("Listening needs tcpdump, which needs administrator rights; sudo may ask "
-                               "for a password.", log)
-                ARP_SUDO[:] = ["sudo", "-n"]
-            by_name = {l.name: Trunk(l, opts.vlan_listen) for l in listen_on}
-            trunks = list(by_name.values())
-            mine, told, started = local_macs(), set(), time.monotonic()
+        try:
+            if ifaces:
+                sc.run(duration, (lambda e, t: progress(e, t, inv)) if progress else None)
+                clear_progress()
+            listen_on = ports if opts.direct else list({l.name: l for l in (ports if opts.vlans else [])
+                                                         + (links if opts.sniff else [])}.values())
+            if not listen_on and (opts.vlans or opts.direct or opts.sniff):
+                log("Not listening: there's no wired or Wi-Fi interface to listen on (VPN, bridge and virtual "
+                    "interfaces are left out). See --interfaces.")
+            if listen_on and (opts.vlans or opts.direct or opts.sniff):
+                if not capabilities()["listen"]:
+                    if IS_WINDOWS:
+                        from opendisco import winnet
+                        raise SystemExit(f"error: listening (--sniff, --vlans, --direct): {winnet.NPCAP_HELP}")
+                    raise SystemExit("error: listening (--sniff, --vlans, --direct) needs tcpdump")
+                sudo = mgr.sudo if mgr else AliasManager(log).sudo
+                if not mgr and sudo:
+                    authorize_sudo("Listening needs tcpdump, which needs administrator rights; sudo may ask "
+                                   "for a password.", log)
+                    ARP_SUDO[:] = ["sudo", "-n"]
+                by_name = {l.name: Trunk(l, opts.vlan_listen) for l in listen_on}
+                trunks = list(by_name.values())
+                mine, told, started = local_macs(), set(), time.monotonic()
 
-            def on_frames(name, frames):
-                tr = by_name[name]
-                for frame in frames:
-                    tr.add(frame, inv, sc.local_ips, mine, opts.direct and name in wire)
+                def on_frames(name, frames):
+                    tr = by_name[name]
+                    for frame in frames:
+                        tr.add(frame, inv, sc.local_ips, mine, opts.direct and name in wire)
+                    if opts.direct:
+                        if not tr.shared and crowded(tr):
+                            tr.shared = True
+                            log(f"  {name}: several devices are talking, so it's a shared network, not a direct wire; "
+                                "only gear this tool recognises is listed from it")
+                        for line in new_findings(tr, told, vendors_only=tr.shared):
+                            log("  " + line)
+
+                def found_enough():  # --direct: stop a few seconds after the device used an address
+                    if not opts.direct:
+                        return False
+                    now = time.monotonic()
+                    rest = [tr for tr in trunks if not crowded(tr)]  # shared networks aren't waited on
+
+                    def found(tr):
+                        return any(nb.first_ip_at and now - nb.first_ip_at > 5 for nb in talkers(tr))
+
+                    # once it's found on one port, a port where nobody has used an address isn't waited on;
+                    # one where someone just did gets its few seconds too
+                    return not rest or (any(found(tr) for tr in rest) and
+                                        all(found(tr) or not any(nb.first_ip_at for nb in talkers(tr)) for tr in rest))
+
                 if opts.direct:
-                    if not tr.shared and crowded(tr):
-                        tr.shared = True
-                        log(f"  {name}: several devices are talking, so it's a shared network, not a direct wire; "
-                            "only gear this tool recognises is listed from it")
-                    for line in new_findings(tr, told, vendors_only=tr.shared):
-                        log("  " + line)
-
-            def found_enough():  # --direct: stop a few seconds after the device used an address
-                if not opts.direct:
-                    return False
-                now = time.monotonic()
-                rest = [tr for tr in trunks if not crowded(tr)]  # shared networks aren't waited on
-
-                def found(tr):
-                    return any(nb.first_ip_at and now - nb.first_ip_at > 5 for nb in talkers(tr))
-
-                # once it's found on one port, a port where nobody has used an address isn't waited on;
-                # one where someone just did gets its few seconds too
-                return not rest or (any(found(tr) for tr in rest) and
-                                    all(found(tr) or not any(nb.first_ip_at for nb in talkers(tr)) for tr in rest))
-
-            if opts.direct:
-                if len(ports) > 1:
-                    log("The device could be on any wired interface with link, so each is listened to: "
-                        + ", ".join(l.name for l in ports) + ".")
-                for l in ports:
-                    media = link_media(l.name)
-                    log(f"Listening on {l.name} ({l.label}{', ' + media if media else ''}) for up to "
-                        f"{opts.vlan_listen:g}s. " + ("No link yet: plug in the device (or re-seat its cable) now."
-                                                      if not l.active else
-                                                      "If nothing shows up, re-seat the cable: devices talk most "
-                                                      "right after link-up."))
-            else:
-                log(f"Listening {opts.vlan_listen:g}s on {', '.join(by_name)} for ARP, LLDP/CDP, VLAN tags and "
-                    "announcements, from any subnet")
-            captured = capture_frames(list(by_name), opts.vlan_listen, sudo, log, on_frames, found_enough,
-                                      **({"pcap": opts.pcap} if opts.pcap else {}))
-            stopped = STOP.is_set()  # what was heard before Stop is still judged and listed
-            for tr in trunks:
-                frames, tr.error = captured.get(tr.link.name, ([], "not captured"))
-                for frame in frames[tr.fed:]:  # whatever wasn't analysed live
-                    tr.add(frame, inv, sc.local_ips, mine, opts.direct and tr.link.name in wire)
-                judge(tr)  # a port that turned out to be a wire lists all
-                tr.seconds = round(time.monotonic() - started, 1)
-                if tr.link.wireless and not stopped:
-                    tr.wifi = wifi_association(tr.link.name, sudo)
-                if not opts.direct:
-                    gear = Counter(nb.vendor for nb in talkers(tr) if nb.vendor)
-                    found = ", ".join(f"{n} {v}" for v, n in gear.most_common()) or "no known gear"
-                    found += "; " + (", ".join(f"VLAN {v}" for v in tr.tagged_ids()) or "no tagged VLANs")
-                    log(f"  {tr.link.name}: {'capture failed: ' + tr.error if tr.error else found}")
-                elif tr.error and not frames and tr.link.name not in wire:  # nothing shows the device is here
-                    deaf.add(tr.link.name)
-                    log(f"  {tr.link.name}: couldn't listen ({tr.error}), so it gets no temporary addresses: "
-                        "nothing shows the device is plugged in there. Name it with -i to probe it anyway.")
-                elif not talkers(tr):
-                    log(f"  {tr.link.name}: nothing heard" + (f" ({tr.error})" if tr.error else ""))
-            if stopped:
-                raise KeyboardInterrupt
-        if ifaces and opts.sweep and not (opts.listen or opts.quick):
-            # On a subnet too wide to sweep, Ubiquiti gear seen in the ARP table or on the wire that
-            # didn't answer the broadcasts gets the sweep's unicast probes, as on a smaller subnet
-            follow_up = unanswered_ubnt(inv, sc.replied, ifaces, read_arp_table() if opts.arp else {})
-            if follow_up:
-                log(f"Probing {len(follow_up)} Ubiquiti address(es) that didn't answer the broadcasts, one by one")
-                sc.broadcasts = False
-                sc.set_sweep(follow_up)
-                try:
-                    sc.run(sc.sweep_seconds() + 1.5)
-                finally:
-                    sc.broadcasts = True
-                    sc.set_sweep([])
-        if mgr:
-            by_link = {tr.link.name: tr for tr in trunks}
-
-            vendors_only = opts.sniff and not (opts.vlans or opts.direct)
-
-            def heard_on(trunk, vid):
-                """(addresses heard, ARP pairs, addresses it asked for) on one VLAN of a port."""
-                if trunk is None:
-                    return Counter(), (), set()
-                talking = [nb for nb in trunk.neighbors.values() if nb.vendor or not vendors_only]
-                wants = {ip for nb in talking for ip in nb.vlans.get(vid, {}).get("wants", ())}
-                heard = trunk.heard(vid, vendors_only)
-                return heard, {pair for pair in trunk.pairs.get(vid, ()) if pair[0] in heard}, wants
-
-            # --direct: a shared network isn't the device's wire, so no temporary addresses go on it; nor
-            # do they on a port that couldn't be listened to, unless it was named
-            probed = [l for l in ports if l.name not in deaf and not (by_link.get(l.name) and by_link[l.name].shared)]
-
-            cap = getattr(opts, "max_subnets", SUBNETS_PER_VLAN)
-
-            def discovered(known, what="Discovered networks to probe") -> dict:
-                """Probe discovered networks: subnets that devices found so far are in, this computer isn't,
-                grouped by (VLAN, port), 0 and None for untagged; at most cap a VLAN."""
-                if not opts.discovered:
-                    return {}
-                groups, left = place_discovered(discovered_targets(inv, all_ifaces, known, scan_nets),
-                                                [by_link[l.name] for l in probed if l.name in by_link], plans, cap)
-                if groups:
-                    log(f"{what}: " + "; ".join(", ".join(str(t.network) for t in ts) + " " + _on_vlan(vid)
-                                                for (vid, _port), ts in sorted(groups.items(), key=lambda g: g[0][0]))
-                        + (f" ({left} more left out: {cap} a VLAN)" if left else ""))
-                return groups
-
-            def add_found(groups, into) -> list:
-                """Put each group's subnets on the plans for its VLAN (a copy of each plan, in into)."""
-                for p in into:
-                    link = p["link"]
-                    key = (link.vlan, link.parent) if link.vlan else (0, None)
-                    p["targets"] = merged(p["targets"], groups.get(key, []))
-                return [p for p in into if p["targets"]]
-
-            plans = []
-            for link in (probed if opts.direct else links):  # untagged, plus subnets heard untagged
-                heard, pairs, wants = heard_on(by_link.get(link.name), 0)
-                plans.append({"link": link, "busy": set(heard) | wants,  # never borrow a gateway's address
-                              "targets": merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct,
-                                                                            cap)), base_targets)})
-            for link in probed:  # then every VLAN found on the port or asked for
-                trunk = by_link.get(link.name)
-                for vid in sorted(set(opts.vlan_ids) | set(trunk.tagged_ids() if trunk else [])):
-                    existing = next((n for n, (v, p) in sc.vlan_map.items() if v == vid and p == link.name), "")
-                    heard, pairs, wants = heard_on(trunk, vid)
-                    targets = merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct, cap)),
-                                     base_targets)
-                    plans.append({"link": Link(existing, f"VLAN {vid}", vlan=vid, parent=link.name),
-                                  "targets": targets, "busy": set(heard) | wants})
-            found = discovered(base_targets + [t for p in plans for t in p["targets"]])  # new subnets only
-            if opts.discovered and not found:
-                log("Probe discovered networks: no new subnet to probe (every device found is in a subnet this "
-                    "computer is on, one already being probed, the networks file, or a scan target).")
-            add_found(found, plans)
-            for p in plans:
-                if p["link"].vlan and not p["targets"]:
-                    extra_notes.append(("note", i18n.tr("VLAN {vlan} on {interface}: no subnets heard and "
-                                                        "nothing in the networks file to try, so it wasn't "
-                                                        "probed.", vlan=p["link"].vlan, interface=p["link"].parent)))
-            vlans = sorted({p["link"].vlan for p in plans if p["link"].vlan and p["targets"]})
-            if plans:
-                log("Probing through temporary aliases on " + ", ".join(str(l) for l in (probed if opts.direct else links))
-                    + (f", and tagged VLAN {', '.join(map(str, vlans))}" if vlans else ""))
-                alias_result = {}  # (kept when Stop ends the rounds early)
-                run_alias_rounds(sc, inv, mgr, plans, opts, log, alias_result)
-                # Gear those rounds reached can be in more subnets still: one more round for those, each
-                # on the VLAN it was found on
-                tried = [t for p in plans for t in p["targets"]]
-                more = discovered(tried, "Gear found through those is in more subnets, probing them too")
-                again = add_found(more, [{"link": p["link"], "busy": p["busy"], "targets": []} for p in plans])
-                if again:
-                    extra = {}
+                    if len(ports) > 1:
+                        log("The device could be on any wired interface with link, so each is listened to: "
+                            + ", ".join(l.name for l in ports) + ".")
+                    for l in ports:
+                        media = link_media(l.name)
+                        log(f"Listening on {l.name} ({l.label}{', ' + media if media else ''}) for up to "
+                            f"{opts.vlan_listen:g}s. " + ("No link yet: plug in the device (or re-seat its cable) now."
+                                                          if not l.active else
+                                                          "If nothing shows up, re-seat the cable: devices talk most "
+                                                          "right after link-up."))
+                else:
+                    log(f"Listening {opts.vlan_listen:g}s on {', '.join(by_name)} for ARP, LLDP/CDP, VLAN tags and "
+                        "announcements, from any subnet")
+                captured = capture_frames(list(by_name), opts.vlan_listen, sudo, log, on_frames, found_enough,
+                                          **({"pcap": opts.pcap} if opts.pcap else {}))
+                stopped = STOP.is_set()  # what was heard before Stop is still judged and listed
+                for tr in trunks:
+                    frames, tr.error = captured.get(tr.link.name, ([], "not captured"))
+                    for frame in frames[tr.fed:]:  # whatever wasn't analysed live
+                        tr.add(frame, inv, sc.local_ips, mine, opts.direct and tr.link.name in wire)
+                    judge(tr)  # a port that turned out to be a wire lists all
+                    tr.seconds = round(time.monotonic() - started, 1)
+                    if tr.link.wireless and not stopped:
+                        tr.wifi = wifi_association(tr.link.name, sudo)
+                    if not opts.direct:
+                        gear = Counter(nb.vendor for nb in talkers(tr) if nb.vendor)
+                        found = ", ".join(f"{n} {v}" for v, n in gear.most_common()) or "no known gear"
+                        found += "; " + (", ".join(f"VLAN {v}" for v in tr.tagged_ids()) or "no tagged VLANs")
+                        log(f"  {tr.link.name}: {'capture failed: ' + tr.error if tr.error else found}")
+                    elif tr.error and not frames and tr.link.name not in wire:  # nothing shows the device is here
+                        deaf.add(tr.link.name)
+                        log(f"  {tr.link.name}: couldn't listen ({tr.error}), so it gets no temporary addresses: "
+                            "nothing shows the device is plugged in there. Name it with -i to probe it anyway.")
+                    elif not talkers(tr):
+                        log(f"  {tr.link.name}: nothing heard" + (f" ({tr.error})" if tr.error else ""))
+                if stopped:
+                    raise KeyboardInterrupt
+            if ifaces and opts.sweep and not (opts.listen or opts.quick):
+                # On a subnet too wide to sweep, Ubiquiti gear seen in the ARP table or on the wire that
+                # didn't answer the broadcasts gets the sweep's unicast probes, as on a smaller subnet
+                follow_up = unanswered_ubnt(inv, sc.replied, ifaces, read_arp_table() if opts.arp else {})
+                if follow_up:
+                    log(f"Probing {len(follow_up)} Ubiquiti address(es) that didn't answer the broadcasts, one by one")
+                    sc.broadcasts = False
+                    sc.set_sweep(follow_up)
                     try:
-                        run_alias_rounds(sc, inv, mgr, again, opts, log, extra)
+                        sc.run(sc.sweep_seconds() + 1.5)
                     finally:
-                        merge_alias_results(alias_result, extra)
-            elif deaf:
-                log("No temporary addresses: nothing showed the device is plugged into a wired interface (listening "
-                    f"failed on {', '.join(sorted(deaf))}). Name its interface with -i to probe it anyway.")
-            else:
-                log("No temporary addresses: every wired interface with link is a shared network, not a direct "
-                    "wire to the device. Plug the device in, then scan again.")
-    except KeyboardInterrupt:
-        clear_progress()
-        interrupted = True
-        log("\nstopped - showing what was found so far")
-        for tr in trunks:  # Ctrl+C while listening: what was heard live is still judged and listed
-            if tr.link.name not in judged:
-                judge(tr)
+                        sc.broadcasts = True
+                        sc.set_sweep([])
+            if mgr:
+                by_link = {tr.link.name: tr for tr in trunks}
+
+                vendors_only = opts.sniff and not (opts.vlans or opts.direct)
+
+                def heard_on(trunk, vid):
+                    """(addresses heard, ARP pairs, addresses it asked for) on one VLAN of a port."""
+                    if trunk is None:
+                        return Counter(), (), set()
+                    talking = [nb for nb in trunk.neighbors.values() if nb.vendor or not vendors_only]
+                    wants = {ip for nb in talking for ip in nb.vlans.get(vid, {}).get("wants", ())}
+                    heard = trunk.heard(vid, vendors_only)
+                    return heard, {pair for pair in trunk.pairs.get(vid, ()) if pair[0] in heard}, wants
+
+                # --direct: a shared network isn't the device's wire, so no temporary addresses go on it; nor
+                # do they on a port that couldn't be listened to, unless it was named
+                probed = [l for l in ports if l.name not in deaf and not (by_link.get(l.name) and by_link[l.name].shared)]
+
+                cap = getattr(opts, "max_subnets", SUBNETS_PER_VLAN)
+
+                def discovered(known, what="Discovered networks to probe") -> dict:
+                    """Probe discovered networks: subnets that devices found so far are in, this computer isn't,
+                    grouped by (VLAN, port), 0 and None for untagged; at most cap a VLAN."""
+                    if not opts.discovered:
+                        return {}
+                    groups, left = place_discovered(discovered_targets(inv, all_ifaces, known, scan_nets),
+                                                    [by_link[l.name] for l in probed if l.name in by_link], plans, cap)
+                    if groups:
+                        log(f"{what}: " + "; ".join(", ".join(str(t.network) for t in ts) + " " + _on_vlan(vid)
+                                                    for (vid, _port), ts in sorted(groups.items(), key=lambda g: g[0][0]))
+                            + (f" ({left} more left out: {cap} a VLAN)" if left else ""))
+                    return groups
+
+                def add_found(groups, into) -> list:
+                    """Put each group's subnets on the plans for its VLAN (a copy of each plan, in into)."""
+                    for p in into:
+                        link = p["link"]
+                        key = (link.vlan, link.parent) if link.vlan else (0, None)
+                        p["targets"] = merged(p["targets"], groups.get(key, []))
+                    return [p for p in into if p["targets"]]
+
+                plans = []
+                for link in (probed if opts.direct else links):  # untagged, plus subnets heard untagged
+                    heard, pairs, wants = heard_on(by_link.get(link.name), 0)
+                    plans.append({"link": link, "busy": set(heard) | wants,  # never borrow a gateway's address
+                                  "targets": merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct,
+                                                                                cap)), base_targets)})
+                for link in probed:  # then every VLAN found on the port or asked for
+                    trunk = by_link.get(link.name)
+                    for vid in sorted(set(opts.vlan_ids) | set(trunk.tagged_ids() if trunk else [])):
+                        existing = next((n for n, (v, p) in sc.vlan_map.items() if v == vid and p == link.name), "")
+                        heard, pairs, wants = heard_on(trunk, vid)
+                        targets = merged(drop_overlaps(infer_targets(heard, pairs, base_targets, opts.direct, cap)),
+                                         base_targets)
+                        plans.append({"link": Link(existing, f"VLAN {vid}", vlan=vid, parent=link.name),
+                                      "targets": targets, "busy": set(heard) | wants})
+                found = discovered(base_targets + [t for p in plans for t in p["targets"]])  # new subnets only
+                if opts.discovered and not found:
+                    log("Probe discovered networks: no new subnet to probe (every device found is in a subnet this "
+                        "computer is on, one already being probed, the networks file, or a scan target).")
+                add_found(found, plans)
+                for p in plans:
+                    if p["link"].vlan and not p["targets"]:
+                        extra_notes.append(("note", i18n.tr("VLAN {vlan} on {interface}: no subnets heard and "
+                                                            "nothing in the networks file to try, so it wasn't "
+                                                            "probed.", vlan=p["link"].vlan, interface=p["link"].parent)))
+                vlans = sorted({p["link"].vlan for p in plans if p["link"].vlan and p["targets"]})
+                if plans:
+                    log("Probing through temporary aliases on " + ", ".join(str(l) for l in (probed if opts.direct else links))
+                        + (f", and tagged VLAN {', '.join(map(str, vlans))}" if vlans else ""))
+                    alias_result = {}  # (kept when Stop ends the rounds early)
+                    run_alias_rounds(sc, inv, mgr, plans, opts, log, alias_result,
+                                     probed_this_scan=probed_this_scan, cred_stats=alias_cred_stats)
+                    # Gear those rounds reached can be in more subnets still: one more round for those, each
+                    # on the VLAN it was found on
+                    tried = [t for p in plans for t in p["targets"]]
+                    more = discovered(tried, "Gear found through those is in more subnets, probing them too")
+                    again = add_found(more, [{"link": p["link"], "busy": p["busy"], "targets": []} for p in plans])
+                    if again:
+                        extra = {}
+                        try:
+                            run_alias_rounds(sc, inv, mgr, again, opts, log, extra,
+                                             probed_this_scan=probed_this_scan, cred_stats=alias_cred_stats)
+                        finally:
+                            merge_alias_results(alias_result, extra)
+                elif deaf:
+                    log("No temporary addresses: nothing showed the device is plugged into a wired interface (listening "
+                        f"failed on {', '.join(sorted(deaf))}). Name its interface with -i to probe it anyway.")
+                else:
+                    log("No temporary addresses: every wired interface with link is a shared network, not a direct "
+                        "wire to the device. Plug the device in, then scan again.")
+        except KeyboardInterrupt:
+            clear_progress()
+            interrupted = True
+            log("\nstopped - showing what was found so far")
+            for tr in trunks:  # Ctrl+C while listening: what was heard live is still judged and listed
+                if tr.link.name not in judged:
+                    judge(tr)
+        finally:
+            sc.close()
+        sc.finish_notes()
+        enrich(inv, sc, opts, log, alias_result, active=False)
+        if opts.direct:
+            drop_strangers(inv, [tr.link.name for tr in trunks if tr.shared], all_ifaces, alias_result)
+        counters = counter_changes(counters_before, interface_counters(watched))
+        natives = {tr.link.name: tr.native() for tr in trunks if tr.native()}
+        assign_vlans(inv, all_ifaces, sc.vlan_map, natives)
+        place_wifi_ap(inv, trunks)
+
+        need_active = bool((opts.ports or opts.deep) and not opts.listen)
+        need_cred = bool(getattr(opts, "check_default_login", False) and not opts.listen and not opts.demo)
+        if (mgr and not interrupted and (need_active or need_cred)
+                and any(d.alias for d in inv.snapshot_devices())):
+            if hold_start(mgr, inv, log):
+                time.sleep(3.0 if IS_WINDOWS else 0.5)
+        if need_active and not interrupted:
+            enrich_active(inv, opts, log)
+
+        skipped = alias_result["skipped"] if alias_result else []
+        diag_args = (all_ifaces, scan_nets, opts, mgr.used if mgr else (), skipped, {i.name for i in ifaces},
+                     (alias_result or {}).get("probed", []))
+        diagnose(inv, *diag_args)
+
+        # Optional factory / saved-login probe (authorized internal diagnostic)
+        cred_probed = alias_cred_stats["probed"]
+        if need_cred and not interrupted:
+            try:
+                from opendisco import credprobe
+                log("Checking for default/saved logins...")
+
+                def _progress(d, success, done, total):
+                    try:
+                        refresh_factory_issue(d)
+                    except Exception:
+                        pass
+                    if success or done % 10 == 0 or done == total:
+                        log(f"  credential check {done}/{total}" + (" - hit" if success else ""))
+
+                call_stats = {}
+                credprobe.probe_inventory(
+                    inv, opts, log, STOP,
+                    on_progress=_progress,
+                    checked=getattr(opts, "cred_checked", None),
+                    targets=getattr(opts, "recheck_targets", None),
+                    device_filter=(lambda d: d.key not in probed_this_scan) if probed_this_scan else None,
+                    stats=call_stats,
+                )
+                cred_probed += call_stats.get("probed", 0)
+            except Exception as e:
+                log(f"Default login check failed: {e}")
     finally:
         if mgr:
             mgr.remove_all()
             atexit.unregister(mgr.remove_all)  # (a GUI scans many times: don't keep each manager until it quits)
-        sc.close()
-    sc.finish_notes()
-    enrich(inv, sc, opts, log, alias_result)
-    if opts.direct:
-        drop_strangers(inv, [tr.link.name for tr in trunks if tr.shared], all_ifaces, alias_result)
-    counters = counter_changes(counters_before, interface_counters(watched))
-    natives = {tr.link.name: tr.native() for tr in trunks if tr.native()}
-    assign_vlans(inv, all_ifaces, sc.vlan_map, natives)
-    place_wifi_ap(inv, trunks)
-    skipped = alias_result["skipped"] if alias_result else []
-    diag_args = (all_ifaces, scan_nets, opts, mgr.used if mgr else (), skipped, {i.name for i in ifaces},
-                 (alias_result or {}).get("probed", []))
-    diagnose(inv, *diag_args)
+        for sig, handler in prev_signals.items():
+            try:
+                signal.signal(sig, handler)
+            except (OSError, ValueError):
+                pass
+
     elapsed = time.monotonic() - t0
     devs = sorted_devices(inv)
     notes = render_notes(inv, sc, opts) + extra_notes + ethlink.local_notes(wired, link_media) + counter_notes(counters)
@@ -6404,32 +6405,9 @@ def run_scan(opts, log, progress=None, on_inventory=None):
                                "using the address it asks for, so giving this computer that address by hand reaches "
                                "the device.", network=net)) for net in skipped]
 
-    # Optional factory / saved-login probe (authorized internal diagnostic)
-    if getattr(opts, "check_default_login", False):
-        try:
-            from opendisco import credprobe
-            log("Checking for default/saved logins (max 3 attempts per device)...")
-
-            def _progress(d, success, done, total):
-                # Re-diagnose now and then so FACTORY-LOGIN flags appear live
-                if success or done % 5 == 0 or done == total:
-                    try:
-                        diagnose(inv, *diag_args)
-                    except Exception:
-                        pass
-                if success or done % 10 == 0:
-                    log(f"  credential check {done}/{total}" + (" - hit" if success else ""))
-
-            credprobe.probe_inventory(inv, opts, log, STOP, on_progress=_progress,
-                                      checked=getattr(opts, "cred_checked", None),
-                                      targets=getattr(opts, "recheck_targets", None))
-            # Re-diagnose so FACTORY-LOGIN flags are current
-            diagnose(inv, *diag_args)
-        except Exception as e:
-            log(f"Default login check failed: {e}")
-
     return ScanResult(opts, devs, notes, trunks, ifaces, links, base_targets, inv, mgr, elapsed, interrupted,
-                      counters, diag_args, probed=(alias_result or {}).get("probed", []))
+                      counters, diag_args, probed=(alias_result or {}).get("probed", []),
+                      cred_probed=cred_probed)
 
 
 def rescan_device(res: ScanResult, d: Device, log, seconds: float = 3.0):
@@ -6454,7 +6432,7 @@ def rescan_device(res: ScanResult, d: Device, log, seconds: float = 3.0):
     d = res.inv.find(mac=mac) or res.inv.find(ip=targets[0] if targets else None) or d  # it may have merged
     answered = d.ubnt_packets > before
     if d.ip:
-        check_ports([d], opts, log, res.inv.devices.values())
+        check_ports([d], opts, log, res.inv.snapshot_devices())
         if d.console or (d.ports and 443 in d.ports):
             d.api = probe_console_api(d.ip) or d.api
     if res.diag_args:
@@ -6493,7 +6471,7 @@ def main(argv=None) -> int:
         if elapsed is None:  # done: clear the line
             sys.stderr.write("\r" + " " * 60 + "\r")
         else:
-            n = sum(1 for d in inv.devices.values() if d.ubnt_packets)
+            n = sum(1 for d in inv.snapshot_devices() if d.ubnt_packets)
             sys.stderr.write(f"\r  {elapsed:4.1f}/{total:.0f}s  {n} heard via UBNT discovery ")
         sys.stderr.flush()
 

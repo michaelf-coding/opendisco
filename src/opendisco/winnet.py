@@ -20,6 +20,10 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 NPCAP_HELP = ("Packet capture needs Npcap: install it from npcap.com (Wireshark installs it too), keeping "
               "\"Restrict Npcap driver's access to Administrators only\" unticked")
 _ADAPTERS = {"at": 0.0, "rows": []}
+_ADAPTERS_LOCK = threading.Lock()
+_WPCAP_LOCK = threading.Lock()
+MAX_FRAMES = 200_000
+MAX_BYTES = 64 * 1024 * 1024
 
 
 def powershell_json(command: str) -> list:
@@ -41,22 +45,25 @@ def adapters(max_age: float = 10.0) -> list:
     """Physical network adapters, cached briefly (PowerShell takes a second to start):
     [{"name", "description", "guid", "mac", "up", "wireless", "speed"}]. name is the adapter's
     name in Windows (InterfaceAlias), which netsh and Npcap's device list key on."""
-    if time.monotonic() - _ADAPTERS["at"] > max_age:
-        rows = powershell_json("Get-NetAdapter -Physical | Select-Object Name,InterfaceDescription,InterfaceGuid,"
-                               "MacAddress,Status,PhysicalMediaType,NdisPhysicalMedium,LinkSpeed,FullDuplex")
-        out = []
-        for r in rows:
-            if not r.get("Name"):
-                continue
-            media = f"{r.get('PhysicalMediaType') or ''} {r.get('NdisPhysicalMedium') or ''}".lower()
-            out.append({"name": r["Name"], "description": r.get("InterfaceDescription") or "",
-                        "guid": r.get("InterfaceGuid") or "", "up": str(r.get("Status")) in ("Up", "1"),
-                        "mac": (r.get("MacAddress") or "").replace("-", ":").lower(),
-                        "wireless": "802.11" in media or "wireless" in media or str(r.get("NdisPhysicalMedium")) == "9",
-                        "speed": str(r.get("LinkSpeed") or ""),
-                        "duplex": "full-duplex" if r.get("FullDuplex") else ""})
-        _ADAPTERS.update(at=time.monotonic(), rows=out)
-    return _ADAPTERS["rows"]
+    with _ADAPTERS_LOCK:
+        if time.monotonic() - _ADAPTERS["at"] > max_age:
+            rows = powershell_json("Get-NetAdapter -Physical | Select-Object Name,InterfaceDescription,InterfaceGuid,"
+                                   "MacAddress,Status,PhysicalMediaType,NdisPhysicalMedium,LinkSpeed,FullDuplex")
+            out = []
+            for r in rows:
+                if not r.get("Name"):
+                    continue
+                media = f"{r.get('PhysicalMediaType') or ''} {r.get('NdisPhysicalMedium') or ''}".lower()
+                duplex = ("full-duplex" if r.get("FullDuplex") is True
+                          else "half-duplex" if r.get("FullDuplex") is False else "")
+                out.append({"name": r["Name"], "description": r.get("InterfaceDescription") or "",
+                            "guid": r.get("InterfaceGuid") or "", "up": str(r.get("Status")) in ("Up", "1"),
+                            "mac": (r.get("MacAddress") or "").replace("-", ":").lower(),
+                            "wireless": "802.11" in media or "wireless" in media or str(r.get("NdisPhysicalMedium")) == "9",
+                            "speed": str(r.get("LinkSpeed") or ""),
+                            "duplex": duplex})
+            _ADAPTERS.update(at=time.monotonic(), rows=out)
+        return list(_ADAPTERS["rows"])
 
 
 def ipv4_addresses() -> list:
@@ -78,10 +85,14 @@ def install_npcap() -> str:
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "get-npcap.ps1")
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
-                           capture_output=True, text=True, errors="replace", creationflags=CREATE_NO_WINDOW)
+                           capture_output=True, text=True, errors="replace", timeout=600,
+                           creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return "Npcap installation timed out"
     except OSError as e:
         return str(e)
-    _WPCAP = None  # look again
+    with _WPCAP_LOCK:
+        _WPCAP = None  # look again
     if npcap() is not None:
         return ""
     lines = [l for l in (r.stderr or r.stdout).splitlines() if l.strip()]
@@ -128,28 +139,29 @@ _WPCAP = None
 def npcap():
     """Npcap's wpcap.dll, or None when Npcap isn't installed."""
     global _WPCAP
-    if _WPCAP is None:
-        folder = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "Npcap")
-        try:
-            os.add_dll_directory(folder)  # wpcap.dll loads Packet.dll from beside it
-            lib = ctypes.CDLL(os.path.join(folder, "wpcap.dll"))
-        except (OSError, AttributeError):
-            _WPCAP = False
-            return None
-        lib.pcap_open_live.restype = ctypes.c_void_p
-        lib.pcap_open_live.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
-        lib.pcap_compile.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BpfProgram), ctypes.c_char_p, ctypes.c_int,
-                                     ctypes.c_uint32]
-        lib.pcap_setfilter.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BpfProgram)]
-        lib.pcap_freecode.argtypes = [ctypes.POINTER(_BpfProgram)]
-        lib.pcap_next_ex.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_PcapHeader)),
-                                     ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte))]
-        lib.pcap_datalink.argtypes = [ctypes.c_void_p]
-        lib.pcap_geterr.restype = ctypes.c_char_p
-        lib.pcap_geterr.argtypes = [ctypes.c_void_p]
-        lib.pcap_close.argtypes = [ctypes.c_void_p]
-        _WPCAP = lib
-    return _WPCAP or None
+    with _WPCAP_LOCK:
+        if _WPCAP is None:
+            folder = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "Npcap")
+            try:
+                os.add_dll_directory(folder)  # wpcap.dll loads Packet.dll from beside it
+                lib = ctypes.CDLL(os.path.join(folder, "wpcap.dll"))
+            except (OSError, AttributeError):
+                _WPCAP = False
+                return None
+            lib.pcap_open_live.restype = ctypes.c_void_p
+            lib.pcap_open_live.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
+            lib.pcap_compile.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BpfProgram), ctypes.c_char_p, ctypes.c_int,
+                                         ctypes.c_uint32]
+            lib.pcap_setfilter.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BpfProgram)]
+            lib.pcap_freecode.argtypes = [ctypes.POINTER(_BpfProgram)]
+            lib.pcap_next_ex.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_PcapHeader)),
+                                         ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte))]
+            lib.pcap_datalink.argtypes = [ctypes.c_void_p]
+            lib.pcap_geterr.restype = ctypes.c_char_p
+            lib.pcap_geterr.argtypes = [ctypes.c_void_p]
+            lib.pcap_close.argtypes = [ctypes.c_void_p]
+            _WPCAP = lib
+        return _WPCAP or None
 
 
 def npcap_device(name: str) -> str | None:
@@ -165,12 +177,14 @@ def capture(names, seconds: float, on_frames=None, stop=None, snaplen: int = 160
     lib = npcap()
     if lib is None:
         return {name: ([], NPCAP_HELP) for name in names}
+    names = list(names)
+    devices = {name: npcap_device(name) for name in names}
     state = {name: {"frames": [], "new": [], "err": "", "lock": threading.Lock()} for name in names}
     done = threading.Event()
 
     def reader(name: str) -> None:
         s = state[name]
-        device = npcap_device(name)
+        device = devices.get(name)
         if not device:
             s["err"] = "no such adapter"
             return
@@ -186,15 +200,27 @@ def capture(names, seconds: float, on_frames=None, stop=None, snaplen: int = 160
                 s["err"] = "not an Ethernet adapter"
                 return
             program = _BpfProgram()
-            if lib.pcap_compile(handle, ctypes.byref(program), b"ether multicast", 1, 0xFFFFFFFF) == 0:
-                lib.pcap_setfilter(handle, ctypes.byref(program))
+            if lib.pcap_compile(handle, ctypes.byref(program), b"ether multicast", 1, 0xFFFFFFFF) != 0:
+                s["err"] = (lib.pcap_geterr(handle) or b"").decode(errors="replace") or "couldn't compile capture filter"
+                return
+            try:
+                if lib.pcap_setfilter(handle, ctypes.byref(program)) != 0:
+                    s["err"] = (lib.pcap_geterr(handle) or b"").decode(errors="replace") or "couldn't set capture filter"
+                    return
+            finally:
                 lib.pcap_freecode(ctypes.byref(program))
             header = ctypes.POINTER(_PcapHeader)()
             data = ctypes.POINTER(ctypes.c_ubyte)()
+            n_frames, n_bytes = 0, 0
             while not done.is_set():
                 rc = lib.pcap_next_ex(handle, ctypes.byref(header), ctypes.byref(data))
                 if rc == 1:
-                    frame = ctypes.string_at(data, header.contents.caplen)
+                    caplen = header.contents.caplen
+                    if n_frames >= MAX_FRAMES or n_bytes + caplen > MAX_BYTES:
+                        break
+                    frame = ctypes.string_at(data, caplen)
+                    n_frames += 1
+                    n_bytes += caplen
                     with s["lock"]:
                         s["new"].append(frame)
                 elif rc < 0:  # 0 is just the 250 ms timeout
