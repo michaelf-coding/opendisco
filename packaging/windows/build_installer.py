@@ -111,7 +111,8 @@ def main() -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     setup = out / f"OpenDisco-{version}-windows-x64-setup.exe"  # 64-bit Python; Windows on ARM emulates it
-    numeric = ".".join((version.split(".") + ["0"] * 4)[:4])
+    base_ver = version.split("-", 1)[0]
+    numeric = ".".join((base_ver.split(".") + ["0"] * 4)[:4])
     subprocess.run([makensis, "-V2", "-NOCD", f"-DVERSION={version}", f"-DVERSION_NUMERIC={numeric}",
                     f"-DSTAGE={stage}", f"-DOUTFILE={setup}",
                     f"-DICON={stage / 'app' / 'opendisco' / 'resources' / 'icon.ico'}",

@@ -23,6 +23,7 @@ import binascii
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from opendisco import __version__
@@ -92,17 +93,24 @@ def _write(path: Path, key: str, version: str) -> None:
             folder.chmod(0o700)
         except OSError:
             pass
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    data = f"{key}\n{version}\n".encode("ascii")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=folder)
+    tmp = Path(tmp_name)
     try:
-        os.write(fd, f"{key}\n{version}\n".encode("ascii"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
-    if sys.platform != "win32":
-        os.chmod(path, 0o600)
+        try:
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if sys.platform != "win32":
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def bundled():

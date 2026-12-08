@@ -20,6 +20,7 @@ the update_source setting: https only, with no user name, password, query or fra
 source set that way is asked alone, without GitHub.
 """
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -41,7 +42,10 @@ from opendisco import __version__, core, signing, tls, updatekey
 from opendisco.i18n import _, tr
 
 DEFAULT_SOURCE = "https://git.nekohosting.moe/updates/opendisco"
-SUMS, SIGNATURE = "SHA256SUMS", "SHA256SUMS.sig"
+SUMS, SIGNATURE, MANIFEST = "SHA256SUMS", "SHA256SUMS.sig", "RELEASE.json"
+TARBALL_MANIFEST = ".opendisco-manifest"
+_TARBALL_SHIPPED = frozenset({"src", "opendisco", "install-desktop-entry.sh", "README-LINUX.md",
+                              "LICENSE", "NOTICE", TARBALL_MANIFEST})
 GITHUB_REPO = "michaelf-coding/opendisco"  # the public repository, asked beside the update server
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
 GITHUB_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
@@ -132,7 +136,10 @@ def source(url: str = "") -> str:
         raise bad from None
     if not parts.hostname or parts.query or parts.fragment or "?" in text or "#" in text:
         raise bad
-    netloc = parts.hostname.lower() + (f":{port}" if port else "")
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host + (f":{port}" if port else "")
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
 
 
@@ -295,28 +302,49 @@ def latest_github(timeout: float = 10, prereleases: bool = False) -> Release:
 
 def find(key, url: str = "", timeout: float = 10, prereleases: bool = False, log=None) -> Release:
     """The newest release of two sources: the update server (with the key) and GitHub (without
-    it), both asked every time. A newer release's signature is checked here already
-    (verify_sums()), so a source whose SHA256SUMS isn't signed with the release key counts as
-    failed. The higher version wins; on a tie, the update server's. When both fail, the update
-    server's error is raised. Another update source (url, OPENDISCO_UPDATE_URL) is asked alone.
+    it), both asked concurrently every time. A newer release's signature and version binding are
+    checked here already (verify_sums()), so a source whose SHA256SUMS isn't signed with the
+    release key or doesn't match the release counts as failed. The higher version wins; on a tie,
+    the update server's. When both fail, the update server's error is raised. Another update source
+    (url, OPENDISCO_UPDATE_URL) is asked alone (and verified the same way when newer).
     log(text) gets what each source said (never the key)."""
     log = log or (lambda text: None)
     base = source(url)
     if base != DEFAULT_SOURCE:
-        return latest(key, base, timeout, prereleases)
-    found, errors = [], []
-    for name, ask, sent in ((base, lambda: latest(key, base, timeout, prereleases), key),
-                            (f"GitHub ({GITHUB_REPO})", lambda: latest_github(timeout, prereleases), None)):
+        try:
+            release = latest(key, base, timeout, prereleases)
+            if release.newer:
+                verify_sums(release, key, timeout)
+        except UpdateError as e:
+            log(f"Update check: {base} failed ({e}).")
+            raise
+        log(f"Update check: {base} has OpenDisco {release.version}.")
+        return release
+    sources = (
+        (base, lambda: latest(key, base, timeout, prereleases), key),
+        (f"GitHub ({GITHUB_REPO})", lambda: latest_github(timeout, prereleases), None),
+    )
+
+    def _query(name, ask, sent):
         try:
             release = ask()
             if release.newer:
                 verify_sums(release, sent, timeout)
         except UpdateError as e:
-            log(f"Update check: {name} failed ({e}).")
-            errors.append(e)
-            continue
-        log(f"Update check: {name} has OpenDisco {release.version}.")
-        found.append(release)
+            return None, e, f"Update check: {name} failed ({e})."
+        return release, None, f"Update check: {name} has OpenDisco {release.version}."
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(_query, name, ask, sent) for name, ask, sent in sources]
+        results = [future.result() for future in futures]
+
+    found, errors = [], []
+    for release, err, msg in results:
+        log(msg)
+        if err is not None:
+            errors.append(err)
+        else:
+            found.append(release)
     if not found:
         raise errors[0]
     return max(found, key=lambda r: version_key(r.version))  # max() keeps the first on a tie
@@ -339,9 +367,27 @@ def parse_sums(text: bytes) -> dict:
     return sums
 
 
+_ASSET_PLATFORM_RE = re.compile(
+    r"^(?:macos|windows|linux|android|ios|ubuntu|debian|fedora|rhel|centos|rocky|alma|opensuse|arch|[a-z]+-\d)(?:[.-]|$)"
+)
+_PRERELEASE_SEG_RE = re.compile(r"^(?:rc|alpha|beta|pre|dev|a|b|preview|nightly|snapshot)(?:[.\d-]|$)", re.I)
+
+
+def _asset_matches_version(name: str, version: str) -> bool:
+    """Whether an OpenDisco-* installer filename belongs strictly to version (blocking prerelease prefix collisions)."""
+    prefix = f"OpenDisco-{version}-"
+    if not name.startswith(prefix):
+        return False
+    tail = name[len(prefix):]
+    if not tail or _PRERELEASE_SEG_RE.match(tail):
+        return False
+    return bool(_ASSET_PLATFORM_RE.match(tail))
+
+
 def verify_sums(release: Release, key, timeout: float = 30) -> dict:
     """Download the release's SHA256SUMS and SHA256SUMS.sig (from wherever it came from), check
-    the signature against OpenDisco's release key, and keep the list in release.sums."""
+    the signature against OpenDisco's release key, bind it to this exact release (installer
+    filenames and RELEASE.json when present), and keep the list in release.sums."""
     github = release.origin == "github"
     sums = _small(f"{release.base}/{SUMS}", key, timeout, SUMS, github=github)
     raw = _small(f"{release.base}/{SIGNATURE}", key, timeout, SIGNATURE, 1024, github=github)
@@ -353,7 +399,29 @@ def verify_sums(release: Release, key, timeout: float = 30) -> dict:
     if not public or not signing.verify(public, sums, signature):
         raise UpdateError(_("the release's SHA256SUMS isn't signed with OpenDisco's release key, so nothing "
                             "was installed"))
-    release.sums = parse_sums(sums)
+    parsed = parse_sums(sums)
+    app_files = [name for name in parsed if name.startswith("OpenDisco-")]
+    if not app_files or not all(_asset_matches_version(name, release.version) for name in app_files):
+        raise UpdateError(tr("the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed",
+                             version=release.version))
+    if MANIFEST in parsed:
+        meta_bytes = _small(f"{release.base}/{MANIFEST}", key, timeout, MANIFEST, 4096, github=github)
+        if hashlib.sha256(meta_bytes).hexdigest() != parsed[MANIFEST]:
+            raise UpdateError(tr("{file} doesn't match the release's signed SHA256SUMS, so nothing was installed",
+                                 file=MANIFEST))
+        try:
+            meta = json.loads(meta_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise UpdateError(tr("the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed",
+                                 version=release.version)) from None
+        if (not isinstance(meta, dict)
+                or ("format" in meta and (type(meta.get("format")) is not int or meta.get("format") != 1))
+                or not release.tag
+                or meta.get("version") != release.version
+                or meta.get("tag") != release.tag):
+            raise UpdateError(tr("the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed",
+                                 version=release.version))
+    release.sums = parsed
     return release.sums
 
 
@@ -463,8 +531,51 @@ def asset_names(version: str, kind: str) -> list:
             "android": [f"OpenDisco-{version}-android.apk"]}.get(kind, [])
 
 
+def _os_release_info(path: Path = Path("/etc/os-release")) -> tuple:
+    """(distro_id, '<id>-<version_id>') from /etc/os-release (lowercased), or ('', '')."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return "", ""
+    info = {}
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        info[k.strip()] = v
+    distro = info.get("ID", "").strip().lower()
+    ver = info.get("VERSION_ID", "").strip().lower()
+    return distro, (f"{distro}-{ver}" if distro and ver else distro)
+
+
+def _natural_key(text: str) -> tuple:
+    return tuple((1, int(p), "") if p.isdigit() else (0, 0, p) for p in re.split(r"(\d+)", text.lower()) if p)
+
+
 def pick_asset(release: Release, kind: str):
-    return next((release.assets[name] for name in asset_names(release.version, kind) if name in release.assets), None)
+    exact = next((release.assets[name] for name in asset_names(release.version, kind) if name in release.assets), None)
+    if exact is not None or kind not in ("deb", "rpm"):
+        return exact
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    arch = ("arm64" if arm else "amd64") if kind == "deb" else ("aarch64" if arm else "x86_64")
+    prefix, suffix = f"OpenDisco-{release.version}-", f"-{arch}.{kind}"
+    candidates = [(name[len(prefix):-len(suffix)], asset) for name, asset in release.assets.items()
+                  if name.startswith(prefix) and name.endswith(suffix) and len(name) > len(prefix) + len(suffix)]
+    if not candidates:
+        return None
+    os_id, os_slug = _os_release_info()
+
+    def rank(item):
+        slug = item[0].lower()
+        return (bool(os_slug and slug == os_slug),
+                bool(os_id and (slug == os_id or slug.startswith(os_id + "-"))),
+                _natural_key(slug))
+
+    return max(candidates, key=rank)[1]
 
 
 def cannot_update(kind: str, target) -> str:
@@ -672,12 +783,26 @@ def install_tarball(archive: Path, folder: Path, version: str, log) -> None:
         if not found or found[1] != version:
             raise UpdateError(tr("{file} holds OpenDisco {found}, not {version}", file=archive.name,
                                  found=found[1] if found else "?", version=version))
+        shipped = None
+        try:
+            lines = [line.strip() for line in (folder / TARBALL_MANIFEST).read_text(encoding="utf-8").splitlines()
+                     if line.strip()]
+            if lines:
+                shipped = set(lines) | {TARBALL_MANIFEST}
+        except (OSError, UnicodeDecodeError):
+            pass
+        if shipped is None:
+            shipped = set(_TARBALL_SHIPPED)
         for item in folder.iterdir():
-            if not (new / item.name).exists():
-                if item.is_dir() and not item.is_symlink():
-                    shutil.copytree(item, new / item.name, symlinks=True)
-                else:
-                    shutil.copy2(item, new / item.name, follow_symlinks=False)
+            if item.name in shipped:
+                continue
+            dest = new / item.name
+            if dest.exists() or dest.is_symlink():
+                continue
+            if item.is_dir() and not item.is_symlink():
+                shutil.copytree(item, dest, symlinks=True)
+            else:
+                shutil.copy2(item, dest, follow_symlinks=False)
         try:
             folder.rename(old)
         except OSError as e:
@@ -685,7 +810,10 @@ def install_tarball(archive: Path, folder: Path, version: str, log) -> None:
         try:
             new.rename(folder)
         except OSError as e:
-            old.rename(folder)
+            try:
+                old.rename(folder)
+            except OSError as rb:
+                log(f"rollback failed: {rb}")
             raise UpdateError(tr("putting the new version in {path} failed ({error})", path=folder,
                                  error=e.strerror)) from e
         shutil.rmtree(old, ignore_errors=True)
@@ -740,6 +868,8 @@ def relaunch_command(kind: str, target) -> list:
 def relaunch_after_exit(argv: list) -> None:
     """Run argv once this process has quit. Started any sooner, the new copy would hand over to
     this one and stop: macOS and GTK keep one copy of an app running."""
-    subprocess.Popen(["/bin/sh", "-c", 'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$@"',
+    subprocess.Popen(["/bin/sh", "-c",
+                      'i=0; while kill -0 "$0" 2>/dev/null && [ "$i" -lt 300 ]; do '
+                      'sleep 0.2 2>/dev/null || sleep 1; i=$((i+1)); done; exec "$@"',
                       str(os.getpid()), *argv], start_new_session=True, close_fds=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

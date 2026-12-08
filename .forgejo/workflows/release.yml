@@ -7,7 +7,7 @@ name: Release
 #      or secrets.OPENDISCO_RELEASE_KEY)
 #      (a PKCS#8 PEM Ed25519 private key)
 #   4. check the signature with the committed public key (OpenDisco's own check and openssl)
-#   5. upload update-key, SHA256SUMS and SHA256SUMS.sig to the draft
+#   5. upload update-key, RELEASE.json, SHA256SUMS and SHA256SUMS.sig to the draft
 # It refuses a release that's published already. Publishing stays a step done by hand, after it.
 on:
   workflow_dispatch:
@@ -37,11 +37,11 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "error: $TAG isn't a version tag such as v1.8.0" >&2; exit 1 ;;
           esac
-      - uses: https://github.com/actions/checkout@v7
-      - uses: https://github.com/actions/setup-python@v7
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
-      - run: pip install cryptography
+      - run: pip install cryptography==47.0.0
       - name: which installers are missing (a report; it doesn't stop the signing)
         continue-on-error: true
         run: python packaging/forgejo_release.py missing "$TAG"
@@ -78,7 +78,11 @@ jobs:
             echo "error: neither OPENDISCO_RELEASE_SIGNING_KEY nor OPENDISCO_RELEASE_KEY is set" >&2; exit 1
           fi
           unset KEY_SIGNING KEY_SHORT
-          python packaging/sign_release.py release
+          while IFS= read -r line; do
+            line=${line%$'\r'}
+            [ -n "$line" ] && echo "::add-mask::$line"
+          done <<< "$OPENDISCO_RELEASE_SIGNING_KEY"
+          python packaging/sign_release.py --tag "$TAG" release
       - name: check with openssl, as the Git Box does
         run: |
           base64 -d release/SHA256SUMS.sig > /tmp/SHA256SUMS.sig.raw

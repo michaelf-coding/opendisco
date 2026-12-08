@@ -16,10 +16,15 @@ are signature-checked the same way.
    `prerelease`, `published_at`, `html_url`, `notes`, `assets: [{name, size}]`). It picks the
    newest version, skipping pre-releases unless `"update_prereleases": true` is in settings.json.
    Versions are `X.Y.Z`, and a pre-release such as `1.8.0-rc.1` sorts before `1.8.0`.
-2. When you choose Update, it downloads `<tag>/SHA256SUMS` and `<tag>/SHA256SUMS.sig` and checks
-   the signature with the release public key built into the app
-   (`src/opendisco/resources/release-signing.pub`). It refuses the release if the signature doesn't
-   match.
+2. When you choose Update (and already during the check when a release is newer), it downloads
+   `<tag>/SHA256SUMS` and `<tag>/SHA256SUMS.sig` and checks the signature with the release public
+   key built into the app (`src/opendisco/resources/release-signing.pub`). It also binds
+   `SHA256SUMS` to that exact release so a signed `SHA256SUMS` from an older version can't be
+   replayed onto a higher version tag: every `OpenDisco-*` file listed in `SHA256SUMS` must match
+   `OpenDisco-<version>-*`, and whenever `RELEASE.json` is listed in `SHA256SUMS`, the app
+   downloads `<tag>/RELEASE.json`, checks its SHA-256 against `SHA256SUMS`, and requires its
+   `version` and `tag` fields to match the release being checked. It refuses the release if the
+   signature or version binding doesn't match.
 3. It downloads this platform's installer (the same files as before: `.dmg`, `setup.exe`, `.deb`,
    `.rpm`, `.tar.gz`, `.AppImage` or `.apk`) and checks its SHA-256 against the signed
    `SHA256SUMS`. A file that is missing from that list, doesn't match it, or is larger than the
@@ -36,29 +41,33 @@ the other small files to 64 KB.
 
 ### GitHub
 
-Each check asks both the Git Box and GitHub
+Each check asks both the Git Box and GitHub concurrently
 (`https://api.github.com/repos/michaelf-coding/opendisco/releases/latest`, or the release list when
 pre-releases are on), each with its own timeout. The app offers the higher version of the two; on
 the same version, the Git Box's. A source is left out when it fails: no key built in (Git Box
 only: a dev or test build), a refused key, no answer or a timeout, any other error status, an
 unreadable release list, or a newer release whose `SHA256SUMS` isn't signed with the release key
-(the check already looks at the signature when a release is newer). So when the newer of the two
-fails its signature, the other one's release is offered if it is newer than this copy. There's
-"no update" only when neither has anything newer. When both fail, the Git Box's error is shown.
-The Log says what each source had.
+or doesn't match that release's version and `RELEASE.json` (the check already verifies the
+signature and version binding when a release is newer). So when the newer of the two fails its
+signature or version check, the other one's release is offered if it is newer than this copy.
+There's "no update" only when neither has anything newer. When both fail, the Git Box's error is
+shown. The Log says what each source had.
 
 - GitHub is **never sent the update key**: only `User-Agent` (and `Accept` on the API).
-- A GitHub release is checked exactly like a Git Box one: `SHA256SUMS` and `SHA256SUMS.sig` are
-  downloaded from the release's files, the signature is checked against the bundled release key,
-  and the installer against `SHA256SUMS`. Nothing unverified is installed.
+- A GitHub release is checked exactly like a Git Box one: `SHA256SUMS`, `SHA256SUMS.sig`, and
+  `RELEASE.json` (when listed in `SHA256SUMS`) are downloaded from the release's files, the
+  signature and version binding are checked against the bundled release key, and the installer
+  against `SHA256SUMS`. Nothing unverified is installed.
 - Downloads come from `https://github.com/michaelf-coding/opendisco/releases/download/<tag>/<file>`.
   Redirects are followed to `objects.githubusercontent.com` and
   `release-assets.githubusercontent.com` only, over https; any other host is refused, as before.
-- With a custom update source (`update_source`, `OPENDISCO_UPDATE_URL`), only that source is asked.
+- With a custom update source (`update_source`, `OPENDISCO_UPDATE_URL`), only that source is asked,
+  and its newer releases go through the same signature and version-binding check during the check.
 
-**Each GitHub release must have `SHA256SUMS` and `SHA256SUMS.sig` attached**, the same files the
-Release workflow made for the Forgejo release, next to the same installers. Without them, the
-app passes over the GitHub release. Don't attach
+**Each GitHub release must have `RELEASE.json`, `SHA256SUMS` and `SHA256SUMS.sig` attached**, the
+same files the Release workflow made for the Forgejo release, next to the same installers. Without
+them, the app passes over the GitHub release (older releases signed before `RELEASE.json` are
+still verified via their version-bound `OpenDisco-<version>-*` filenames). Don't attach
 `update-key` to the public release: the app does without it there (the install keeps its key, and
 picks up a new one the next time it updates from the Git Box).
 
@@ -144,24 +153,27 @@ Release workflow signs the whole set at the end.
 5. **Run the Release workflow** (Actions → Release → Run workflow, tag `vX.Y.Z`). It first lists
    the installers the draft still lacks, and who builds each (a warning, not a stop). It then downloads the
    draft's files (with the `OPENDISCO_RELEASE_READ_TOKEN` secret), adds `update-key` from the
-   `OPENDISCO_UPDATE_KEY` secret, writes and signs `SHA256SUMS` with the `OPENDISCO_RELEASE_SIGNING_KEY` secret, checks the signature with the
-   committed public key (and with openssl), and uploads `update-key`, `SHA256SUMS` and
-   `SHA256SUMS.sig` to the draft. It refuses a release that is already published. If a file is
+   `OPENDISCO_UPDATE_KEY` secret, runs `sign_release.py --tag vX.Y.Z` to write `RELEASE.json` and
+   sign `SHA256SUMS` with the `OPENDISCO_RELEASE_SIGNING_KEY` secret, checks the signature with the
+   committed public key (and with openssl), and uploads `update-key`, `RELEASE.json`, `SHA256SUMS`
+   and `SHA256SUMS.sig` to the draft. It refuses a release that is already published. If a file is
    replaced after signing, run it again.
 6. **Publish the release.** Within 5 minutes, the Git Box's sync checks the signature and puts the
    release on the update server.
 7. **GitHub:** push main and the tag to `michaelf-coding/opendisco` (public; the account had
    another name until 2026-12-02 and its old address redirects there, so never make a repository
-   named opendisco under that old name), and publish the same tag there with the same installers plus `SHA256SUMS` and `SHA256SUMS.sig` from the signed
-   Forgejo release (not `update-key`, and no secret). Without both files, the app passes over the
-   GitHub release. The Forgejo repository stays private. Signing keys are kept as Forgejo
-   secrets only, never on GitHub.
+   named opendisco under that old name), and publish the same tag there with the same installers
+   plus `RELEASE.json`, `SHA256SUMS` and `SHA256SUMS.sig` from the signed Forgejo release (not
+   `update-key`, and no secret). Without those files, the app passes over the GitHub release. The
+   Forgejo repository stays private. Signing keys are kept as Forgejo secrets only, never on
+   GitHub.
 
 A signed release holds the installers, plus:
 
 | File | What it is |
 | --- | --- |
 | `update-key` | The update key that installs switch to after updating (one line, base64url) |
+| `RELEASE.json` | Release manifest (`format`, `version`, `tag`, `signed_at`), hashed in `SHA256SUMS` to bind the signature to this exact release |
 | `SHA256SUMS` | `<sha256 hex>  <file name>`, one line per file (sha256sum's format), sorted, covering every file except itself and `.sig` |
 | `SHA256SUMS.sig` | The Ed25519 signature of `SHA256SUMS`'s exact bytes, as base64 on one line |
 

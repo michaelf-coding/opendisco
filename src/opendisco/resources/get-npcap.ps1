@@ -3,12 +3,12 @@
 # official installer from npcap.com, checks that it's signed by Npcap's publisher and no one else,
 # and starts it (Windows asks for permission first). Npcap's free license covers 5 computers.
 $ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 # Npcap's publisher, the Nmap Project's company: the name (CN) and the organization (O) on the
 # certificate its installers are signed with, which the certificate authority checked. Each must
 # be exactly this, in this case: a company whose name only contains it isn't it.
 $Publisher = 'Nmap Software LLC'
-$page = Invoke-WebRequest -UseBasicParsing -Uri 'https://npcap.com/'
+$page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://npcap.com/'
 $name = ([regex]'dist/(npcap-[0-9.]+\.exe)').Match($page.Content).Groups[1].Value
 if (-not $name) { throw "Couldn't find the Npcap installer on npcap.com" }
 # A folder made for this download and removed after it: only the file checked here can be run
@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Path $folder | Out-Null
 try {
     $file = Join-Path $folder $name
     Write-Output "Downloading $name from npcap.com..."
-    Invoke-WebRequest -UseBasicParsing -Uri "https://npcap.com/dist/$name" -OutFile $file
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "https://npcap.com/dist/$name" -OutFile $file
     $sig = Get-AuthenticodeSignature -FilePath $file
     $cert = $sig.SignerCertificate
     if ($sig.Status -ne 'Valid' -or -not $cert) {

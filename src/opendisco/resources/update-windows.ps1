@@ -5,7 +5,9 @@
 param([int]$AppPid, [string]$Setup, [string]$Dir, [string]$Log)
 $ErrorActionPreference = 'Stop'
 function Say($text) { Add-Content -Encoding UTF8 -Path $Log -Value "$(Get-Date -Format 'HH:mm:ss')  $text" }
+$Dir = $Dir.TrimEnd('\')
 $parts = 'python', 'app'
+$alreadyRunning = $false
 
 try {
     Say "Waiting for OpenDisco (process $AppPid) to quit"
@@ -14,7 +16,10 @@ try {
     $deadline = (Get-Date).AddSeconds(30)
     while (Get-Process -ErrorAction SilentlyContinue |
            Where-Object { $_.Path -and $_.Path.StartsWith("$Dir\", [StringComparison]::OrdinalIgnoreCase) }) {
-        if ((Get-Date) -gt $deadline) { throw 'OpenDisco is still running in another window: close it and update again' }
+        if ((Get-Date) -gt $deadline) {
+            $alreadyRunning = $true
+            throw 'OpenDisco is still running in another window: close it and update again'
+        }
         Start-Sleep -Milliseconds 500
     }
     $backup = Join-Path (Split-Path -Parent $Setup) 'previous'
@@ -40,4 +45,6 @@ try {
 } catch {
     Say "Failed: $_"
 }
-Start-Process -FilePath "$Dir\python\pythonw.exe" -ArgumentList '-m', 'opendisco' -WorkingDirectory $Dir
+if (-not $alreadyRunning) {
+    Start-Process -FilePath "$Dir\python\pythonw.exe" -ArgumentList '-m', 'opendisco' -WorkingDirectory $Dir
+}

@@ -2,9 +2,11 @@
 """Sign a release: write SHA256SUMS over every file in a folder, and SHA256SUMS.sig, the Ed25519
 signature of SHA256SUMS's exact bytes with OpenDisco's release key (docs/UPDATES.md).
 
-    OPENDISCO_RELEASE_SIGNING_KEY=... python3 packaging/sign_release.py FOLDER
+    OPENDISCO_RELEASE_SIGNING_KEY=... python3 packaging/sign_release.py --tag vX.Y.Z FOLDER
     python3 packaging/sign_release.py --verify FOLDER      # check a signed folder, no key needed
 
+- RELEASE.json (written when --tag is passed): release manifest (format, version, tag, signed_at),
+  validated against OpenDisco-<version>-* installers and hashed inside SHA256SUMS.
 - SHA256SUMS: one "<sha256 hex>  <file name>" line per file (sha256sum's format), sorted by name,
   over every file in FOLDER except SHA256SUMS and SHA256SUMS.sig. update-key must be among them.
 - SHA256SUMS.sig: the raw 64-byte signature, base64 on one line.
@@ -21,8 +23,11 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from datetime import datetime, timezone
 import hashlib
+import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -30,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from opendisco import signing, updatekey  # noqa: E402
 
-SUMS, SIGNATURE = "SHA256SUMS", "SHA256SUMS.sig"
+SUMS, SIGNATURE, MANIFEST = "SHA256SUMS", "SHA256SUMS.sig", "RELEASE.json"
 
 
 def files(folder: Path) -> list:
@@ -44,6 +49,62 @@ def files(folder: Path) -> list:
     if not updatekey.valid((folder / updatekey.NAME).read_text(encoding="ascii").strip()):
         sys.exit(f"error: {updatekey.NAME} isn't an update key")
     return found
+
+
+_ASSET_PLATFORM_RE = re.compile(
+    r"^(?:macos|windows|linux|android|ios|ubuntu|debian|fedora|rhel|centos|rocky|alma|opensuse|arch|[a-z]+-\d)(?:[.-]|$)"
+)
+_PRERELEASE_SEG_RE = re.compile(r"^(?:rc|alpha|beta|pre|dev|a|b|preview|nightly|snapshot)(?:[.\d-]|$)", re.I)
+
+
+def _asset_matches_version(name: str, version: str) -> bool:
+    prefix = f"OpenDisco-{version}-"
+    if not name.startswith(prefix):
+        return False
+    tail = name[len(prefix):]
+    if not tail or _PRERELEASE_SEG_RE.match(tail):
+        return False
+    return bool(_ASSET_PLATFORM_RE.match(tail))
+
+
+def _check_release_versions(folder: Path, version: str | None = None) -> None:
+    app_files = sorted(p.name for p in folder.iterdir() if p.is_file() and p.name.startswith("OpenDisco-"))
+    if version is not None:
+        for name in app_files:
+            if not _asset_matches_version(name, version):
+                sys.exit(f"error: {name} doesn't match release version {version} (expected OpenDisco-{version}-*)")
+        return
+    versions = set()
+    for name in app_files:
+        m = (re.match(
+            r"^OpenDisco-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)*?)-"
+            r"(?:macos|windows|linux|android|ios|ubuntu|debian|fedora|rhel|centos|rocky|alma|opensuse|arch|[a-z]+-\d)",
+            name,
+        ) or re.match(r"^OpenDisco-(\d+\.\d+\.\d+)-", name))
+        if m:
+            versions.add(m.group(1))
+    if len(versions) > 1:
+        sys.exit(f"error: {folder} mixes OpenDisco versions: {', '.join(sorted(versions))}")
+
+
+def _validate_manifest(folder: Path, listed: dict, expected_tag: str | None = None) -> None:
+    try:
+        meta = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        sys.exit(f"error: {MANIFEST} can't be read: {e}")
+    if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta.get("format") != 1:
+        sys.exit(f"error: {MANIFEST} must be a JSON object with format == 1")
+    version = meta.get("version")
+    tag = meta.get("tag")
+    if not isinstance(version, str) or not version.strip() or not isinstance(tag, str) or not tag.strip():
+        sys.exit(f"error: {MANIFEST} is missing a non-empty version or tag")
+    if tag.lstrip("v") != version:
+        sys.exit(f"error: {MANIFEST} tag {tag!r} doesn't match version {version!r}")
+    if expected_tag is not None and (tag != expected_tag or version != expected_tag.lstrip("v")):
+        sys.exit(f"error: {MANIFEST} describes {tag!r} ({version!r}), not {expected_tag!r}")
+    for name in sorted(listed):
+        if name.startswith("OpenDisco-") and not _asset_matches_version(name, version):
+            sys.exit(f"error: {name} doesn't match {MANIFEST} version {version}")
 
 
 def sha256(path: Path) -> str:
@@ -72,7 +133,7 @@ def private_key(text: str):
     return Ed25519PrivateKey.from_private_bytes(seed)
 
 
-def verify(folder: Path) -> None:
+def verify(folder: Path, tag: str | None = None) -> None:
     public = signing.public_key()
     sums = (folder / SUMS).read_bytes()
     signature = base64.b64decode((folder / SIGNATURE).read_text(encoding="ascii").strip(), validate=True)
@@ -88,6 +149,13 @@ def verify(folder: Path) -> None:
     for name, digest in listed.items():
         if sha256(folder / name) != digest:
             sys.exit(f"error: {name} doesn't match SHA256SUMS")
+    if MANIFEST in listed:
+        _validate_manifest(folder, listed, expected_tag=tag)
+    elif tag is not None:
+        version = tag.lstrip("v")
+        for name in sorted(listed):
+            if name.startswith("OpenDisco-") and not _asset_matches_version(name, version):
+                sys.exit(f"error: {name} doesn't match tag {tag} (expected OpenDisco-{version}-*)")
     print(f"{SUMS} verifies with the release key {signing.fingerprint(public)}: {len(listed)} files")
 
 
@@ -95,10 +163,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Write and sign a release's SHA256SUMS.")
     parser.add_argument("folder", type=Path)
     parser.add_argument("--verify", action="store_true", help="only check a folder that's signed already")
+    parser.add_argument("--tag", help="release tag (e.g. v2.0.1); writes RELEASE.json before hashing")
     args = parser.parse_args()
     folder = args.folder.resolve()
+    tag = None
+    version = None
+    if args.tag is not None:
+        tag = args.tag.strip()
+        version = tag.lstrip("v")
+        if not tag or not version or "/" in tag or "\\" in tag or any(c.isspace() for c in tag):
+            sys.exit(f"error: invalid release tag {args.tag!r}")
     if args.verify:
-        verify(folder)
+        verify(folder, tag=tag)
         return 0
     secret = os.environ.get("OPENDISCO_RELEASE_SIGNING_KEY", "")
     if not secret.strip():
@@ -111,6 +187,17 @@ def main() -> int:
     if mine != public:
         sys.exit(f"error: the signing key belongs to {signing.fingerprint(mine)}, not to the committed "
                  f"release-signing.pub ({signing.fingerprint(public)})")
+    if tag is not None:
+        _check_release_versions(folder, version)
+        manifest = {
+            "format": 1,
+            "version": version,
+            "tag": tag,
+            "signed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        (folder / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    else:
+        _check_release_versions(folder)
     listed = files(folder)
     sums = "".join(f"{sha256(p)}  {p.name}\n" for p in listed).encode("utf-8")
     (folder / SUMS).write_bytes(sums)
@@ -119,7 +206,7 @@ def main() -> int:
     print(f"Signed {SUMS} over {len(listed)} files (update key …{hint}):")
     for p in listed:
         print(f"  {p.name}")
-    verify(folder)
+    verify(folder, tag=tag)
     return 0
 
 

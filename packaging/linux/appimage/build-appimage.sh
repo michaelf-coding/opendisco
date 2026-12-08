@@ -16,6 +16,8 @@ ARCH=x86_64
 # Pinned downloads: python-build-standalone's Python, and AppImage's static runtime (no libfuse2).
 PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.13.17%2B20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 PYTHON_SHA256=f829adc9d888e76c8801b4799ed444188d35239fcae3a9808a99ec5cb0d8d92c
+# Upstream AppImage/type2-runtime has no versioned release tag matching this binary yet (the latest
+# dated tag 20251108 is older), so fetch() verifies RUNTIME_SHA256 strictly before using it.
 RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
 RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 # The same versions as the .deb and .rpm bundle (THIRD-PARTY-NOTICES.md), then asyncssh and what it
@@ -28,7 +30,19 @@ HERE=/src/packaging/linux/appimage
 APPDIR=/build/OpenDisco.AppDir
 NAME="OpenDisco-$VERSION-linux-$ARCH.AppImage"
 # Every file dated the release, so the same source makes the same AppImage.
-STAMP=$(date -d "$(sed -n "s/^## $VERSION (\(.*\))$/\1/p" /src/CHANGELOG.md) 12:00 UTC" +%s)
+RELEASE_DATE=$(awk -v v="$VERSION" 'index($0, "## " v " (") == 1 {
+    s = substr($0, length("## " v " (") + 1)
+    if (s ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}\)$/) {
+        sub(/\)$/, "", s)
+        print s
+        exit
+    }
+}' /src/CHANGELOG.md)
+if [ -z "$RELEASE_DATE" ]; then
+    echo "error: version $VERSION with a release date wasn't found in /src/CHANGELOG.md" >&2
+    exit 1
+fi
+STAMP=$(date -d "$RELEASE_DATE 12:00 UTC" +%s)
 
 export DEBIAN_FRONTEND=noninteractive
 sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources  # apt-get source

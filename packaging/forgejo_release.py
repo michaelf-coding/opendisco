@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-SIGNED = ("update-key", "SHA256SUMS", "SHA256SUMS.sig")
+SIGNED = ("update-key", "RELEASE.json", "SHA256SUMS", "SHA256SUMS.sig")
 
 
 def expected(version: str) -> dict:
@@ -49,15 +49,24 @@ def expected(version: str) -> dict:
     }
 
 
-def api(method: str, path: str, data: bytes = None, content_type: str = "application/json"):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"refusing to follow a redirect ({code})", headers, fp)
+
+
+def api(method: str, path: str, data=None, content_type: str = "application/json",
+        content_length: int | None = None):
     server = os.environ["FORGEJO_SERVER"].rstrip("/")
     if not server.startswith("https://"):
         sys.exit("error: FORGEJO_SERVER must be https")
-    request = urllib.request.Request(f"{server}/api/v1/repos/{os.environ['FORGEJO_REPO']}{path}", data=data,
-                                     method=method, headers={"Authorization": f"token {os.environ['FORGEJO_TOKEN']}",
-                                                             "Accept": "application/json",
-                                                             **({"Content-Type": content_type} if data else {})})
-    with urllib.request.urlopen(request, timeout=120) as r:
+    headers = {"Authorization": f"token {os.environ['FORGEJO_TOKEN']}", "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = content_type
+    if content_length is not None:
+        headers["Content-Length"] = str(content_length)
+    request = urllib.request.Request(f"{server}/api/v1/repos/{os.environ['FORGEJO_REPO']}{path}",
+                                     data=data, method=method, headers=headers)
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=120) as r:
         body = r.read()
     return json.loads(body) if body else None
 
@@ -77,9 +86,60 @@ def draft(tag: str) -> dict:
     sys.exit(f"error: no draft release for {tag}")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, f"refusing to follow a redirect ({code})", headers, fp)
+class _MultipartFile:
+    """Stream a multipart/form-data upload from disk without buffering the whole file in RAM."""
+
+    def __init__(self, head: bytes, path: Path, tail: bytes):
+        self._head = head
+        self._tail = tail
+        self._file = open(path, "rb")
+        self._size = len(head) + path.stat().st_size + len(tail)
+        self._stage = 0  # 0: head, 1: file, 2: tail, 3: eof
+        self._offset = 0
+
+    def __len__(self) -> int:
+        return self._size
+
+    def read(self, size: int = -1) -> bytes:
+        if size == 0 or self._stage == 3:
+            return b""
+        out = bytearray()
+        remaining = size
+        while self._stage < 3:
+            if self._stage == 0:
+                chunk = (self._head[self._offset:] if remaining < 0
+                         else self._head[self._offset:self._offset + remaining])
+                self._offset += len(chunk)
+                if self._offset >= len(self._head):
+                    self._stage = 1
+                    self._offset = 0
+            elif self._stage == 1:
+                chunk = self._file.read(remaining)
+                if not chunk:
+                    self._stage = 2
+                    self._offset = 0
+                    continue
+            else:
+                chunk = (self._tail[self._offset:] if remaining < 0
+                         else self._tail[self._offset:self._offset + remaining])
+                self._offset += len(chunk)
+                if self._offset >= len(self._tail):
+                    self._stage = 3
+            out.extend(chunk)
+            if remaining > 0:
+                remaining -= len(chunk)
+                if remaining <= 0:
+                    break
+        return bytes(out)
+
+    def close(self) -> None:
+        self._file.close()
+
+    def __enter__(self) -> _MultipartFile:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
 
 def download(tag: str, folder: Path) -> None:
@@ -99,8 +159,9 @@ def download(tag: str, folder: Path) -> None:
         if "/" in name or "\\" in name or name.startswith("."):
             sys.exit(f"error: the release has a file named {name!r}")
         url = asset["browser_download_url"]
-        if urllib.parse.urlsplit(url).hostname != server:
-            sys.exit(f"error: {name} isn't on {server}")
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname != server:
+            sys.exit(f"error: {name} must be https on {server}")
         request = urllib.request.Request(url, headers={"Authorization": f"token {read_token}"})
         try:
             r = opener.open(request, timeout=600)
@@ -127,11 +188,12 @@ def _put(release: dict, name: str, path: Path) -> None:
         if asset["name"] == name:
             api("DELETE", f"/releases/{release['id']}/assets/{asset['id']}")
     boundary = uuid.uuid4().hex
-    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"{name}\"\r\n"
-            f"Content-Type: application/octet-stream\r\n\r\n").encode() + path.read_bytes() \
-        + f"\r\n--{boundary}--\r\n".encode()
-    api("POST", f"/releases/{release['id']}/assets?name={urllib.parse.quote(name)}", body,
-        f"multipart/form-data; boundary={boundary}")
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"{name}\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n").encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    with _MultipartFile(head, path, tail) as body:
+        api("POST", f"/releases/{release['id']}/assets?name={urllib.parse.quote(name)}", body,
+            f"multipart/form-data; boundary={boundary}", content_length=len(body))
     print(f"Uploaded {name} ({path.stat().st_size / 1e6:.1f} MB)")
 
 

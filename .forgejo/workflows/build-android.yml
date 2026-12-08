@@ -21,10 +21,10 @@ on:
         required: true
         type: string
       briefcase:
-        description: "Briefcase version (empty: the newest)"
+        description: "Briefcase version"
         required: false
         type: string
-        default: ""
+        default: "0.4.7"
 
 concurrency:
   group: build-android-${{ inputs.tag }}
@@ -53,11 +53,11 @@ jobs:
           curl -fsS -o /dev/null -H "Authorization: token $FORGEJO_TOKEN" \
             "$FORGEJO_SERVER/api/v1/repos/$FORGEJO_REPO/tags/$TAG" \
             || { echo "error: there's no tag $TAG" >&2; exit 1; }
-      - uses: https://github.com/actions/checkout@v7
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ inputs.tag }}
       # Chaquopy's pip needs the same Python as the app's (pyproject.toml: chaquopy version 3.13)
-      - uses: https://github.com/actions/setup-python@v7
+      - uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       - name: build tools from this workflow's commit
@@ -99,8 +99,13 @@ jobs:
           OPENDISCO_KEYSTORE_PASSWORD: ${{ secrets.OPENDISCO_KEYSTORE_PASSWORD }}
           OPENDISCO_ACCEPT_ANDROID_LICENSES: "1"
         run: |
+          set -euo pipefail
           echo "::add-mask::$OPENDISCO_UPDATE_KEY"
           echo "::add-mask::$OPENDISCO_KEYSTORE_PASSWORD"
+          while IFS= read -r line; do
+            line=${line%$'\r'}
+            [ -n "$line" ] && echo "::add-mask::$line"
+          done <<< "$OPENDISCO_KEYSTORE_BASE64"
           python packaging/android/build_apk.py --out dist 2>&1 | tee build.log
           grep -q '^Building with the update key …' build.log \
             || { echo "error: the build didn't say it used the update key" >&2; exit 1; }

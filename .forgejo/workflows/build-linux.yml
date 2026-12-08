@@ -17,10 +17,10 @@ on:
         required: true
         type: string
       briefcase:
-        description: "Briefcase version for the .deb and .rpm (empty: the newest)"
+        description: "Briefcase version for the .deb and .rpm"
         required: false
         type: string
-        default: ""
+        default: "0.4.7"
 
 concurrency:
   group: build-linux-${{ inputs.tag }}
@@ -49,7 +49,7 @@ jobs:
           curl -fsS -o /dev/null -H "Authorization: token $FORGEJO_TOKEN" \
             "$FORGEJO_SERVER/api/v1/repos/$FORGEJO_REPO/tags/$TAG" \
             || { echo "error: there's no tag $TAG" >&2; exit 1; }
-      - uses: https://github.com/actions/checkout@v7
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ inputs.tag }}
       # On the CI host itself (runs-on: self-hosted), whose Docker the build drives: the container
@@ -82,6 +82,7 @@ jobs:
         env:
           OPENDISCO_UPDATE_KEY: ${{ secrets.OPENDISCO_UPDATE_KEY }}
         run: |
+          set -euo pipefail
           if [ -z "$OPENDISCO_UPDATE_KEY" ]; then
             echo "error: the repository secret OPENDISCO_UPDATE_KEY isn't set" >&2; exit 1
           fi
@@ -129,7 +130,7 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "error: $TAG isn't a version tag such as v1.8.3" >&2; exit 1 ;;
           esac
-      - uses: https://github.com/actions/checkout@v7
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ inputs.tag }}
       # On the CI host itself (runs-on: self-hosted), whose Docker the build drives: the container
@@ -162,6 +163,7 @@ jobs:
         env:
           OPENDISCO_UPDATE_KEY: ${{ secrets.OPENDISCO_UPDATE_KEY }}
         run: |
+          set -euo pipefail
           if [ -z "$OPENDISCO_UPDATE_KEY" ]; then
             echo "error: the repository secret OPENDISCO_UPDATE_KEY isn't set" >&2; exit 1
           fi

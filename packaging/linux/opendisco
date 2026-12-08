@@ -42,7 +42,9 @@ if [ ! -f "$ENV/.ready-$TOGA" ]; then
     rm -rf "$ENV"
     # System site-packages, so a new enough PyGObject from the distro is used instead of compiled.
     if ! { "$PYTHON" -m venv --system-site-packages "$ENV" &&
-           "$ENV/bin/python" -m pip install --quiet --disable-pip-version-check "$TOGA"; }; then
+           "$ENV/bin/python" -m pip install --quiet --disable-pip-version-check \
+               "$TOGA" "toga-core==0.5.7" "travertino==0.5.7" \
+               "platformdirs==4.13.5" "packaging==26.3"; }; then
         rm -rf "$ENV"
         echo >&2
         echo "Couldn't set up Toga. Install the packages README-LINUX.md lists for this distribution," >&2
@@ -54,7 +56,7 @@ if [ ! -f "$ENV/.ready-$TOGA" ]; then
 fi
 if [ ! -f "$ENV/.ready-$SSH" ]; then  # (also into an environment an earlier version set up)
     if "$ENV/bin/python" -m pip install --quiet --disable-pip-version-check --retries 1 --only-binary cryptography \
-            "$SSH" "$CRYPTOGRAPHY"; then
+            "$SSH" "$CRYPTOGRAPHY" "cffi==2.1.1" "pycparser==3.12" "typing_extensions==4.16.0"; then
         touch "$ENV/.ready-$SSH"
     elif ! command -v ssh >/dev/null || ! command -v scp >/dev/null; then
         echo "Couldn't install asyncssh: without it, the device tools need ssh and scp (openssh-client)." >&2

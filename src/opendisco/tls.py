@@ -14,6 +14,7 @@ Standard library only, plus certifi in the iOS app.
 from __future__ import annotations
 
 import os
+import re
 import ssl
 import threading
 import urllib.request
@@ -23,6 +24,7 @@ import urllib.request
 CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
             "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/ca-bundle.pem")
 CA_DIRS = ("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs")
+_PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.S)
 
 _context = None
 _lock = threading.Lock()
@@ -38,19 +40,34 @@ def _python_finds_them(ctx: ssl.SSLContext) -> bool:
         return False
 
 
+def _iter_folder_certs(folder: str):
+    """Yield individual PEM certificate blocks from regular files in folder, deduplicated by realpath."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    seen_real = set()
+    for name in names:
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        real = os.path.realpath(path)
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        try:
+            with open(real, encoding="ascii", errors="ignore") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for block in _PEM_CERT.findall(text):
+            yield block
+
+
 def _read_folder(folder: str) -> str:
     """Every certificate file in a folder, as one text. Android names its files by OpenSSL's old
     subject hash, so OpenSSL can't look them up there itself."""
-    texts = []
-    try:
-        for name in sorted(os.listdir(folder)):
-            path = os.path.join(folder, name)
-            if os.path.isfile(path):
-                with open(path, encoding="ascii", errors="ignore") as f:
-                    texts.append(f.read())
-    except OSError:
-        pass
-    return "\n".join(texts)
+    return "\n".join(_iter_folder_certs(folder))
 
 
 def _load_system_roots(ctx: ssl.SSLContext) -> str | None:
@@ -63,14 +80,13 @@ def _load_system_roots(ctx: ssl.SSLContext) -> str | None:
         if ctx.cert_store_stats()["x509_ca"]:
             return path
     for folder in CA_DIRS:
-        pem = _read_folder(folder)
-        if "-----BEGIN CERTIFICATE-----" in pem:
+        for block in _iter_folder_certs(folder):
             try:
-                ctx.load_verify_locations(cadata=pem)
+                ctx.load_verify_locations(cadata=block)
             except (ssl.SSLError, ValueError):
                 continue
-            if ctx.cert_store_stats()["x509_ca"]:
-                return folder
+        if ctx.cert_store_stats()["x509_ca"] > 0:
+            return folder
     return None
 
 

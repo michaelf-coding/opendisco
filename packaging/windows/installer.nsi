@@ -89,15 +89,18 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 ${PUBLISHER}. Apache License 2.
 ; code (or "error") means PowerShell couldn't check.
 Var PowerShell
 !define POWERSHELL "$PowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command"
-!macro CloseRunningApp UN
-Function ${UN}CloseRunningApp
-  ; The folder goes to PowerShell in an environment variable: no quoting to get wrong.
-  System::Call 'kernel32::SetEnvironmentVariable(t "OPENDISCO_DIR", t "$INSTDIR")'
+!macro ResolvePowerShell
   StrCpy $PowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
     StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   ${EndIf}
   StrCpy $PowerShell `"$PowerShell"`
+!macroend
+!macro CloseRunningApp UN
+Function ${UN}CloseRunningApp
+  ; The folder goes to PowerShell in an environment variable: no quoting to get wrong.
+  System::Call 'kernel32::SetEnvironmentVariable(t "OPENDISCO_DIR", t "$INSTDIR")'
+  !insertmacro ResolvePowerShell
   nsExec::ExecToStack `${POWERSHELL} "${FIND_RUNNING} exit 10 + $$p.Count"`
   Pop $0  ; exit code: 10 + how many are running, or "error"
   Pop $1  ; output (unused)
@@ -128,7 +131,7 @@ Function ${UN}CloseRunningApp
   unchecked:
     ; PowerShell couldn't check (or close): never carry on silently. A silent install can't ask.
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Setup couldn't check whether ${APPNAME} is running. Close \
-      ${APPNAME} if it's open, then click OK." /SD IDOK IDOK done
+      ${APPNAME} if it's open, then click OK." /SD IDCANCEL IDOK done
     SetErrorLevel 2
     Abort
   done:
@@ -174,7 +177,8 @@ SectionEnd
 ; like Wireshark does.
 Section /o "Npcap (packet capture for Sniff, Trunk VLANs and Direct)" SecNpcap
   DetailPrint "Getting Npcap from npcap.com..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\opendisco\resources\get-npcap.ps1"'
+  !insertmacro ResolvePowerShell
+  nsExec::ExecToLog '$PowerShell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\opendisco\resources\get-npcap.ps1"'
   Pop $0
   ${If} $0 != 0
     MessageBox MB_ICONEXCLAMATION|MB_OK "Npcap wasn't installed (no internet, or its installer was cancelled). \

@@ -24,6 +24,7 @@ two CPUs; if one still fails with "internal compiler error", run it again.
 """
 import argparse
 import datetime
+import io
 import re
 import shutil
 import subprocess
@@ -46,6 +47,12 @@ TARGETS = {
 }
 DISTRO_KEY = {"deb": "debian", "rpm": "rhel"}  # pyproject's [tool.briefcase.app.*.linux.system.<key>]
 NAME = "OpenDisco"
+TARBALL_MANIFEST = ".opendisco-manifest"
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_CHANGELOG_HEADING = re.compile(
+    r"^##\s+(\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?)(?:\s+\((\d{4}-\d{2}-\d{2})\))?\s*$"
+)
 
 
 def app_version() -> str:
@@ -53,22 +60,47 @@ def app_version() -> str:
     return re.search(r'__version__ = "([^"]+)"', text).group(1)
 
 
+def _rpm_date(day: datetime.date) -> str:
+    return f"{_WEEKDAYS[day.weekday()]} {_MONTHS[day.month]} {day.day:02d} {day.year}"
+
+
 def rpm_changelog(markdown: str) -> str:
     """CHANGELOG.md in RPM's format (Briefcase copies it into the .spec as it is): an entry per
     version, "* <date> <who> - <version>-1", then its points as "- " lines."""
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["briefcase"]
-    date = datetime.date.today().strftime("%a %b %d %Y")
-    entries, points = [], None
+    entries, points, prose = [], None, None
+    last_date: datetime.date | None = None
     for line in markdown.splitlines():
         if line.startswith("## "):
-            points = []
-            entries.append((line[3:].strip(), points))
+            match = _CHANGELOG_HEADING.match(line)
+            if not match:
+                points = prose = None  # skip non-release headings such as "## Unreleased"
+                continue
+            version, raw_date = match.groups()
+            if raw_date:
+                day = datetime.date.fromisoformat(raw_date)
+                last_date = day
+            else:
+                day = last_date or datetime.date.today()
+            points, prose = [], []
+            entries.append((version, day, points, prose))
         elif points is not None and line.startswith("- "):
             points.append(line[2:].strip())
+        elif points is not None and re.match(r"^\s+-\s+", line):
+            points.append(re.sub(r"^\s+-\s+", "", line).strip())
         elif points and line.startswith("  ") and line.strip():  # a point wrapped onto the next line
             points[-1] += " " + line.strip()
-    return "\n".join(f"* {date} {meta['author']} <{meta['author_email']}> - {version}-1\n"
-                     + "".join(f"- {point}\n" for point in points) for version, points in entries)
+        elif prose is not None and not points and line.strip() and not line.startswith("**"):
+            prose.append(line.strip())
+    out = []
+    for version, day, pts, pr in entries:
+        bullets = pts or ([" ".join(pr)] if pr else [])
+        if bullets:
+            out.append(
+                f"* {_rpm_date(day)} {meta['author']} <{meta['author_email']}> - {version}-1\n"
+                + "".join(f"- {point}\n" for point in bullets)
+            )
+    return "\n".join(out)
 
 
 def docker(*args, **kwargs):
@@ -147,6 +179,10 @@ def build_tarball(out: Path, version: str) -> Path:
     """The portable version: the app's source with a launcher, for any distro."""
     top = f"opendisco-{version}"
     dest = out / f"{NAME}-{version}-linux.tar.gz"
+    shipped = (HERE / "opendisco", HERE / "install-desktop-entry.sh", HERE / "README-LINUX.md",
+               ROOT / "LICENSE", ROOT / "NOTICE")
+    manifest_entries = ["src", *(path.name for path in shipped), TARBALL_MANIFEST]
+    manifest_bytes = ("\n".join(manifest_entries) + "\n").encode("utf-8")
 
     def clean(info: tarfile.TarInfo):
         if "__pycache__" in info.name or info.name.endswith((".pyc", ".DS_Store", ".icns", ".ico")):
@@ -161,9 +197,15 @@ def build_tarball(out: Path, version: str) -> Path:
 
     with tarfile.open(dest, "w:gz") as tar:
         tar.add(ROOT / "src" / "opendisco", f"{top}/src/opendisco", filter=clean)
-        for path in (HERE / "opendisco", HERE / "install-desktop-entry.sh", HERE / "README-LINUX.md",
-                     ROOT / "LICENSE", ROOT / "NOTICE"):
+        for path in shipped:
             tar.add(path, f"{top}/{path.name}", filter=clean)
+        manifest = tarfile.TarInfo(f"{top}/{TARBALL_MANIFEST}")
+        manifest.size = len(manifest_bytes)
+        manifest.mtime = int((ROOT / "LICENSE").stat().st_mtime)
+        manifest.uid = manifest.gid = 0
+        manifest.uname = manifest.gname = "root"
+        manifest.mode = 0o644
+        tar.addfile(manifest, io.BytesIO(manifest_bytes))
     return dest
 
 
