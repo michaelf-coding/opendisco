@@ -1690,5 +1690,11 @@
  "Check for Default Login": "Verificar login padrão",
  "Use credentials": "Usar credenciais",
  "None": "Nenhum",
- "Save credentials for devices (by MAC)": "Salvar credenciais dos dispositivos (por MAC)"
+ "Save credentials for devices (by MAC)": "Salvar credenciais dos dispositivos (por MAC)",
+ "Recheck credentials": "Verificar credenciais novamente",
+ "Recheck credentials needs ssh and scp.": "Verificar credenciais novamente precisa de ssh e scp.",
+ "No device to recheck.": "Nenhum dispositivo para verificar novamente.",
+ "Rechecking credentials on {count} device(s)…": "Verificando credenciais novamente em {count} dispositivo(s)…",
+ "Credential recheck: {hits} device(s) accepted a login.": "Nova verificação de credenciais: {hits} dispositivo(s) aceitaram um login.",
+ "Credential recheck: no default or saved login worked.": "Nova verificação de credenciais: nenhum login padrão ou salvo funcionou."
 }

@@ -5621,9 +5621,9 @@ def parse_args(argv=None):
     g.add_argument("--ports", action="store_true", help=f"check TCP {', '.join(map(str, CHECK_PORTS))}")
     g.add_argument("--deep", action="store_true", help="--ports plus the UniFi OS console API")
     g.add_argument("--check-default-login", action="store_true",
-                   help="after discovery, attempt the 3 known Ubiquiti factory logins "
-                        "(ubnt/ubnt, ui/ui, root/ubnt) on devices that respond and have SSH open. "
-                        "Max 3 attempts per device, stop on first success. "
+                   help="after discovery, try the Ubiquiti factory default (ubnt/ubnt) on Ubiquiti "
+                        "devices that have SSH open, plus up to two saved logins when given. "
+                        "Max 3 attempts per device, stop on first success. Each device is checked once. "
                         "Skips devices that already have a saved login for their MAC. "
                         "Successful factory logins are flagged FACTORY-LOGIN and optionally saved.")
     g.add_argument("--save-device-credentials", action="store_true", default=True,
@@ -6408,9 +6408,22 @@ def run_scan(opts, log, progress=None, on_inventory=None):
     if getattr(opts, "check_default_login", False):
         try:
             from opendisco import credprobe
-            log("Checking for default factory logins (max 3 attempts per device)...")
-            credprobe.probe_inventory(inv, opts, log, STOP)
-            # Re-diagnose so FACTORY-LOGIN flags appear immediately
+            log("Checking for default/saved logins (max 3 attempts per device)...")
+
+            def _progress(d, success, done, total):
+                # Re-diagnose now and then so FACTORY-LOGIN flags appear live
+                if success or done % 5 == 0 or done == total:
+                    try:
+                        diagnose(inv, *diag_args)
+                    except Exception:
+                        pass
+                if success or done % 10 == 0:
+                    log(f"  credential check {done}/{total}" + (" - hit" if success else ""))
+
+            credprobe.probe_inventory(inv, opts, log, STOP, on_progress=_progress,
+                                      checked=getattr(opts, "cred_checked", None),
+                                      targets=getattr(opts, "recheck_targets", None))
+            # Re-diagnose so FACTORY-LOGIN flags are current
             diagnose(inv, *diag_args)
         except Exception as e:
             log(f"Default login check failed: {e}")

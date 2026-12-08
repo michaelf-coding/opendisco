@@ -8,6 +8,13 @@ and known issues.
 
 ## Unreleased
 
+- **Default-login check, tightened**: a scan tries the factory default (ubnt / ubnt) once, plus
+  up to two of your own saved logins, at most three attempts a device, and only where SSH was
+  found open (no guess at port 22). Each device is checked once and remembered across scans.
+  **Recheck credentials** (a device's menu and Tools tab, and the toolbar for every listed
+  device) checks again on demand, and clears the FACTORY-LOGIN warning once the default no
+  longer works. Probe host keys go to `~/.opendisco/known_hosts`; passwords only ever go to the
+  system's credential store.
 - **README and the GitHub page show 2.0**: new pictures of the main window (light and dark),
   Search, Settings and a tool's login window, all on the Demo network, and the main window's
   description brought up to date. The copyright reads "© 2026 Michael Froehlke" in the docs

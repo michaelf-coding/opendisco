@@ -1690,5 +1690,11 @@
  "Check for Default Login": "初期ログインを確認",
  "Use credentials": "認証情報を使う",
  "None": "なし",
- "Save credentials for devices (by MAC)": "デバイスの認証情報を保存 (MAC ごと)"
+ "Save credentials for devices (by MAC)": "デバイスの認証情報を保存 (MAC ごと)",
+ "Recheck credentials": "認証情報を再確認",
+ "Recheck credentials needs ssh and scp.": "認証情報の再確認には ssh と scp が必要です。",
+ "No device to recheck.": "再確認するデバイスがありません。",
+ "Rechecking credentials on {count} device(s)…": "{count} 台のデバイスで認証情報を再確認中…",
+ "Credential recheck: {hits} device(s) accepted a login.": "認証情報の再確認: {hits} 台のデバイスがログインを受け付けました。",
+ "Credential recheck: no default or saved login worked.": "認証情報の再確認: 初期ログインも保存済みログインも使えませんでした。"
 }

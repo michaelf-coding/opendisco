@@ -1690,5 +1690,11 @@
  "Check for Default Login": "Probar inicio de sesión de fábrica",
  "Use credentials": "Usar credenciales",
  "None": "Ninguna",
- "Save credentials for devices (by MAC)": "Guardar credenciales de los dispositivos (por MAC)"
+ "Save credentials for devices (by MAC)": "Guardar credenciales de los dispositivos (por MAC)",
+ "Recheck credentials": "Volver a comprobar credenciales",
+ "Recheck credentials needs ssh and scp.": "Volver a comprobar credenciales necesita ssh y scp.",
+ "No device to recheck.": "Ningún dispositivo que volver a comprobar.",
+ "Rechecking credentials on {count} device(s)…": "Volviendo a comprobar credenciales en {count} dispositivo(s)…",
+ "Credential recheck: {hits} device(s) accepted a login.": "Nueva comprobación de credenciales: {hits} dispositivo(s) aceptaron un inicio de sesión.",
+ "Credential recheck: no default or saved login worked.": "Nueva comprobación de credenciales: ningún inicio de sesión de fábrica o guardado funcionó."
 }

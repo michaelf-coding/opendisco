@@ -27,13 +27,13 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import (core, credstore, devicetools, fullexport, i18n, linkhealth, mainview, savedlogins, terminal,
+from opendisco import (core, credprobe, credstore, devicetools, fullexport, i18n, linkhealth, mainview, savedlogins, terminal,
                        terms, toolframe)
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
 ACTIONS = ("scan_from", "fw_check", "fw_update", "config", "login", "backup", "backups", "upload", "reboot", "locate",
-           "forget_login", "link")
+           "forget_login", "link", "recheck_creds")
 _busy: dict = {}  # device key -> what's running on it
 _in_use: dict = {}  # downloaded firmware path -> updates using it
 _locating: dict = {}  # device key -> the login its LED was set blinking with
@@ -82,6 +82,8 @@ def menu_state(app, d, titles: dict) -> dict:
     if not hops and not ssh_here() and not (app.term and app.term.find(d.key, "ssh")):
         state["ssh"] = (titles["ssh"] + f"  ({_('needs ssh')})", False)
     idle = bool(app.result) and not (app.running or app.rescanning or app.finding)
+    state["recheck_creds"] = (titles["recheck_creds"],
+                              bool(d.ip and d.mac) and ubiquiti and tools and idle and not busy)
     if hops:
         reach = bool(d.ip) and tools and all(h.ip for h in hops)
         for name in ("ssh", "ping", "web"):
@@ -107,7 +109,7 @@ def act(app, d, name: str) -> None:
     flow = {"scan_from": scan_flow, "fw_check": check_flow, "fw_update": update_flow, "config": config_flow,
             "login": login_flow, "backup": backup_flow, "backups": backups_flow, "upload": upload_flow,
             "reboot": reboot_flow, "locate": locate_flow, "link": link_flow, "ssh": routed_ssh, "ping": routed_ping,
-            "web": routed_web}.get(name)
+            "web": routed_web, "recheck_creds": recheck_flow}.get(name)
     if name in ("find_http", "find_https", "find_ssh", "all_ports"):
         kind = {"find_http": "http", "find_https": "https", "find_ssh": "ssh", "all_ports": "all"}[name]
         flow = lambda app, d: routed_find(app, d, kind)  # noqa: E731
@@ -127,6 +129,61 @@ async def _guarded(app, d, flow):
 
 async def _work(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+
+class _RecheckOpts:
+    """A tiny opts stand-in for a credential recheck (not a full scan)."""
+
+    def __init__(self, app):
+        self.check_default_login = True  # always try the factory default (ubnt/ubnt)
+        self.selected_logins = app._selected_saved_logins()  # the chosen saved logins, if any
+        self.save_device_credentials = app.settings.get("save_device_credentials", True)
+
+
+async def recheck_credentials(app, devices):
+    """Recheck the default/saved login on the given already-scanned devices, off a full rescan.
+
+    Runs the credential probe on just these devices (bypassing the once-per-device memory, so a
+    changed password is noticed), then re-diagnoses so FACTORY-LOGIN warnings appear or clear."""
+    if app.caps["mobile"] or not sshrun.available():
+        app.status.text = _("Recheck credentials needs ssh and scp.")
+        return
+    if not app.result or app.running or app.rescanning or app.finding:
+        app.status.text = _("Works once the scan has finished.")
+        return
+    targets = {core.norm_mac(d.mac) for d in devices if d.mac and d.ip}
+    if not targets:
+        app.status.text = _("No device to recheck.")
+        return
+    opts = _RecheckOpts(app)
+    app.finding = True
+    app.start_button.enabled, app.stop_button.enabled = False, True
+    app.spinner.start()
+    core.STOP.clear()
+    app.status.text = tr("Rechecking credentials on {count} device(s)…", count=len(targets))
+
+    def work():
+        return credprobe.probe_inventory(app.result.inv, opts, app._append_log, core.STOP,
+                                         checked=getattr(app, "_cred_checked", None), targets=targets)
+
+    try:
+        hits = await _work(work)
+    finally:
+        app.finding = False
+        app.start_button.enabled, app.stop_button.enabled = True, False
+        app.spinner.stop()
+    app._persist_cred_checked()
+    app._rediagnose()
+    app.status.text = (tr("Credential recheck: {hits} device(s) accepted a login.", hits=hits) if hits
+                       else _("Credential recheck: no default or saved login worked."))
+
+
+async def recheck_flow(app, d):
+    await recheck_credentials(app, [d])
+
+
+async def recheck_all(app):
+    await recheck_credentials(app, list(app.result.devices) if app.result else [])
 
 
 def _label(d) -> str:

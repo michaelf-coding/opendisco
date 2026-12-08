@@ -43,7 +43,8 @@ ACTIONS = [("web", N_("Open Web UI")), ("ssh", N_("Open SSH…")), ("ping", N_("
            ("find_http", N_("Find HTTP port")), ("find_https", N_("Find HTTPS port")),
            ("find_ssh", N_("Find SSH port")), ("all_ports", N_("Scan all ports")), None,
            ("fw_check", N_("Check for firmware update")), ("fw_update", N_("Update firmware…")),
-           ("config", N_("Edit config…")), ("login", N_("Change login…")), None,
+           ("config", N_("Edit config…")), ("login", N_("Change login…")),
+           ("recheck_creds", N_("Recheck credentials")), None,
            ("backup", N_("Back up config")), ("backups", N_("Config backups…")),
            ("upload", N_("Upload config…")), None,
            ("reboot", N_("Reboot…")), ("locate", N_("Locate (blink LED)")), None,
@@ -57,7 +58,7 @@ GROUPS = ((N_("Connect"), ("web", "ssh", "ping", "latency")),
           (N_("Diagnose"), ("link", "rescan", "scan_from", "issues", "all_ports", "find_http", "find_https",
                             "find_ssh")),
           (N_("Firmware and config"), ("fw_check", "fw_update", "backup", "backups", "config", "upload", "login",
-                                       "reboot", "locate")),
+                                       "recheck_creds", "reboot", "locate")),
           (N_("Record"), ("note", "export_device", "copy_ip", "copy_mac", "forget", "forget_login", "hide")))
 # The header's buttons: the menu's action each one does, and its short name there
 QUICK = (("web", N_("Open Web UI")), ("ssh", "SSH…"), ("ping", N_("Ping")), ("rescan", N_("Rescan")),
