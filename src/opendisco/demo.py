@@ -21,11 +21,13 @@ address in it is invented, and nothing is sent on the network while it shows.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -46,6 +48,7 @@ NO_WEB_UI = N_("The demo network's devices are made up: they have no web UI to o
 # What a phone's device tool (phonetools' app.device_job) is doing, for "The demo network's … is still running"
 PHONE_JOBS = {"firmware": N_("firmware update"), "login": N_("login change"), "backup": N_("config backup"),
               "upload": N_("config upload"), "reboot": N_("reboot"), "link": N_("link health check"),
+              "recheck": N_("credential recheck"),
               "backup_all": N_("Back up all"), "config": N_("config upload")}  # (Save or Apply in the editor)
 DAY = 86400
 # The interface Details names for the untagged VLAN, as each system calls its first one
@@ -434,6 +437,7 @@ class Credentials:
     """credstore's stand-in while the demo shows: the made-up devices' passwords, in memory."""
 
     def __init__(self, passwords: dict):
+        self._lock = threading.Lock()
         self.passwords = dict(passwords)
 
     def available(self) -> bool:
@@ -443,14 +447,17 @@ class Credentials:
         return _("the demo's memory")
 
     def load(self, mac: str) -> str | None:
-        return self.passwords.get(mac)
+        with self._lock:
+            return self.passwords.get(mac)
 
     def save(self, mac: str, user: str, password: str) -> bool:
-        self.passwords[mac] = password
+        with self._lock:
+            self.passwords[mac] = password
         return True
 
     def forget(self, mac: str) -> bool:
-        return self.passwords.pop(mac, None) is not None
+        with self._lock:
+            return self.passwords.pop(mac, None) is not None
 
 
 class Demo:
@@ -463,9 +470,11 @@ class Demo:
 
     def __init__(self, app):
         self.app = app
+        self._lock = threading.RLock()
         _tidy(app.caps["mobile"])
         self.folder = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX))
-        atexit.register(shutil.rmtree, self.folder, True)
+        self._cleanup = lambda folder=self.folder: shutil.rmtree(folder, ignore_errors=True)
+        atexit.register(self._cleanup)
         self.network = network(self.folder)
         self.patches = []  # (object or dict, name, what it was)
         self.ended = False
@@ -476,26 +485,63 @@ class Demo:
             demossh.NETWORK = None
             self._restore()
             shutil.rmtree(self.folder, ignore_errors=True)
+            atexit.unregister(self._cleanup)
             raise
+
+    @staticmethod
+    def _patch_lock(target, name):
+        if target is core and name == "FACTORY_LOGINS_FOUND":
+            return core.FACTORY_LOGINS_LOCK
+        if target is linkhealth and name == "READINGS":
+            return getattr(linkhealth, "_LOCK", contextlib.nullcontext())
+        if target is ethlink and name == "READINGS":
+            return getattr(ethlink, "_LOCK", contextlib.nullcontext())
+        return contextlib.nullcontext()
 
     def _restore(self) -> None:
         """Put back what the demo replaced, the latest first."""
         for target, name, value in reversed(self.patches):
-            if isinstance(target, dict):
-                if value is _MISSING:
-                    target.pop(name, None)
+            with self._patch_lock(target, name):
+                if isinstance(target, dict):
+                    if value is _MISSING:
+                        target.pop(name, None)
+                    else:
+                        target[name] = value
+                elif value is _MISSING:
+                    try:
+                        delattr(target, name)
+                    except AttributeError:
+                        pass
                 else:
-                    target[name] = value
-            elif value is not _MISSING:
-                setattr(target, name, value)
+                    setattr(target, name, value)
 
     def _set(self, target, name, value) -> None:
-        if isinstance(target, dict):
-            self.patches.append((target, name, target.get(name, _MISSING)))
-            target[name] = value
-        else:
-            self.patches.append((target, name, getattr(target, name, _MISSING)))
-            setattr(target, name, value)
+        with self._patch_lock(target, name):
+            if isinstance(target, dict):
+                self.patches.append((target, name, target.get(name, _MISSING)))
+                target[name] = value
+            else:
+                self.patches.append((target, name, getattr(target, name, _MISSING)))
+                setattr(target, name, value)
+
+    @staticmethod
+    def _demo_tcp_probe(ip: str, port: int, timeout: float = 1.5) -> tuple[str | None, str]:
+        """Simulated TCP service check for credprobe in Demo Mode (never opens live sockets)."""
+        net = demossh.NETWORK
+        gear = net.find(ip) if net is not None else None
+        if gear is None or not gear.direct or not gear.up:
+            return None, ""
+        service = gear.ports.get(port)
+        if service == "ssh":
+            return "ssh", "SSH-2.0-dropbear_demo"
+        if service in ("http", "https"):
+            return service, ""
+        return None, ""
+
+    @staticmethod
+    def _demo_http_probe(*args, **kwargs):
+        """Simulated HTTP/HTTPS probe for credprobe in Demo Mode (never sends live traffic)."""
+        return None
 
     def _start(self) -> None:
         app, mobile = self.app, self.app.caps["mobile"]
@@ -504,11 +550,13 @@ class Demo:
         factory = {FACTORY: ["ubnt", "ubnt"]}  # found before: the bench spare's issue shows from the start
         saved = {"id": "demo", "label": _(MODE), "user": "demo"}  # Settings' saved logins: the demo's own
         for key, value in (("hidden", {}), ("ssh_user", "demo"), ("factory_logins", factory),
+                           ("cred_checked", []),
                            (savedlogins.KEY, [saved]), (savedlogins.DEFAULT_KEY, saved["id"]),
                            ("device_logins", remembered),  # and, as they are, what the demo may change:
                            ("skip_port_warning", app.settings.get("skip_port_warning", False)),
                            (records.SITE_KEY, app.settings.get(records.SITE_KEY, ""))):
             self._set(app.settings, key, value)
+        self._set(app, "_cred_checked", set())
         self._set(app, "port_warning_accepted", getattr(app, "port_warning_accepted", False))
         self._set(app, "hidden", app.settings["hidden"])
         app._update_hidden_button()
@@ -517,7 +565,8 @@ class Demo:
         self._set(ethlink, "READINGS", {})  # wired ports read by logging in: the demo's own
         self._set(app, "known_hosts", self.folder / "known_hosts")
         self._set(app, "device_notes", seed(self.folder, scan(self.network)))
-        linkhealth.READINGS.clear()  # (seed's scan read them; each scan reads them again)
+        with getattr(linkhealth, "_LOCK", contextlib.nullcontext()):
+            linkhealth.READINGS.clear()  # (seed's scan read them; each scan reads them again)
         self._set(app, "firmware", health.Firmware(self.folder, on_found=lambda: app._from_worker(app._health_changed),
                                                    log=lambda m: app._from_worker(app._append_log, m, False)))
         self._set(devicetools, "BACKUP_ROOT", self.folder / devicetools.BACKUP_FOLDER)
@@ -527,16 +576,27 @@ class Demo:
             self._set(core, name, getattr(demossh, name))
         self._set(health, "measure", demossh.measure)
         devicetools.sshrun = demossh  # for good (Demo's docstring says why)
+        from opendisco import credprobe
+        passwords = {mac: k["password"] for mac, k in known.items()}
+        demo_creds = Credentials(passwords if mobile else {**passwords, savedlogins.account(saved["id"]): "demo"})
+        self._set(credprobe, "sshrun", demossh)
+        self._set(credprobe, "credstore", demo_creds)
+        self._set(credprobe, "PROBE_KNOWN_HOSTS", self.folder / "known_hosts")
+        self._set(credprobe, "_tcp_probe_port", self._demo_tcp_probe)
+        self._set(credprobe, "_probe_http_login", self._demo_http_probe)
         if mobile:
             from opendisco import phone, phonetools
             phone.phonessh = phonetools.phonessh = demossh
-            self._set(app, "phone_passwords", {mac: k["password"] for mac, k in known.items()})
+            self._set(app, "phone_passwords", dict(passwords))
+            self._set(app, "phone_locating", {})
         else:
             from opendisco import devicegui, terminal
             devicegui.sshrun = demossh
-            passwords = {mac: k["password"] for mac, k in known.items()}
-            self._set(devicegui, "credstore", Credentials({**passwords, savedlogins.account(saved["id"]): "demo"}))
+            self._set(devicegui, "credstore", demo_creds)
             self._set(devicegui, "ssh_here", lambda: True)  # with or without an ssh program here
+            self._set(devicegui, "_locating", {})
+            self._set(devicegui, "_backup_windows", {})
+            self._set(devicegui, "_backup_all", None)
             session = terminal.Session
             self._set(terminal, "Session", demossh.session_factory(session))
             self._set(terminal, "OwnSession", demossh.own_session_factory(session))  # (a computer without ssh)
@@ -546,6 +606,8 @@ class Demo:
         if hasattr(app, "_top_changed"):
             app._top_changed()  # Android's title bar
         demossh.NETWORK = self.network
+        if hasattr(app, "_refresh_saved_login_dropdown"):
+            app._refresh_saved_login_dropdown()
 
     def scan(self) -> core.ScanResult:
         """The made-up devices as they are now (a firmware update, a new name, a reboot show)."""
@@ -558,35 +620,114 @@ class Demo:
 
     def saved_settings(self, settings: dict) -> dict:
         """settings.json's own values of what the demo keeps apart, whatever the app has now."""
-        saved = dict(settings)
-        for target, name, value in self.patches:
-            if target is self.app.settings:
-                if value is _MISSING:
-                    saved.pop(name, None)
-                else:
-                    saved[name] = value
-        return saved
+        with self._lock:
+            saved = dict(settings)
+            for target, name, value in self.patches:
+                if target is self.app.settings:
+                    if value is _MISSING:
+                        saved.pop(name, None)
+                    else:
+                        saved[name] = value
+            if isinstance(saved.get("factory_logins"), dict):
+                with core.FACTORY_LOGINS_LOCK:
+                    saved["factory_logins"] = {
+                        mk: list(mv) if isinstance(mv, list) else mv
+                        for mk, mv in saved["factory_logins"].items()
+                    }
+            return saved
 
     def busy(self) -> str:
         """What's still running on a made-up device, which has to finish before the demo ends."""
+        with self._lock:
+            if self.ended:
+                return ""
+            app = self.app
+            if (getattr(app, "rescanning", False) or getattr(app, "finding", False)
+                    or getattr(app, "measuring", None) is not None):
+                return _("a rescan, port search or latency measurement")
+            job = getattr(app, "device_job", None)
+            if job:  # (the phones' device tools)
+                name = job.get("name", "") if isinstance(job, dict) else str(job)
+                return _(PHONE_JOBS.get(name, name))
+            if not app.caps["mobile"]:
+                from opendisco import devicegui
+                snap = getattr(devicegui, "busy_snapshot", None)
+                if callable(snap):
+                    active = snap()
+                else:
+                    busy_lock = getattr(devicegui, "_busy_lock", None)
+                    if busy_lock is not None:
+                        with busy_lock:
+                            active = dict(devicegui._busy)
+                    else:
+                        active = dict(devicegui._busy)
+                if active:
+                    return ", ".join(sorted({_(doing) for doing in active.values()}))
+            return ""
+
+    def _close_mobile_pages(self) -> None:
+        """Close open demo pages on Android (_panels) and iOS (_open_pages), keeping Settings."""
         app = self.app
-        if app.rescanning or app.finding or app.measuring is not None:
-            return _("a rescan, port search or latency measurement")
-        job = getattr(app, "device_job", None)
-        if job:  # (the phones' device tools)
-            return _(PHONE_JOBS.get(job["name"], job["name"]))
-        if not app.caps["mobile"]:
-            from opendisco import devicegui
-            if devicegui._busy:
-                return ", ".join(sorted({_(doing) for doing in devicegui._busy.values()}))
-        return ""
+        settings_title = _("Settings")
+        panels = getattr(app, "_panels", None)
+        if panels:
+            for entry in list(reversed(panels)):
+                page = entry[0]
+                back = entry[1] if len(entry) > 1 else None
+                title = entry[2] if len(entry) > 2 else ""
+                if title == settings_title:
+                    continue
+                try:
+                    setattr(page, "_demo_force_close", True)
+                except Exception:
+                    pass
+                try:
+                    if callable(back):
+                        back()
+                    elif hasattr(app, "_pop_page"):
+                        app._pop_page(page)
+                except Exception:
+                    pass
+        if app.caps.get("platform") == "ios":
+            try:
+                from opendisco import phone, phone_ios
+                device_page = getattr(app, "page", None)
+                beside = phone.beside(app)
+                for page in list(reversed(getattr(phone_ios, "_open_pages", ()))):
+                    if getattr(page, "app", None) is not app:
+                        continue
+                    item = getattr(getattr(page, "controller", None), "navigationItem", None)
+                    title = str(getattr(item, "title", "") or "")
+                    if title == settings_title or title.startswith(settings_title + " "):
+                        continue
+                    if beside and page is device_page:
+                        continue
+                    try:
+                        setattr(page, "_demo_force_close", True)
+                    except Exception:
+                        pass
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+                    on_back = getattr(page, "on_back", None)
+                    if callable(on_back):
+                        try:
+                            on_back()
+                        except Exception:
+                            pass
+                if beside:
+                    phone.show_scan(app)
+            except Exception:
+                pass
 
     def end(self, quitting: bool = False) -> None:
         """Close what's open on the made-up devices, put back what the demo replaced, and delete its
         folder. Quitting, the app's parts stay as they are: only the folder goes."""
-        if self.ended:
-            return
-        self.ended = True
+        with self._lock:
+            if self.ended:
+                return
+            self.ended = True
         app = self.app
         if not quitting:
             if app.term is not None:
@@ -597,15 +738,39 @@ class Demo:
             if getattr(app, "ssh", None):
                 app.ssh[1].close()
             if not app.caps["mobile"]:
+                settings_title = _("Settings")
                 for window in list(app.windows):  # the device tools' windows, its notes, its hidden devices
-                    if window is not app.main_window and window.title != _("Settings"):
-                        window.on_close()  # as if closed by hand: each window's own clean-up runs
+                    if window is not app.main_window and window.title != settings_title:
+                        setattr(window, "_demo_force_close", True)
+                        try:
+                            on_close = getattr(window, "on_close", None)
+                            if callable(on_close):
+                                try:
+                                    on_close()
+                                except TypeError:
+                                    on_close(window)
+                        except Exception:
+                            pass
+                        try:
+                            window.close()
+                        except Exception:
+                            pass
+            else:
+                self._close_mobile_pages()
             demossh.NETWORK = None
             self._restore()
+            invalidate = getattr(devicetools, "_invalidate_backup_count", None)
+            if callable(invalidate):
+                invalidate()
             app._update_hidden_button()
+            if hasattr(app, "_refresh_saved_login_dropdown"):
+                app._refresh_saved_login_dropdown()
             if hasattr(app, "_top_changed"):
                 app._top_changed()
+        else:
+            demossh.NETWORK = None
         shutil.rmtree(self.folder, ignore_errors=True)
+        atexit.unregister(self._cleanup)
 
 
 # ---------------------------------------------------------------------------
@@ -674,5 +839,11 @@ def stamp_file(path) -> None:
 def cli_scan(opts, log) -> core.ScanResult:
     """The demo network for the command line (core.main prints it as it would a scan's)."""
     log(f"{STAMP}: nothing is sent on the network. ({FULL_NAME} {__version__})")
-    core.FACTORY_LOGINS_FOUND = {FACTORY: ["ubnt", "ubnt"]}  # as the app shows it
-    return scan(network(), opts)
+    with core.FACTORY_LOGINS_LOCK:
+        previous = core.FACTORY_LOGINS_FOUND
+        core.FACTORY_LOGINS_FOUND = {FACTORY: ["ubnt", "ubnt"]}  # as the app shows it
+    try:
+        return scan(network(), opts)
+    finally:
+        with core.FACTORY_LOGINS_LOCK:
+            core.FACTORY_LOGINS_FOUND = previous

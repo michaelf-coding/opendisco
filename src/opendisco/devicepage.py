@@ -31,6 +31,7 @@ import re
 import secrets
 import sys
 import time
+import traceback
 
 from opendisco import core, linkhealth, mainview, records, vulns, webpane
 from opendisco.i18n import N_, _, tr
@@ -580,6 +581,7 @@ def page_html(dark: bool = False) -> str:
 # -- the web view --------------------------------------------------------------------------
 ROOT = "https://device.invalid/"  # the page's own address: nothing is ever fetched from it
 POLL = 0.15  # seconds between asking the page for its clicks, while it shows a device
+POLL_IDLE = 0.30  # seconds between click checks after prolonged idle
 TICK = 1.0  # seconds between on_tick calls, for what changes with no word to the app (a tool that's busy)
 ANSWER_WITHIN = 5.0  # seconds the page has to answer a question
 LOAD_WITHIN = 15.0  # seconds a page loaded has to come up
@@ -618,17 +620,20 @@ class Pane(webpane.Bridge):
         self.unguarded = False  # Windows: Toga's leave to navigate couldn't be taken back (said once)
         self.gave_up = ""  # the Log's line on why the pane gave up, once it has
         self.lasting: list = []  # its Log lines that stay true, for the app to write again (see above)
+        self._idle_polls = 0
         self.view = toga.WebView(style=Pack(flex=1))
         self._refuse_navigation()
         self._load()
 
     def show(self, wanted: dict) -> None:
         self.wanted = wanted
+        self._idle_polls = 0
         self._send()
         self._start_pump()
 
     def front(self, tab: str) -> None:
         """Bring a tab to the front (its name in TABS)."""
+        self._idle_polls = 0
         self._js(as_script("pick", tab))
 
     def set_theme(self, dark: bool) -> None:
@@ -760,19 +765,33 @@ class Pane(webpane.Bridge):
                     if raw is None or str(raw) in ("None", "null", ""):
                         self._lost("its page is gone")  # the view started over: an empty page answers null
                         continue
-                    for item in json.loads(str(raw)):
-                        if isinstance(item, list) and len(item) == 3 and all(isinstance(x, str) for x in item):
-                            self.said(*item)
+                    items = json.loads(str(raw))
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # the view itself failed, or took too long: the page is taken as gone
                     self._lost(type(e).__name__)
                     await asyncio.sleep(1.0)
                     continue
-                await asyncio.sleep(POLL)
-                since += POLL
+                if items:
+                    self._idle_polls = 0
+                else:
+                    self._idle_polls += 1
+                for item in items:
+                    if isinstance(item, list) and len(item) == 3 and all(isinstance(x, str) for x in item):
+                        try:
+                            self.said(*item)
+                        except Exception:
+                            if self.log:
+                                self.log(traceback.format_exc())
+                wait = POLL_IDLE if self._idle_polls >= 20 else POLL
+                await asyncio.sleep(wait)
+                since += wait
                 if since >= TICK and self.on_tick:
                     since = 0.0
-                    self.on_tick()
+                    try:
+                        self.on_tick()
+                    except Exception:
+                        if self.log:
+                            self.log(traceback.format_exc())
         finally:  # (the next show() starts it again, unless it gave up)
             self.pumping = False

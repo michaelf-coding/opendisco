@@ -50,6 +50,7 @@ from opendisco.i18n import _, tr
 real = devicetools.sshrun  # the module this one stands in for (it stays devicetools' choice)
 
 NETWORK = None  # the demo's Network while it shows; None otherwise
+_KNOWN_HOSTS_LOCK = threading.Lock()
 # Seconds things take on the made-up gear: about what the real gear takes, but minutes are cut short.
 DELAYS = {"login": 0.3, "hop": 0.15, "no answer": 1.5, "copy rate": 4_000_000, "save": 1.2, "apply": 2.5,
           "commit": 2.0, "image write": 15.0, "firmware write": 3.0, "firmware offline": 45.0, "reboot offline": 25.0,
@@ -87,11 +88,11 @@ def available() -> bool:
     return True if NETWORK is not None else real.available()
 
 
-def run(login, command: str, timeout: float = 60, stop=None):
+def run(login, command: str, timeout: float = 60, stop=None, connect_timeout: float | None = None):
     """Run a command on the device (real.run for a real login)."""
     if not _demo(login):
-        return real.run(login, command, timeout, stop)
-    gear = _network().connect(login, stop)
+        return real.run(login, command, timeout, stop, connect_timeout=connect_timeout)
+    gear = _network().connect(login, stop, connect_timeout=connect_timeout)
     out, err, code = gear.shell(login.user).run(command, timeout=timeout)
     return real.Result(code, out, err)
 
@@ -137,14 +138,14 @@ def _wait_copy(size: int, progress, stop) -> None:
             progress(100 * n // steps)
 
 
-def ssh_command(login, command, *extra) -> list:
+def ssh_command(login, command, *extra, connect_timeout: float | None = None) -> list:
     """What the Terminal tab runs for an SSH session (devicegui): ssh's own arguments, which the
     demo's session (session_factory) reads back."""
     if not _demo(login):
-        return real.ssh_command(login, command, *extra)
+        return real.ssh_command(login, command, *extra, connect_timeout=connect_timeout)
     jump = ["-J", ",".join(f"{hop.user}@{hop.ip}:{hop.port}" for hop in login.via)] if login.via else []
     return ["ssh", *extra, *jump, "-p", str(login.port), "-o", f"HostKeyAlias={login.alias}",
-            "-o", f'UserKnownHostsFile="{login.known_hosts}"', "-l", login.user, login.ip,
+            "-o", f'UserKnownHostsFile="{login.known_hosts}"', "-l", login.user, "--", login.ip,
             *([command] if command else [])]
 
 
@@ -238,7 +239,8 @@ def find_ports(res, d, kind: str, log, progress=None) -> list:
     core.STOP.clear()
     gear = NETWORK.find(d.ip) if NETWORK else None
     reach = gear if gear and gear.direct and gear.up else None
-    order = core.search_order(kind, res.inv.devices.values())
+    order = core.search_order(kind, res.inv.snapshot_devices() if hasattr(res.inv, "snapshot_devices")
+                              else res.inv.devices.values())
     d.ports = d.ports or []
     checked, chunk = 0, 2048
     log(f"Checking every TCP port on {d.ip}" + ("" if kind == "all" else f" for {core.SERVICE_NAMES[kind]}")
@@ -325,18 +327,30 @@ class Network:
     def find(self, ip: str):
         return self.gears.get(ip)
 
-    def connect(self, login, stop=None):
+    def connect(self, login, stop=None, connect_timeout: float | None = None):
         """The device at the end of the login's route, logged in to: what ssh would have done
         (each device on the way, its host key, then the password)."""
         route = [*login.via, login]
         for n, hop in enumerate(route):
-            time.sleep(DELAYS["login"] if n == 0 else DELAYS["hop"])
+            delay = DELAYS["login"] if n == 0 else DELAYS["hop"]
+            if stop is not None:
+                if stop.wait(delay):
+                    raise real.SSHError(_("Cancelled."), "cancelled")
+            else:
+                time.sleep(delay)
             if stop is not None and stop.is_set():
                 raise real.SSHError(_("Cancelled."), "cancelled")
             gear = self.find(hop.ip)
             on_the_way = hop is not login
             if gear is None or not gear.up or (n == 0 and not gear.direct):
-                time.sleep(DELAYS["no answer"])
+                no_ans = DELAYS["no answer"]
+                if connect_timeout is not None:
+                    no_ans = min(no_ans, max(0.0, float(connect_timeout)))
+                if stop is not None:
+                    if stop.wait(no_ans):
+                        raise real.SSHError(_("Cancelled."), "cancelled")
+                else:
+                    time.sleep(no_ans)
                 raise real.SSHError(tr("No SSH answer from {ip} port {port}, on the way to {target} (timed out).",
                                        ip=hop.ip, port=hop.port, target=login.ip) if on_the_way else
                                     tr("No SSH answer from {ip} port {port} (timed out).", ip=hop.ip, port=hop.port),
@@ -518,22 +532,23 @@ class Gear:
 
     def check_host_key(self, login) -> None:
         """Trusted the first time and filed under its alias (known_hosts); a different one is refused."""
-        try:
-            lines = login.known_hosts.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            lines = []
-        filed = [" ".join(line.split()[1:3]) for line in lines if line.split()[:1] == [login.alias]]
-        if filed and self.host_key not in filed:
-            raise real.SSHError(tr("The SSH key of {ip} changed since the last connection: it was reset or replaced, "
-                                   "or something is in between. If that's expected, forget its saved SSH key, then try "
-                                   "again.", ip=login.ip), "key")
-        if not filed:
+        with _KNOWN_HOSTS_LOCK:
             try:
-                login.known_hosts.parent.mkdir(parents=True, exist_ok=True)
-                with login.known_hosts.open("a", encoding="utf-8") as f:
-                    f.write(f"{login.alias} {self.host_key}\n")
+                lines = login.known_hosts.read_text(encoding="utf-8").splitlines()
             except OSError:
-                pass
+                lines = []
+            filed = [" ".join(line.split()[1:3]) for line in lines if line.split()[:1] == [login.alias]]
+            if filed and self.host_key not in filed:
+                raise real.SSHError(tr("The SSH key of {ip} changed since the last connection: it was reset or replaced, "
+                                       "or something is in between. If that's expected, forget its saved SSH key, then try "
+                                       "again.", ip=login.ip), "key")
+            if not filed:
+                try:
+                    login.known_hosts.parent.mkdir(parents=True, exist_ok=True)
+                    with login.known_hosts.open("a", encoding="utf-8") as f:
+                        f.write(f"{login.alias} {self.host_key}\n")
+                except OSError:
+                    pass
 
     def shell(self, user: str):
         return Ash(self, user)
@@ -565,7 +580,7 @@ class Gear:
             m = re.search(r"host-name (\S+)", text)
         if m:
             self.name = m.group(1).strip()
-        if self.is_default and "ubnt" not in self.users():
+        if self.is_default and not self.accepts("ubnt", "ubnt"):
             self.is_default = False
 
     # -- what it says of itself ---------------------------------------------------------
@@ -1292,10 +1307,32 @@ def _cat(shell, argv, stdin, out, err):
 
 
 def _rm(shell, argv, stdin, out, err):
-    force, code = "-f" in argv or "-rf" in argv, 0
-    for name in (a for a in argv[1:] if not a.startswith("-")):
+    force = False
+    recursive = False
+    names = []
+    opts_done = False
+    for a in argv[1:]:
+        if not opts_done and a == "--":
+            opts_done = True
+        elif not opts_done and a.startswith("-") and len(a) > 1:
+            flags = a[1:]
+            if "f" in flags:
+                force = True
+            if "r" in flags or "R" in flags:
+                recursive = True
+        else:
+            names.append(a)
+    code = 0
+    for name in names:
         with shell.gear.lock:
-            if shell.gear.files.pop(name, None) is None and not force:
+            removed = shell.gear.files.pop(name, None) is not None
+            if recursive:
+                prefix = name.rstrip("/") + "/"
+                children = [p for p in shell.gear.files if p.startswith(prefix)]
+                for p in children:
+                    shell.gear.files.pop(p, None)
+                removed = removed or bool(children)
+            if not removed and not force:
                 err(f"rm: can't remove '{name}': No such file or directory\n")
                 code = 1
     return code
@@ -1352,6 +1389,25 @@ def _md5sum_bytes(shell, argv, stdin, out, err):
             code = 1
         else:
             out(f"{hashlib.md5(data).hexdigest()}  {name}\n")
+    return code
+
+
+def _sha256sum_bytes(shell, argv, stdin, out, err):
+    """sha256sum, reading a file's own bytes (or stdin)."""
+    names = argv[1:]
+    if not names:
+        found, code = _files(shell, [], stdin, err, who="sha256sum")
+        for name, text in found:
+            out(f"{hashlib.sha256(text.encode('utf-8', 'surrogateescape')).hexdigest()}  {name}\n")
+        return code
+    code = 0
+    for name in names:
+        data = shell.gear.read(name)
+        if data is None:
+            err(f"sha256sum: can't open '{name}': No such file or directory\n")
+            code = 1
+        else:
+            out(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
     return code
 
 
@@ -1930,8 +1986,8 @@ def devicetools_lines(data: bytes) -> list:
 BUILTINS = {"echo": _echo, "printf": _printf, "test": _test, "[": _test, "exit": _exit, "trap": _trap,
             "sh": _sh, "exec": _exec, "command": _command, "which": _command, "true": _true, ":": _true,
             "false": _false, "cat": _cat, "rm": _rm, "mv": _mv, "cp": _cp, "touch": _touch,
-            "md5sum": _md5sum_bytes, "wc": _wc, "head": _head_tail, "tail": _head_tail, "grep": _grep,
-            "sed": _sed, "id": _id, "uname": _uname, "sleep": _sleep, "date": _date, "uptime": _uptime,
+            "md5sum": _md5sum_bytes, "sha256sum": _sha256sum_bytes, "wc": _wc, "head": _head_tail, "tail": _head_tail,
+            "grep": _grep, "sed": _sed, "id": _id, "uname": _uname, "sleep": _sleep, "date": _date, "uptime": _uptime,
             "hostname": _hostname, "ls": _ls, "nc": _nc, "sg": _sg, "sudo": _sudo, "help": _help,
             "chmod": _true, "mkdir": _true, "sync": _true, "umask": _true, "df": _df}
 COMMANDS = {"ip": _ip, "ifconfig": _ifconfig, "cfgmtd": _cfgmtd, "softrestart": _softrestart,
@@ -1964,6 +2020,7 @@ class Program:
         self.network, self.target, self.write, self.ended = network, target, write, ended
         self.line, self.queue, self.busy, self.done = "", [], False, False
         self.lock = threading.Lock()
+        self.stopping = None
         self.stage = "password" if not target.get("password") else "login"  # none given: asked, as ssh does
         self.gear = None
         self.shell = None
@@ -1979,6 +2036,8 @@ class Program:
         try:
             gear = self.network.find(t["ip"])
             time.sleep(DELAYS["login"])
+            if self.done:
+                return
             if gear is None or not gear.up or not (gear.direct or t.get("via")):
                 time.sleep(DELAYS["no answer"])
                 return self._end(f"ssh: connect to host {t['ip']} port {t['port']}: Operation timed out")
@@ -1995,6 +2054,8 @@ class Program:
                 return self._end(f"{t['user']}@{t['ip']}: Permission denied (publickey,password).")
         except Exception as e:  # never leave the session hanging
             return self._end(f"{type(e).__name__}: {e}")
+        if self.done:
+            return
         self.gear, self.shell = gear, Ash(gear, t["user"])
         if t.get("command"):
             return self._run_once(t["command"])
@@ -2070,6 +2131,8 @@ class Program:
         if stripped.startswith("ping "):
             return self._ping(stripped.split()[-1])
         out, err, _code = self.shell.run(command) if stripped else ("", "", 0)
+        if self.done:
+            return
         text = (out + err).replace("\r\n", "\n").replace("\n", "\r\n")
         if not self.gear.up:
             self.write(text)
@@ -2082,12 +2145,17 @@ class Program:
             self._ping(command.split()[-1])
             return self._end("")
         out, err, code = self.shell.run(command)
+        if self.done:
+            return
         self.write((out + err).replace("\n", "\r\n"))
         self._end("" if code == 0 else f"exit code {code}")
 
     def _ping(self, ip: str) -> None:
         stop = threading.Event()
-        self.stopping = stop
+        with self.lock:
+            if self.done:
+                return
+            self.stopping = stop
         self.busy = True
         original = self.feed
 
@@ -2101,12 +2169,18 @@ class Program:
             ping(ip, lambda line: self.write(line.replace("\n", "\r\n") + "\r\n"), stop.is_set, source=self.gear)
         finally:
             self.feed = original
+            with self.lock:
+                if self.stopping is stop:
+                    self.stopping = None
         self.busy = False
-        if not self.target.get("command"):
+        if not self.done and not self.target.get("command"):
             self.write(self._prompt())
 
     def _end(self, reason: str) -> None:
         with self.lock:
+            stopping = self.stopping
+            if stopping is not None:
+                stopping.set()
             if self.done:
                 return
             self.done = True
@@ -2158,6 +2232,9 @@ def parse_ssh(argv: list) -> dict:
     target = {"port": 22, "user": "", "alias": None, "known_hosts": None, "via": False, "command": None}
     args, rest = iter(argv[1:]), []
     for a in args:
+        if a == "--":
+            rest += list(args)
+            break
         if a in ("-p", "-l", "-o", "-F", "-J", "-L", "-i", "-b", "-c", "-m", "-E"):
             value = next(args, "")
             if a == "-p":
@@ -2167,7 +2244,7 @@ def parse_ssh(argv: list) -> dict:
             elif a == "-J":
                 target["via"] = True
             elif a == "-o":
-                key, _, val = value.partition("=")
+                key, _sep, val = value.partition("=")
                 if key == "HostKeyAlias":
                     target["alias"] = val
                 elif key == "UserKnownHostsFile":
@@ -2196,6 +2273,7 @@ def session_factory(real_session):
         def start(self) -> None:
             self.typed, self.tail = set(), b""
             self.alive = True
+            self._closing = False
             self.program = None
             emit = lambda text: self._emit(text.encode("utf-8"))  # noqa: E731
             if self.kind == "ping" and self.argv and not self.argv[0].endswith("ssh"):
@@ -2220,9 +2298,13 @@ def session_factory(real_session):
         def _ping(self, ip, emit) -> None:
             ping(ip, lambda line: emit(line.replace("\n", "\r\n") + "\r\n"), self.stop.is_set)
             self.alive = False
-            self._emit(self._ended(0))
+            if not self._closing:
+                self._emit(self._ended(0))
 
         def _closed(self, reason: str) -> None:
+            if self._closing:
+                self.alive = False
+                return
             if reason:
                 self._emit(f"{reason}\r\n".encode())
             self.alive = False
@@ -2241,11 +2323,12 @@ def session_factory(real_session):
                 self.size = (rows, cols)
 
         def close(self) -> None:
+            self._closing = True
             self.password = None
             if getattr(self, "stop", None):
                 self.stop.set()
             if self.program is not None:
-                self.program.done = True
+                self.program._end("")
             self.alive = False
 
     return DemoSession

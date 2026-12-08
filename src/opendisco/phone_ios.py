@@ -9,6 +9,7 @@ beside it, in a split view (_Split). At a compact width the iPad app is the iPho
 pushed over the list. Changing between the two moves the open pages across.
 """
 import math
+import weakref
 from pathlib import Path
 
 import toga
@@ -77,6 +78,7 @@ def _nav_watcher():
                         page.stacked = True
                     elif page.stacked:
                         _open_pages.remove(page)
+                        page._run_cleanups()
                         if page.on_back:
                             page.on_back()
                 for app in apps.values():
@@ -100,11 +102,21 @@ class Page:
         from toga_iOS.container import ControlledContainer
         self.app, self.content, self.laid_out, self.on_back = app, content, None, on_back
         self.stacked = False  # seen on a navigation stack
+        self._cleanups = []
         self.container = ControlledContainer(on_refresh=lambda container: None, on_native_layout=self._layout)
         content.app = app
         self.container.content = content._impl
         self.controller = self.container.controller
         self.controller.view.backgroundColor = _class_value(_objc("UIColor"), "systemBackgroundColor")
+
+    def _run_cleanups(self):
+        cleanups = self._cleanups
+        self._cleanups = []
+        for fn in cleanups:
+            try:
+                fn()
+            except Exception:
+                pass
 
     def _layout(self, container):
         """Lay the content out below the title bar whenever the page changes size (rotation),
@@ -147,6 +159,7 @@ class Page:
     def close(self):
         if self in _open_pages:
             _open_pages.remove(self)
+        self._run_cleanups()
         nav = self.controller.navigationController
         if nav is None:
             return
@@ -786,14 +799,37 @@ class Picker:
 def watch_keyboard(app, widget, follow: bool = True):
     """Keep a text view clear of the on-screen keyboard while it's up: the part it covers can be
     scrolled into view. follow: show its last lines (the SSH session's console, as commands are
-    typed under it); otherwise the text being edited stays where it is (the config editor)."""
+    typed under it); otherwise the text being edited stays where it is (the config editor).
+    Returns an idempotent unwatch() callback that removes the notification observer."""
     try:
         from rubicon.objc import Block, ObjCInstance, objc_id
         from rubicon.objc.types import UIEdgeInsetsMake
         center = _class_value(_objc("NSNotificationCenter"), "defaultCenter")
+        ref = weakref.ref(widget)
+        entry = None
+
+        def unwatch():
+            nonlocal entry
+            if entry is None:
+                return
+            current, entry = entry, None
+            try:
+                center.removeObserver(current[1])
+            except Exception:
+                pass
+            watchers = getattr(app, "_keyboard_watchers", None)
+            if watchers is not None:
+                try:
+                    watchers.remove(current)
+                except ValueError:
+                    pass
 
         def moved(note) -> None:
-            view = widget._impl.native
+            target = ref()
+            if target is None:
+                unwatch()
+                return
+            view = target._impl.native
             if view.window is None:
                 return
             keyboard = ObjCInstance(note).userInfo.objectForKey("UIKeyboardFrameEndUserInfoKey").CGRectValue
@@ -802,17 +838,20 @@ def watch_keyboard(app, widget, follow: bool = True):
             view.contentInset = UIEdgeInsetsMake(0, 0, covered, 0)
             view.verticalScrollIndicatorInsets = UIEdgeInsetsMake(0, 0, covered, 0)
             if follow:
-                widget.scroll_to_bottom()
+                target.scroll_to_bottom()
             elif view.isFirstResponder() and covered:  # the line being edited comes out from under it
                 view.scrollRangeToVisible(view.selectedRange)
 
         if not hasattr(app, "_keyboard_watchers"):
-            app._keyboard_watchers = []  # (block, observer) for each view, kept alive
+            app._keyboard_watchers = []  # (block, observer) for each active view, removed by unwatch()
         block = Block(moved, None, objc_id)
-        app._keyboard_watchers.append((block, center.addObserverForName(
-            "UIKeyboardWillChangeFrameNotification", object=None, queue=None, usingBlock=block)))
+        observer = center.addObserverForName(
+            "UIKeyboardWillChangeFrameNotification", object=None, queue=None, usingBlock=block)
+        entry = (block, observer)
+        app._keyboard_watchers.append(entry)
+        return unwatch
     except Exception:
-        pass  # the console still scrolls by hand
+        return lambda: None  # the console still scrolls by hand
 
 
 def plain_entry(widget, send: bool = False, new_password: bool = False):
@@ -856,10 +895,8 @@ def done_bar(app, widget):
     does too."""
     try:
         from rubicon.objc import Block, objc_id
-        if not hasattr(app, "_done_blocks"):
-            app._done_blocks = []  # kept alive
         block = Block(lambda action: end_editing(app), None, objc_id)
-        app._done_blocks.append(block)
+        widget._done_block = block  # kept alive only for the widget's lifetime
         UIBarButtonItem = _objc("UIBarButtonItem")
         done = _objc("UIAction").actionWithTitle(_("Done"), image=None, identifier=None, handler=block)
         bar = _objc("UIToolbar").alloc().init()

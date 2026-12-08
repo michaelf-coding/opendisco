@@ -20,7 +20,7 @@ import toga
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, devicetools, fullexport, i18n, linkhealth, phone, phonessh, terms
+from opendisco import core, credprobe, devicetools, fullexport, i18n, linkhealth, phone, phonessh, sshcommon, terms, util
 from opendisco.i18n import N_, _, tr
 
 
@@ -38,8 +38,8 @@ def _say(app, text: str, begins: bool = False):
 
 def update_buttons(app, d):
     """Enable the device tools for what the open device can do. The button of what can be stopped
-    reads Stop (a firmware download, waiting for a reboot); Locate reads Stop locating while the
-    LED blinks."""
+    reads Stop (a firmware download, waiting for a reboot, a credential recheck); Locate reads
+    Stop locating while the LED blinks."""
     job = app.device_job
     idle = bool(d and d.ip and app.result) and not (app.running or app.rescanning or app.finding or job)
     ubiquiti = bool(d and (d.info.get("firmware") or d.info.get("platform")))
@@ -51,12 +51,16 @@ def update_buttons(app, d):
         button.enabled = idle and devicetools.offers(d, action)[0] and ssh
     retitle(app.reboot_button, _("Stop") if stoppable == "reboot" else _("Reboot"))
     app.reboot_button.enabled = app.reboot_button.enabled or stoppable == "reboot"
-    kept = bool(d and d.mac and devicetools.list_backups(d.mac))
+    kept = bool(d and d.mac and devicetools.backup_count(d.mac))
     app.backups_button.enabled = bool(d and d.mac) and not job and (
         kept or (idle and devicetools.offers(d, "backup")[0] and ssh))
     locating = bool(d and d.key in app.phone_locating)
     retitle(app.locate_button, _("Stop locating") if locating else _("Locate"))
     app.locate_button.enabled = locating or (idle and devicetools.offers(d, "locate")[0] and ssh)
+    recheck_button = getattr(app, "recheck_device_button", None)
+    if recheck_button is not None:
+        retitle(recheck_button, _("Stop") if stoppable == "recheck" else _("Recheck credentials"))
+        recheck_button.enabled = (idle and bool(d and d.ip and credprobe.is_ubiquiti(d))) or stoppable == "recheck"
     app.link_button.enabled = idle and devicetools.offers(d, "link")[0] and ssh
     backing_up = bool(job and job["name"] == "backup_all")
     retitle(app.backup_all_button, _("Stop") if backing_up else _("Back up all"))
@@ -93,10 +97,11 @@ def _reporter(app):
 
     def show(text, percent):
         if text and text.split("…")[0] != shown["step"].split("…")[0]:
-            phone.say(app, text.rstrip(" 0123456789s"))
+            cleaned = util.strip_elapsed(text)
+            phone.say(app, cleaned)
             job = app.device_job  # kept by device for the Full Export
             if job:
-                fullexport.keep_activity(app, job["key"], job["name"], text.rstrip(" 0123456789s"))
+                fullexport.keep_activity(app, job["key"], job["name"], cleaned)
         shown["step"] = text or shown["step"]
         app.status.text = shown["step"] + (f"  {percent:.0f}%" if percent is not None else "")
 
@@ -249,7 +254,7 @@ async def config(app):
         return
     kind = devicetools.config_kind(d)
     login = await phone.ask_route(app, d, tr("Log in to read its configuration ({file}).",
-                                             file=devicetools.CONFIG_FILES[kind]))
+                                             file=devicetools.CONFIG_FILES.get(kind) or _("its config")))
     if not login:
         return
     _say(app, tr("Reading the config of {ip}…", ip=d.ip), begins=True)
@@ -290,7 +295,7 @@ class ConfigPage:
                                     style=Pack(flex=1)),
                         toga.Button(_("Apply"), on_press=lambda w, **kw: app.loop.create_task(self._write(True)),
                                     style=Pack(flex=1))]
-        about = _(ABOUT_CONFIG[kind]).format(file=devicetools.CONFIG_FILES[kind])
+        about = _(ABOUT_CONFIG[kind]).format(file=devicetools.CONFIG_FILES.get(kind) or _("its config"))
         if d.mac:
             about = i18n.sentences(about, _("What it has is kept as a backup before each write."))
         about = app._wrap(about)
@@ -301,12 +306,17 @@ class ConfigPage:
             ui.style_button(button, look)
         ui.monospaced(self.box, 10)
         phone.hook(app, "plain_entry")(self.box)
-        phone.hook(app, "watch_keyboard")(app, self.box, follow=False)
         phone.hook(app, "done_bar")(app, self.box)
         self.page = ui.Page(app, content, on_back=self.leaving)
+        self._watch_keyboard()
         self._pending(pending)
         self._enable(True)
         self.page.show(_("Config"), _label(d))
+
+    def _watch_keyboard(self):
+        unwatch = phone.hook(self.app, "watch_keyboard")(self.app, self.box, follow=False)
+        if callable(unwatch) and hasattr(self.page, "_cleanups"):
+            self.page._cleanups.append(unwatch)
 
     def _pending(self, pending):
         self.state.text = self.app._wrap(_("It has changes that aren't applied yet (made in its web UI, or saved "
@@ -318,12 +328,16 @@ class ConfigPage:
     def leaving(self):
         """Back: with edits not saved, ask; keeping them shows the page again. (Not while they're
         being written: they're on their way.)"""
+        if (getattr(self.page, "_demo_force_close", False)
+                or getattr(getattr(self.page, "content", None), "_demo_force_close", False)):
+            return
         if self._changed() and not self.writing:
             self.app.loop.create_task(self._discard_or_keep())
 
     async def _discard_or_keep(self):
         if not await _alert(self.app, _("Discard the changes?"), _("The edits haven't been saved to the device."),
                             question=True):
+            self._watch_keyboard()
             self.page.show(_("Config"), _label(self.d))
 
     def _enable(self, on: bool):
@@ -508,6 +522,13 @@ async def _new_login_page(app, d, login, text):
 
     def change(*args, **kwargs):
         phone.hook(app, "end_editing")(app)
+        username = user.value.strip()
+        if not username:
+            trouble.text = _("Logging in needs a username.")
+            return
+        if not sshcommon.valid_user(username):
+            trouble.text = _("A username can't have spaces, quotes or line breaks.")
+            return
         if first.value != second.value:
             trouble.text = _("The two passwords differ.")
             return
@@ -515,12 +536,12 @@ async def _new_login_page(app, d, login, text):
             trouble.text = _("The new password is empty.")
             return
         try:
-            new_text, scheme = devicetools.new_login(d, login, text, user.value.strip(), first.value)
+            new_text, scheme = devicetools.new_login(d, login, text, username, first.value)
         except devicetools.ToolError as e:
             trouble.text = app._wrap(str(e))
             return
         close()
-        finish((new_text, user.value.strip(), first.value, scheme))
+        finish((new_text, username, first.value, scheme))
 
     def cancel(*args, **kwargs):
         close()
@@ -647,7 +668,8 @@ class BackupsPage:
                  _("on the device now") if other == "now" else tr("backup {date}", date=other.date))
         if other == "now":
             login = await phone.ask_route(app, d, tr("Log in to read its config ({file}) and compare it with the "
-                                                     "backup taken {date}.", file=devicetools.CONFIG_FILES[kind],
+                                                     "backup taken {date}.",
+                                                     file=devicetools.CONFIG_FILES.get(kind) or _("its config"),
                                                      date=backup.date))
             if not login:
                 return
@@ -694,7 +716,7 @@ class BackupsPage:
         app, d = self.app, self.d
         kind = devicetools.config_kind(d)
         login = await phone.ask_route(app, d, tr("Log in to back up its config ({file}).",
-                                                 file=devicetools.CONFIG_FILES[kind]))
+                                                 file=devicetools.CONFIG_FILES.get(kind) or _("its config")))
         if not login:
             return
         job = _begin(app, d, "backup")  # (the one job: the demo, say, doesn't end under it)
@@ -720,6 +742,22 @@ class BackupsPage:
                                        date=backup.date, count=len(self.backups)))
         app._append_log(tr("Config backup of {device}: {path}", device=_label(d), path=backup.path), status=False)
 
+    def _cleanup_opened(self, path):
+        try:
+            opened = (Path(self.app.paths.cache) / "opened").resolve()
+            picked = Path(path).resolve()
+            if opened not in picked.parents:
+                return
+            picked.unlink(missing_ok=True)
+            parent = picked.parent
+            if parent != opened and opened in parent.parents:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
     async def upload_file(self, widget, **kwargs):
         try:
             path = await self.opener(self.app)
@@ -728,7 +766,10 @@ class BackupsPage:
                                                 or e))
             return
         if path:
-            await upload(self.app, self.d, path=path)
+            try:
+                await upload(self.app, self.d, path=path)
+            finally:
+                self._cleanup_opened(path)
 
     async def restore(self, widget, **kwargs):
         backup = self._picked()
@@ -739,7 +780,9 @@ class BackupsPage:
         backup = self._picked()
         if backup is None:
             return
-        name = f"{(self.d.name or self.d.mac or 'device').replace(' ', '_')}_{backup.path.name}"
+        who = util.safe_filename(self.d.name or self.d.mac, fallback="device")
+        safe_tail = util.safe_filename(backup.path.name, fallback="config.txt")
+        name = f"{who}_{safe_tail}"
         await self.app._save_export(name, _("Save a copy of the config"), [backup.path.suffix.lstrip(".") or "txt"],
                                     lambda path: shutil.copyfile(backup.path, path))
 
@@ -795,9 +838,14 @@ def _saved_login(app, d, via: tuple = ()):
     password only while the app runs (app.phone_passwords). None without both."""
     saved = app.settings.get("device_logins", {}).get(d.mac) if d.mac else None
     password = app.phone_passwords.get(d.key)
-    if not saved or not saved.get("user") or password is None:
+    user = saved.get("user") if isinstance(saved, dict) else None
+    if not saved or not user or not sshcommon.valid_user(user) or password is None:
         return None
-    return phonessh.Login(d.ip, int(saved.get("port") or d.port("ssh")), saved["user"], password,
+    try:
+        port = sshcommon.validate_port(int(saved.get("port") or d.port("ssh")))
+    except (TypeError, ValueError):
+        return None
+    return phonessh.Login(d.ip, port, user, password,
                           phonessh.host_key_alias(d.mac, d.ip), app.known_hosts, via)
 
 
@@ -913,7 +961,7 @@ class BackupAllPage:
         if app.device_job:
             return
         login = await phone.ask_route(app, d, tr("Log in to back up its config ({file}).",
-                                                 file=devicetools.CONFIG_FILES[job.kind]))
+                                                 file=devicetools.CONFIG_FILES.get(job.kind) or _("its config")))
         if not login:
             return
         taken = _begin(app, d, "backup")
@@ -1175,6 +1223,94 @@ def _without_advice(message: str) -> str:
     return message[:end.start()] + ("。" if end.group() == "。" else ".")
 
 
+# -- credential recheck --------------------------------------------------------------
+class _MobileRecheckOpts:
+    """Minimal opts stand-in for mobile credential recheck (in-memory only; no OS keyring)."""
+
+    def __init__(self, app):
+        self.check_default_login = True
+        self.selected_logins = []
+        self.save_device_credentials = False
+        self.known_hosts = getattr(app, "known_hosts", None)
+
+
+async def recheck_credentials(app):
+    """Recheck factory-default credentials on the open Ubiquiti device (SSH via phonessh or
+    HTTPS/HTTP fallback), then re-diagnose so FACTORY-LOGIN warnings appear or clear; Stop
+    cancels an in-progress recheck."""
+    job = app.device_job
+    if job:
+        if job["name"] == "recheck" and job["stop"]:
+            job["stop"].set()
+            _say(app, _("Stopping…"))
+        return
+    if app.running or app.rescanning or app.finding:
+        app.status.text = _("Works once the scan has finished.")
+        return
+    d = app._selected_device()
+    if d is None or not app.result or not d.ip or not credprobe.is_ubiquiti(d):
+        _say(app, _("No device to recheck."))
+        return
+    via_map = None
+    if phone.route(app, d):
+        via = await phone.ask_route(app, d, tr("Log in to recheck credentials on {ip}.", ip=d.ip), hops_only=True)
+        if via is None:
+            return
+        if via:
+            via_map = {d.key: via}
+    if app.running or app.rescanning or app.finding or app.device_job or not app.result:
+        return
+    stop = threading.Event()
+    job = _begin(app, d, "recheck", stop)
+    if job is None:
+        return
+    opts = _MobileRecheckOpts(app)
+    targets = {d.key, *core.device_macs(d)}
+    checked = getattr(app, "_cred_checked", None)
+    checked_copy = set(checked) if isinstance(checked, set) else set()
+    stats = {}
+    _say(app, tr("Rechecking credentials on {count} device(s)…", count=1), begins=True)
+
+    def log_cb(msg):
+        app._from_worker(phone.say, app, msg)
+
+    def work():
+        return credprobe.probe_inventory(
+            app.result.inv,
+            opts,
+            log=log_cb,
+            stop=stop,
+            checked=checked_copy,
+            targets=targets,
+            via_map=via_map,
+            stats=stats,
+        )
+
+    hits = 0
+    try:
+        hits = await _work(app, work)
+    finally:
+        _end(app, job)
+    if isinstance(checked, set):
+        checked.update(checked_copy)
+    if hasattr(app, "_persist_cred_checked"):
+        app._persist_cred_checked()
+    app._save_settings()
+    app._rediagnose()
+    if app._selected_device() is d and hasattr(app, "details"):
+        app.details.value = core.render_details(d)
+    if stop.is_set():
+        _say(app, _("Cancelled."))
+        return
+    if hits:
+        _say(app, tr("Credential recheck: {hits} device(s) accepted a login.", hits=hits))
+        factory = core.device_factory_login(d)
+        if factory is not None:
+            await _alert(app, _("Factory login"), f"{_label(d)}\n\n{core.factory_login_text(factory[0])}")
+    else:
+        _say(app, _("Credential recheck: no default or saved login worked."))
+
+
 # -- scan from a device given by its address -----------------------------------------
 async def scan_address(app):
     """Log in to a device by its address (one the scan didn't find, over a VPN, say), list it,
@@ -1188,10 +1324,10 @@ async def scan_address(app):
     login = await _address_page(app)
     if not login:
         return
-    if app.running or app.rescanning or app.finding:
+    if app.running or app.rescanning or app.finding or app.device_job:
         app.status.text = _("A scan started meanwhile: scan from the address again once it has finished.")
         return
-    result = app.result or core.ScanResult(core.parse_args([]), [], [], [], [], [], [], core.Inventory(), None, 0.0)
+    result = app.result or core.empty_scan_result()
     app.rescanning = True
     app.spinner.start()
     app.status.text = tr("Reading what {ip} sees…", ip=login.ip)
@@ -1204,6 +1340,7 @@ async def scan_address(app):
     finally:
         app.rescanning = False
         app.spinner.stop()
+        phone.update_tools(app)
     if app.result is None and not app.running:
         app.result = result  # the list's devices from now on, as a scan's would be
         app.export_button.enabled = True
@@ -1247,12 +1384,15 @@ async def _address_page(app):
     trouble = toga.Label("")
     label = Pack(width=90)
     row = Pack(direction=ROW, align_items="center", gap=8)
+    failed = {"alias": None, "ip": None}
 
     def finish(login):
         if not answer.done():
             answer.set_result(login)
 
     async def log_in(*args, **kwargs):
+        if not go.enabled or answer.done():
+            return
         phone.hook(app, "end_editing")(app)
         ip, text = address.value.strip(), port.value.strip()
         if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip) or not core._usable_ip(ip):
@@ -1261,30 +1401,52 @@ async def _address_page(app):
         if not text.isdigit() or not 0 < int(text) < 65536:
             trouble.text = _("The port is a number from 1 to 65535.")
             return
-        if not user.value.strip():
+        username = user.value.strip()
+        if not username:
             trouble.text = _("Logging in needs a username.")
             return
+        if not sshcommon.valid_user(username):
+            trouble.text = _("A username can't have spaces, quotes or line breaks.")
+            return
         known = app.result.inv.find(ip=ip) if app.result else None
-        login = phonessh.Login(ip, int(text), user.value.strip(), password.value,
-                               phonessh.host_key_alias(known.mac if known else None, ip), app.known_hosts)
+        alias = phonessh.host_key_alias(known.mac if known else None, ip)
+        login = phonessh.Login(ip, int(text), username, password.value, alias, app.known_hosts)
         go.enabled = False
         trouble.text = tr("Logging in to {ip}…", ip=ip)
         try:
             await _work(app, phonessh.check_login, login)
         except phonessh.SSHError as e:
+            if answer.done():
+                return
             trouble.text = app._wrap(str(e))
+            if e.kind == "key":
+                failed["alias"], failed["ip"] = alias, ip
+                if forget not in buttons.children:
+                    buttons.insert(0, forget)
             go.enabled = True
+            return
+        if answer.done():
             return
         close()
         finish(login)
+
+    def forget_key(*args, **kwargs):
+        if failed["alias"]:
+            phonessh.forget_host_key(failed["alias"], app.known_hosts)
+        if forget in buttons.children:
+            buttons.remove(forget)
+        trouble.text = app._wrap(tr("Forgot {ip}'s SSH key: the next login trusts the one it shows.",
+                                    ip=failed["ip"] or address.value.strip()))
 
     def cancel(*args, **kwargs):
         close()
         finish(None)
 
     go = toga.Button(_("Log in and scan"), on_press=lambda w, **kw: app.loop.create_task(log_in()))
+    forget = toga.Button(_("Forget SSH key"), on_press=forget_key)
     password.on_confirm = lambda w, **kw: app.loop.create_task(log_in())
     cancel_button = toga.Button(_("Cancel"), on_press=cancel)
+    buttons = toga.Box(style=Pack(direction=ROW, gap=8), children=[toga.Box(style=Pack(flex=1)), cancel_button, go])
     content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=10), children=[
         toga.Label(app._wrap(_("Log in to a device by its address, one the scan didn't find (over a VPN, say), to "
                                "list what it sees: its ARP table, LLDP neighbours and, on airOS, its stations. They're "
@@ -1294,7 +1456,7 @@ async def _address_page(app):
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password]),
         trouble,
-        toga.Box(style=Pack(direction=ROW, gap=8), children=[toga.Box(style=Pack(flex=1)), cancel_button, go])])
+        buttons])
     ui.style_button(go)
     ui.style_button(cancel_button, "gray")
     for entry in (address, port, user, password):

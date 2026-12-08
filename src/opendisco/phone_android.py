@@ -10,12 +10,15 @@ device page beside the list, and the list marks the device showing there.
 Everything here runs on the UI thread, and all of it is cosmetic except Page, Up, Back and Quit:
 when a native call fails the plain Toga widget is left as it was.
 """
+import secrets
 import traceback
+import weakref
 
 import toga
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
+from opendisco import util
 from opendisco.i18n import _
 
 # The iPhone's system colours (light mode), as Android colour ints (ARGB)
@@ -256,11 +259,27 @@ class Page:
             content = toga.Box(style=Pack(direction=ROW, flex=1), children=[
                 toga.Box(style=Pack(flex=1)), content, toga.Box(style=Pack(flex=1))])
         self.app, self.content, self.on_back = app, content, on_back
+        self._cleanups = []
+
+    def _run_cleanups(self):
+        cleanups = self._cleanups
+        self._cleanups = []
+        for fn in cleanups:
+            try:
+                fn()
+            except Exception:
+                pass
 
     def show(self, title: str, subtitle: str = ""):
-        self.app._push_page(self.content, title, subtitle, on_back=self.on_back)
+        def backed():
+            self._run_cleanups()
+            if self.on_back:
+                self.on_back()
+
+        self.app._push_page(self.content, title, subtitle, on_back=backed)
 
     def close(self):
+        self._run_cleanups()
         self.app._pop_page(self.content)
 
 
@@ -790,22 +809,49 @@ async def open_file(app):
     name = "picked"
     cursor = resolver.query(uri, None, None, None, None)
     if cursor is not None:
-        column = cursor.getColumnIndex(jclass("android.provider.OpenableColumns").DISPLAY_NAME)
-        if cursor.moveToFirst() and column >= 0:
-            name = cursor.getString(column) or name
-        cursor.close()
+        try:
+            column = cursor.getColumnIndex(jclass("android.provider.OpenableColumns").DISPLAY_NAME)
+            if cursor.moveToFirst() and column >= 0:
+                name = cursor.getString(column) or name
+        finally:
+            cursor.close()
+    raw_name = Path(str(name or "")).name
+    if raw_name in ("", ".", ".."):
+        raw_name = "picked"
+    safe = util.safe_filename(raw_name, fallback="picked")
     folder = Path(app.paths.cache) / "opened"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / Path(name).name
-    stream, chunk, parts = resolver.openInputStream(uri), jarray(jbyte)(65536), []
-    try:
-        while (count := stream.read(chunk)) > 0:
-            parts.append(bytes(chunk)[:count])
-            if sum(map(len, parts)) > 16_000_000:  # (a config is a few KB: this isn't one)
-                raise OSError(f"{name} is too big to be a config")
-    finally:
-        stream.close()
-    path.write_bytes(b"".join(parts))
+    pick_dir = folder / secrets.token_hex(8)
+    pick_dir.mkdir(parents=True, exist_ok=True)
+    path = pick_dir / safe
+
+    def copy_stream():
+        stream = resolver.openInputStream(uri)
+        if stream is None:
+            try:
+                pick_dir.rmdir()
+            except OSError:
+                pass
+            raise OSError(_("Couldn't open the file."))
+        chunk = jarray(jbyte)(65536)
+        total = 0
+        try:
+            with path.open("wb") as out:
+                while (count := stream.read(chunk)) > 0:
+                    total += count
+                    if total > 16_000_000:  # (a config is a few KB: this isn't one)
+                        raise OSError(f"{safe} is too big to be a config")
+                    out.write(bytes(chunk)[:count])
+        except BaseException:
+            path.unlink(missing_ok=True)
+            try:
+                pick_dir.rmdir()
+            except OSError:
+                pass
+            raise
+        finally:
+            stream.close()
+
+    await asyncio.get_running_loop().run_in_executor(None, copy_stream)
     return str(path)
 
 
@@ -825,8 +871,12 @@ def export_menu(app, choices, pick):
             style_button(button, "tinted")
             rows.append(toga.Box(style=Pack(direction=COLUMN, gap=4), children=[
                 button, toga.Label(app._wrap(detail), style=Pack(font_size=13, color="#8a8a8e", margin_left=4))]))
-        close = phone.push_panel(app, _("Export"),
-                                 toga.Box(style=Pack(direction=COLUMN, margin=14, gap=14), children=rows))
+        body = toga.ScrollContainer(
+            horizontal=False,
+            style=Pack(flex=1),
+            content=toga.Box(style=Pack(direction=COLUMN, margin=14, gap=14), children=rows),
+        )
+        close = phone.push_panel(app, _("Export"), body)
 
     app._export_menu = show
 
@@ -848,9 +898,21 @@ def end_editing(app):
 def watch_keyboard(app, widget, follow: bool = True):
     """Keep a text view in sight with the keyboard up: _keep_above_keyboard shrinks the content to
     the space above it. follow: then show its last lines (the SSH session's console); otherwise
-    Android keeps the line being edited in view itself (the config editor)."""
-    if follow:
-        app.__dict__.setdefault("_keyboard_watched", []).append(widget)
+    Android keeps the line being edited in view itself (the config editor). Returns an idempotent
+    unwatch() callback."""
+    if not follow:
+        return lambda: None
+    ref = weakref.ref(widget)
+    watched = app.__dict__.setdefault("_keyboard_watched", [])
+    watched.append(ref)
+
+    def unwatch():
+        try:
+            watched.remove(ref)
+        except ValueError:
+            pass
+
+    return unwatch
 
 
 def _keep_above_keyboard(app):
@@ -878,8 +940,15 @@ def _keep_above_keyboard(app):
                     bars.left, bars.top, bars.right, bottom):
                 params.setMargins(bars.left, bars.top, bars.right, bottom)
                 view.setLayoutParams(params)
-                for widget in app.__dict__.get("_keyboard_watched", []):
-                    app.loop.call_later(0.2, widget.scroll_to_bottom)
+                watched = app.__dict__.get("_keyboard_watched", [])
+                alive = []
+                for ref in watched:
+                    target = ref() if isinstance(ref, weakref.ReferenceType) else ref
+                    if target is not None:
+                        alive.append(ref)
+                        app.loop.call_later(0.2, target.scroll_to_bottom)
+                if len(alive) != len(watched):
+                    watched[:] = alive
             if status is not None:
                 status_params = status.getLayoutParams()
                 status_params.height = bars.top

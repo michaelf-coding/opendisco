@@ -1,9 +1,10 @@
 """OpenDisco's GUI (Toga): native on macOS, Windows, Linux, iOS and Android.
 
 The scanning is opendisco.core; this module only builds the window, runs scans in a
-worker thread and shows what they find. Each platform offers the modes it allows: phones and
-Windows can't capture traffic, add addresses or tag VLANs. The iOS app doesn't update itself
-(Apple allows installs from the App Store, TestFlight or Xcode only) and has no SSH tools.
+worker thread and shows what they find. Each platform offers the modes it allows: phones can't
+capture traffic, add addresses or tag VLANs, while Windows supports capture via Npcap and
+temporary addresses when run as administrator. The iOS app doesn't update itself (Apple allows
+installs from the App Store, TestFlight or Xcode only) and runs SSH device tools via phonessh.
 """
 import asyncio
 import json
@@ -25,7 +26,7 @@ from toga.style.pack import COLUMN, ROW
 from travertino.size import at_least
 
 from opendisco import (FULL_NAME, __version__, core, datafolder, fullexport, health, i18n, phone, records,
-                       savedlogins, screenfit, terms, updatekey, vulns)
+                       savedlogins, screenfit, sshcommon, terms, updatekey, util, vulns)
 from opendisco.i18n import _, N_, tr
 from opendisco import mainview  # the desktop main window's list: its columns, filters and status dots
 from opendisco import devicepage  # and its device page, beside the list
@@ -74,11 +75,12 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
             "keep_addresses": N_("Keep temporary addresses while OpenDisco is open")}
 # What settings.json keeps; "update" remembers an update while the app restarts into it,
 # "update_source" and "update_prereleases" (set by hand) change where and what updates come from,
-# "deep_checks" is iOS's Deep checks switch (in Settings there), "sweep_subnets" Settings' list
-# of subnets every scan also sweeps (records.SWEEP_KEY), "site_name" the last Site Report's site and
-# "saved_logins" / "default_login" Settings' saved logins (their passwords are in the credential store).
+# "deep_checks" and "check_default_login" are the phones' switches (in Settings there),
+# "sweep_subnets" Settings' list of subnets every scan also sweeps (records.SWEEP_KEY), "site_name"
+# the last Site Report's site and "saved_logins" / "default_login" Settings' saved logins (their
+# passwords are in the credential store).
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins",
-                  "save_device_credentials", "cred_checked", *SETTINGS, "update",
+                  "save_device_credentials", "cred_checked", "check_default_login", *SETTINGS, "update",
                   "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
                   records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # The desktop main window's own: light or dark, the columns switched off, and the panes' sizes
@@ -100,6 +102,7 @@ COPYRIGHT = N_("© 2026 Michael Froehlke")  # at the end of the desktops' status
 # A narrow list: the letters a name keeps, and the other columns (the address and the MAC stay
 # whole); narrower than that, the list scrolls sideways
 NAME_CHARS, OTHER_CHARS = 18, 10
+LOG_KEEP = 200_000  # characters kept visible in the desktop Log widget; exports keep the full log
 # Toga's own menu items, menus and dialog buttons, English in Toga, translated in place (_translate_toga);
 # {app} is the app's name, as in About OpenDisco.
 TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Others"), N_("Show All"),
@@ -110,6 +113,20 @@ TOGA_TEXTS = (N_("About {app}"), N_("Quit {app}"), N_("Hide {app}"), N_("Hide Ot
 
 _MENU_TARGET = None
 _TIP_TABLE = None
+
+
+def _safe_export_path(folder: Path, name: str) -> Path:
+    """Validate an export filename and resolve it strictly inside `folder` (no traversal/symlink escape)."""
+    if not name or "/" in name or "\\" in name or "\x00" in name or name in (".", "..") or Path(name).name != name:
+        raise ValueError(f"Invalid export filename: {name!r}")
+    root = folder.resolve()
+    candidate = folder / name
+    if candidate.is_symlink():
+        raise ValueError(f"Export target must not be a symlink: {name!r}")
+    path = candidate.resolve()
+    if path.parent != root:
+        raise ValueError(f"Export path escapes destination folder: {name!r}")
+    return path
 
 
 def _level(level: str) -> str:
@@ -138,8 +155,8 @@ def _translate_toga(app):
         def labelled(self, *args, **kwargs):
             made(self, *args, **kwargs)
             buttons = list(self.native.buttons)
-            for button in buttons:
-                button.title = _(str(button.title))
+            for btn in buttons:
+                btn.title = _(str(btn.title))
             if not buttons:  # (NSAlert would add an English OK)
                 self.native.addButtonWithTitle(_("OK"))
 
@@ -268,6 +285,11 @@ class OpenDiscoApp(toga.App):
         self.cancel_password = None
         self.cancel_ssh_login = None
         self.cancel_port_warning = None
+        self._cancel_dialogs = set()
+        self._log_full: list[str] = []
+        self._log_pending: list[str] = []
+        self._log_flush_handle = None
+        self._resize_handle = None
         self.port_warning_accepted = False  # phones: asked once per run
         self.updating = False  # checking for, downloading or installing an update
         self.starting = False  # Start was clicked and is waiting (Npcap, administrator rights, Keep addresses)
@@ -289,8 +311,8 @@ class OpenDiscoApp(toga.App):
         self.page_lasting = []  # the device page's Log lines that stay true, kept once it has given way to text
         self.page_error = ""  # what last went wrong showing the device page
         self.close_columns = None  # closes View > Columns… while it's open
-        self.options_row = None  # holds the options the picked mode uses (on_mode)
-        self.options_area = self.options_holder = None  # the row (in its holder) over the line that says what the mode does
+        self.options_row = self.scan_options_row = self.cred_options_row = None  # holds the options the picked mode uses (on_mode)
+        self.options_area = self.options_holder = None  # the rows (in their holder) over the line that says what the mode does
         self.dark = False  # the app shows dark (desktops that switch: _apply_appearance)
         self.painted = False  # Windows: the app's own dark colours are on its widgets (_paint)
         self.ever_painted = False  # ...or were at some time in this run: only then is anything put back
@@ -315,9 +337,20 @@ class OpenDiscoApp(toga.App):
         i18n.set_language(i18n.choose(self.settings.get(i18n.SETTING)))
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
-        core.FACTORY_LOGINS_FOUND = self.settings.setdefault("factory_logins", {})  # kept with the settings
+        # Sanitize factory_logins on load so only valid Ubiquiti factory pairs under valid MACs are kept (#59)
+        raw_factory = self.settings.get("factory_logins")
+        clean_factory = {}
+        if isinstance(raw_factory, dict):
+            for mac, pair in raw_factory.items():
+                norm = core.norm_mac(mac) if isinstance(mac, str) and core.valid_mac(mac) else ""
+                valid = core.valid_factory_pair(pair)
+                if norm and valid is not None:
+                    clean_factory[norm] = list(valid)
+        self.settings["factory_logins"] = clean_factory
+        core.FACTORY_LOGINS_FOUND = clean_factory  # kept with the settings
         # MACs already credential-checked, so a scan checks each device at most once (a recheck re-tries)
-        self._cred_checked = set(self.settings.get("cred_checked") or [])
+        self._cred_checked = {core.norm_mac(m) for m in (self.settings.get("cred_checked") or [])
+                              if isinstance(m, str) and core.valid_mac(m)}
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
             core.SUDO_ASKPASS = self._ask_password  # no terminal here, so the GUI asks
@@ -330,9 +363,9 @@ class OpenDiscoApp(toga.App):
         # Phones get screens of their own (phone.py) where a phone_<platform>.py gives the native parts.
         self.phone_ui = phone_ui = phone.supported(self.caps["platform"])
         self.mode = toga.Selection(items=[_(m[0]) for m in self.modes], on_change=self.on_mode,
-                                   style=Pack(flex=1) if mobile else Pack(width=190))
+                                   style=Pack(flex=1) if mobile else Pack(width=175))
         self.port_names = self._ports()  # what the Interface list shows -> the interface name
-        self.port = toga.Selection(items=list(self.port_names), style=Pack(width=200))
+        self.port = toga.Selection(items=list(self.port_names), style=Pack(width=180))
         self.start_button = toga.Button(_("Start") if mobile else _("Scan"), on_press=self.on_start,
                                         style=Pack(width=90))
         self.stop_button = toga.Button(_("Stop"), on_press=self.on_stop, enabled=False,
@@ -342,11 +375,13 @@ class OpenDiscoApp(toga.App):
         # the subnets of devices found outside this computer's, through temporary addresses too
         self.discovered = toga.Switch(_("Probe discovered networks"), enabled=self.caps["aliases"])
         # (desktops' options row is short of room: there it's the two words, and Details says the rest)
-        self.check_default_login = toga.Switch(_("Check for Default Login"))
+        self.check_default_login = toga.Switch(_("Check for Default Login"),
+                                               value=phone_ui and bool(self.settings.get("check_default_login")))
         self.use_credentials = toga.Switch(_("Use credentials"), enabled=False,
                                            on_change=lambda widget, **kwargs: self._credential_options_changed())
         self.check_default_login.on_change = lambda widget, **kwargs: self._credential_options_changed()
-        self.saved_login_selection = toga.Selection(items=[_("None")], style=Pack(width=200), enabled=False)
+        self.saved_login_selection = toga.Selection(items=[{"title": _("None"), "id": ""}], accessor="title",
+                                                    style=Pack(width=180), enabled=False)
         self._refresh_saved_login_dropdown()
         self.deep = toga.Switch(_("Deep checks (ports, console API)") if mobile else _("Deep checks"),
                                 value=phone_ui and bool(self.settings.get("deep_checks")))  # phones: in Settings
@@ -486,9 +521,7 @@ class OpenDiscoApp(toga.App):
             self._fit_desktop()
         # macOS re-centres the tab labels whenever it re-tiles the tab view (window resizes,
         # dragging the divider, tab changes, moving to another display), so snap a moment later.
-        self.main_window.on_resize = lambda *args, **kwargs: (self.loop.call_later(0.05, self._align_tab_labels),
-                                                              self.loop.call_later(0.05, self._size_columns),
-                                                              self.loop.call_later(0.05, self._fit_safe_area))
+        self.main_window.on_resize = self._schedule_resize
         for tabs in (self.tabs, self.drawer):
             if tabs is not None:
                 tabs.on_select = lambda *args, **kwargs: self.loop.call_later(0.05, self._align_tab_labels)
@@ -499,6 +532,24 @@ class OpenDiscoApp(toga.App):
             self._opened()
         else:
             self._ask_terms()
+
+    def register_dialog_cancel(self, callback):
+        """Track an open modal dialog's cancel callback so quitting closes every open modal."""
+        self._cancel_dialogs.add(callback)
+
+    def unregister_dialog_cancel(self, callback):
+        self._cancel_dialogs.discard(callback)
+
+    def _schedule_resize(self, *args, **kwargs):
+        if self._resize_handle is not None:
+            self._resize_handle.cancel()
+        self._resize_handle = self.loop.call_later(0.08, self._on_resized)
+
+    def _on_resized(self):
+        self._resize_handle = None
+        self._align_tab_labels()
+        self._size_columns()
+        self._fit_safe_area()
 
     def _opened(self):
         """Once this version's terms of use are agreed to: the parts' outlines and the columns'
@@ -542,6 +593,7 @@ class OpenDiscoApp(toga.App):
             self.loop.call_later(0.3, self._fit_safe_area)
 
         agree = toga.Button(_(terms.AGREE), on_press=agreed)
+        agree._phone_role = "primary"
         buttons = [agree]
         if not ios:  # in each system's order: Windows puts going ahead first
             leave = toga.Button(_(terms.QUIT), on_press=lambda widget, **kwargs: self.request_exit())
@@ -605,10 +657,13 @@ class OpenDiscoApp(toga.App):
             text = self.settings_path.read_text(encoding="utf-8")
         except OSError:
             return {}
-        try:
-            settings = json.loads(text)
-        except ValueError:
+        except UnicodeDecodeError:
             settings = None
+        else:
+            try:
+                settings = json.loads(text)
+            except ValueError:
+                settings = None
         if not isinstance(settings, dict):  # damaged: kept aside, not overwritten by the next save
             try:
                 os.replace(self.settings_path, self.settings_path.with_name("settings.json.unreadable"))
@@ -619,13 +674,16 @@ class OpenDiscoApp(toga.App):
 
     def _save_settings(self):
         try:
-            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
             settings = self.demo.saved_settings(self.settings) if self.demo else self.settings  # never the demo's
-            # Written beside it, then swapped in: a full disk or a crash mid-write can't leave it half there
-            tmp = self.settings_path.with_name("settings.json.tmp")
-            tmp.write_text(json.dumps({k: v for k, v in settings.items() if k in SAVED_SETTINGS}, indent=1),
-                           encoding="utf-8")
-            os.replace(tmp, self.settings_path)
+            with core.FACTORY_LOGINS_LOCK:
+                snap = {
+                    k: ({mk: list(mv) if isinstance(mv, list) else mv for mk, mv in v.items()}
+                        if k == "factory_logins" and isinstance(v, dict) else v)
+                    for k, v in settings.items() if k in SAVED_SETTINGS
+                }
+            # Unique temp file beside it, then swapped in: concurrent runs or a full disk can't corrupt it
+            payload = json.dumps(snap, indent=1)
+            util.atomic_write_text(self.settings_path, payload, encoding="utf-8")
         except OSError:
             pass
 
@@ -1046,9 +1104,13 @@ class OpenDiscoApp(toga.App):
         self.search_count.style.update(flex=1, text_align="right")
         del self.search.style.flex
         try:  # a narrower box in a window that opens narrow (a small screen), or the count has no room
-            self.search.style.width = 220 if self.main_window.size.width >= 1340 else 170
+            wide = self.main_window.size.width >= 1340
         except Exception:
-            self.search.style.width = 170
+            wide = False
+        self.search.style.width = 220 if wide else 160
+        self.mode.style.width = 175 if wide else 160
+        self.port.style.width = 180 if wide else 165
+        self.saved_login_selection.style.width = 180 if wide else 165
         for label in (self.search_count, self.status):
             self._let_shrink(label)
         self._let_shrink(self.mode_help)
@@ -1060,17 +1122,24 @@ class OpenDiscoApp(toga.App):
         self.theme_button = toga.Button("", on_press=self.on_theme)
         bar.append(self.theme_button)
         self.listen_label = toga.Label(_("Listen (s)"))
-        # The options the picked mode uses (on_mode fills the row), and under them, on a line of
-        # its own, what the mode does: the same in every language, at every width. The row is as
-        # high as its tallest option whichever it holds (a box of that height beside it: a row
-        # given a height of its own would put what it holds at its top), so the list under it
-        # stays put as the mode changes.
+        # The options the picked mode uses (on_mode fills the two compact rows so 1280px displays
+        # never overflow in any locale), and under them, on a line of its own, what the mode does.
+        # Each sub-row keeps the height of its tallest option so the device list stays put across
+        # mode switches (including Demo Mode).
         del self.mode_help.style.flex
         self.mode_help.style.margin_left = 0
-        self.options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
-        tallest = toga.Box(style=Pack(width=0, height=self._tallest(self.deep, self.listen)))
-        self.options_holder = toga.Box(style=Pack(direction=ROW, align_items="center"),
-                                       children=[tallest, self.options_row])
+        self.scan_options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
+        self.cred_options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
+        self.options_row = self.scan_options_row
+        tallest_scan = toga.Box(style=Pack(width=0, height=self._tallest(self.deep, self.listen)))
+        tallest_cred = toga.Box(style=Pack(width=0, height=self._tallest(self.check_default_login,
+                                                                         self.saved_login_selection)))
+        scan_line = toga.Box(style=Pack(direction=ROW, align_items="center"),
+                             children=[tallest_scan, self.scan_options_row])
+        cred_line = toga.Box(style=Pack(direction=ROW, align_items="center"),
+                             children=[tallest_cred, self.cred_options_row])
+        self.options_holder = toga.Box(style=Pack(direction=COLUMN, gap=4),
+                                       children=[scan_line, cred_line])
         self.options_area = toga.Box(style=Pack(direction=COLUMN, gap=4),
                                      children=[self.options_holder, self.mode_help])
         self.filter_buttons = {
@@ -1172,20 +1241,24 @@ class OpenDiscoApp(toga.App):
         for wait in (0.1, 0.5):  # once it has its width (the rows are sized to it as they come, too)
             self.loop.call_later(wait, lambda: self._size_columns(first=True))
 
-    def _mode_options(self, mode) -> list:
-        """Desktops: the options a mode uses, as the options row holds them; the others leave the
-        row. Trunk VLANs and Direct keep Probe listed networks in view, switched on: they always
-        probe through temporary addresses."""
+    def _mode_option_rows(self, mode) -> tuple[list, list]:
+        """Desktops: (scan_row_widgets, cred_row_widgets) for the picked mode."""
         name, _description, flags, needs = mode
         if "--demo" in flags:  # (the demo network is the same whatever is switched on)
-            return []
-        wanted = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
-        wanted.append(self.deep)
-        # the default-login check, and a saved login it tries as well
-        wanted += [self.check_default_login, self.use_credentials, self.saved_login_selection]
+            return [], []
+        scan_row = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
+        if "--listen" not in flags:
+            scan_row.append(self.deep)
         if self.offers_listening and needs in ("listen", "vlans"):
-            wanted += [self.listen_label, self.listen]
-        return wanted
+            scan_row += [self.listen_label, self.listen]
+        cred_row = ([] if "--listen" in flags
+                    else [self.check_default_login, self.use_credentials, self.saved_login_selection])
+        return scan_row, cred_row
+
+    def _mode_options(self, mode) -> list:
+        """Desktops: the options a mode uses, as a flat list."""
+        scan_row, cred_row = self._mode_option_rows(mode)
+        return [*scan_row, *cred_row]
 
     @staticmethod
     def _tallest(*widgets) -> float:
@@ -1263,7 +1336,7 @@ class OpenDiscoApp(toga.App):
 
     def _pick_filter(self, name):
         self.filter = name
-        self._show_devices(self._all_devices())
+        self._show_devices(self._all_devices(), check_firmware=False)
 
     # -- the device pane and the drawer --------------------------------------------------
     def _split_of(self, which):
@@ -1560,7 +1633,10 @@ class OpenDiscoApp(toga.App):
         while they don't show (the device list behind the start screen, the options a mode
         doesn't use, the main content behind the terms of use)."""
         held = [getattr(self, name, None) for name in ("main_content", "table", "start_screen", "aliases",
-                                                       "discovered", "deep", "listen", "listen_label")]
+                                                       "discovered", "deep", "listen", "listen_label",
+                                                       "check_default_login", "use_credentials",
+                                                       "saved_login_selection", "scan_options_row",
+                                                       "cred_options_row")]
         held += getattr(self, "settings_pages", [])  # Settings' sections not shown at the moment
         contents = [window.content for window in self.windows if not window.closed]
         return [widget for widget in [*contents, *held] if widget is not None]
@@ -1741,15 +1817,61 @@ class OpenDiscoApp(toga.App):
         page's lines that stay true follow it (devicepage.Pane.lasting: why it gave way to text;
         on Windows, that navigation couldn't be closed), so they're still there to read after the
         next scan."""
+        if getattr(self, "_log_flush_handle", None) is not None:
+            self._log_flush_handle.cancel()
+            self._log_flush_handle = None
+        if hasattr(self, "_log_pending"):
+            self._log_pending.clear()
         self.log.value = f"{time.strftime('%H:%M:%S')}  {first}\n"
         for line in (self.device_page.lasting if self.device_page is not None else self.page_lasting):
             self.log.value += line + "\n"
+        self._log_full = [self.log.value]
+
+    def _write_log_chunk(self, chunk: str):
+        """Append `chunk` to the Log widget, trimming the display to LOG_KEEP while preserving
+        _start_log as the sole ast.Assign to self.log.value."""
+        current = self.log.value or ""
+        if len(current) + len(chunk) <= LOG_KEEP:
+            self.log.value += chunk
+        else:
+            combined = current + chunk
+            cut = len(combined) - LOG_KEEP
+            nl = combined.find("\n", cut)
+            trimmed = combined[nl + 1:] if nl != -1 else combined[cut:]
+            setattr(self.log, "value", trimmed)
+        self.log.scroll_to_bottom()
+
+    def _flush_log(self):
+        self._log_flush_handle = None
+        if not self._log_pending:
+            return
+        chunk = "".join(self._log_pending)
+        self._log_pending.clear()
+        self._write_log_chunk(chunk)
+
+    def _full_log(self) -> str:
+        """Full untrimmed log text for exports (flushing any buffered lines first)."""
+        self._flush_log()
+        return "".join(self._log_full) if getattr(self, "_log_full", None) else (self.log.value or "")
 
     def _append_log(self, msg, status=True):
-        self.log.value += msg.rstrip("\n") + "\n"
-        self.log.scroll_to_bottom()
+        line = msg.rstrip("\n") + "\n"
+        if not hasattr(self, "_log_full"):
+            self._log_full = []
+        if not hasattr(self, "_log_pending"):
+            self._log_pending = []
+        self._log_full.append(line)
         if msg.strip() and status:
             self.status.text = msg.strip().splitlines()[-1][:140]
+        loop = getattr(self, "loop", None)
+        if loop is None or not loop.is_running():
+            self._write_log_chunk(line)
+            return
+        if getattr(self, "_log_flush_handle", None) is None:
+            self._write_log_chunk(line)
+            self._log_flush_handle = loop.call_later(0.1, self._flush_log)
+        else:
+            self._log_pending.append(line)
 
     def _ask_password(self, reason: str):
         """Called from the worker thread by core.authorize_sudo: ask on the UI thread and wait."""
@@ -1807,31 +1929,33 @@ class OpenDiscoApp(toga.App):
             self.discovered.enabled = name != "Quick" and "--demo" not in flags
         if self.listen.value in (20, 45):  # a time set by hand stays
             self.listen.value = 45 if name == "Direct to a device" else 20
-        if self.options_row is not None:  # desktops: the row holds the options this mode uses
-            wanted = self._mode_options(self._selected_mode())
-            if wanted != list(self.options_row.children):
-                for child in list(self.options_row.children):
-                    self.options_row.remove(child)
-                self.options_row.add(*wanted)
-            # a mode with no options (Demo network): what it does comes first, not under an empty row
-            first = self.options_holder if wanted else self.mode_help
+        if self.scan_options_row is not None and self.cred_options_row is not None:
+            scan_wanted, cred_wanted = self._mode_option_rows(self._selected_mode())
+            for target_row, wanted in ((self.scan_options_row, scan_wanted), (self.cred_options_row, cred_wanted)):
+                if wanted != list(target_row.children):
+                    for child in list(target_row.children):
+                        target_row.remove(child)
+                    if wanted:
+                        target_row.add(*wanted)
+            # a mode with no options (Demo network): what it does comes first, not under empty rows
+            first = self.options_holder if (scan_wanted or cred_wanted) else self.mode_help
             if self.options_area.children[0] is not first:
                 self.options_area.remove(first)
                 self.options_area.insert(0, first)
 
-
     def _refresh_saved_login_dropdown(self):
-        """Populate the 'Use credentials' dropdown from saved logins (up to the first 3 for the probe)."""
+        """Populate the 'Use credentials' dropdown with ID-backed saved login entries."""
         try:
-            from opendisco import savedlogins
             entries = savedlogins.entries(self.settings)
-            items = [_("None")] + [e.get("label") or e.get("user") or e["id"] for e in entries[:8]]
-            picked = self.saved_login_selection.value
+            items = [{"title": _("None"), "id": ""}] + [
+                {"title": savedlogins.title(e), "id": e["id"]} for e in entries]
+            picked_id = getattr(self.saved_login_selection.value, "id", "")
             self.saved_login_selection.items = items
-            if picked in items:  # (the login picked before stays picked)
-                self.saved_login_selection.value = picked
+            match = next((row for row in self.saved_login_selection.items if getattr(row, "id", "") == picked_id), None)
+            if match is not None:
+                self.saved_login_selection.value = match
         except Exception:
-            self.saved_login_selection.items = [_("None")]
+            self.saved_login_selection.items = [{"title": _("None"), "id": ""}]
 
     def _credential_options_changed(self):
         """Use credentials and its picker only count with the default-login check on (the probe
@@ -1842,25 +1966,37 @@ class OpenDiscoApp(toga.App):
             self._refresh_saved_login_dropdown()  # (logins saved since the window opened)
         self.saved_login_selection.enabled = checking and self.use_credentials.value
 
+    def _selected_saved_login_entries(self, for_recheck: bool = False) -> list:
+        """Return the selected saved-login metadata entry (no keyring I/O on the UI thread)."""
+        use = getattr(self, "use_credentials", None)
+        if not use or not use.value:
+            return []
+        if not for_recheck:
+            if not use.enabled:
+                return []
+            check = getattr(self, "check_default_login", None)
+            if not check or not check.value:
+                return []
+        try:
+            picked = self.saved_login_selection.value
+            entry_id = getattr(picked, "id", "")
+            if not entry_id:
+                return []
+            entry = savedlogins.find(self.settings, entry_id)
+            return [entry] if entry is not None else []
+        except Exception:
+            return []
+
     def _selected_saved_logins(self) -> list:
-        """Return up to 3 (user, password) pairs from the dropdown selection and saved logins."""
-        if not getattr(self, "use_credentials", None) or not self.use_credentials.value:
+        """Resolve the chosen saved login's (user, password) pair from the credential store."""
+        entries = self._selected_saved_login_entries()
+        if not entries:
             return []
         try:
-            from opendisco import savedlogins, credstore
-            entries = savedlogins.entries(self.settings)
-            label = self.saved_login_selection.value
-            if not label or label == _("None"):
-                return []
-            entry = next((e for e in entries if (e.get("label") or e.get("user")) == label), None)
-            if not entry:
-                return []
-            pw = savedlogins.password(entry, credstore)
-            if pw:
-                return [(entry["user"], pw)]
+            from opendisco import credprobe, credstore
+            return credprobe.load_saved_logins(entries, credstore)
         except Exception:
-            pass
-        return []
+            return []
 
     def _args(self) -> list:
         name, _description, flags, needs = self._selected_mode()
@@ -1869,12 +2005,15 @@ class OpenDiscoApp(toga.App):
             args.append("-a")
         if self.discovered.value and self.caps["aliases"] and name != "Quick" and "--demo" not in flags:
             args.append("--discovered")
-        if self.deep.value:
+        if self.deep.value and "--listen" not in flags:
             args.append("--deep")
-        if getattr(self, "check_default_login", None) and self.check_default_login.value:
+        if (getattr(self, "check_default_login", None) and self.check_default_login.value
+                and "--listen" not in flags and "--demo" not in flags):
             args.append("--check-default-login")
-        if self.settings.get("save_device_credentials", True):
+        if not self.caps["mobile"] and self.settings.get("save_device_credentials", True):
             args.append("--save-device-credentials")
+        else:
+            args.append("--no-save-device-credentials")
         subnets = self._subnets_per_vlan()
         if subnets != core.SUBNETS_PER_VLAN:
             args += ["--max-subnets", str(subnets)]
@@ -1952,9 +2091,12 @@ class OpenDiscoApp(toga.App):
             except SystemExit as e:
                 await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
                 return
-            opts.selected_logins = self._selected_saved_logins()
-            opts.save_device_credentials = self.settings.get("save_device_credentials", True)
-            opts.cred_checked = self._cred_checked  # each device is checked at most once across scans
+            opts.selected_login_entries = self._selected_saved_login_entries()
+            opts.selected_logins = []  # resolved on the worker thread to avoid blocking UI on keyring unlock
+            opts.save_device_credentials = False if self.caps["mobile"] else self.settings.get("save_device_credentials", True)
+            opts.known_hosts = self.known_hosts
+            opts.cred_checked = set(self._cred_checked)  # snapshot: mutated only on worker, merged in _finished
+            opts.probe_saved_logins = {}
             opts.recheck_targets = None
             if self.demo is not None:  # only now, when nothing can call the scan off: the demo's devices go
                 self.demo.end()
@@ -1969,7 +2111,7 @@ class OpenDiscoApp(toga.App):
         self.wire.value = self.notes.value = ""
         self._start_log(f"{self._selected_mode()[0]}: {' '.join(self._args())}")
         self.start_button.enabled, self.stop_button.enabled = False, True
-        self.export_button.enabled = self.hold_button.enabled = False
+        self.export_button.enabled = self.hold_button.enabled = self.recheck_button.enabled = False
         self.spinner.start()
         self._update_find_buttons()
         threading.Thread(target=self._scan, args=(opts,), daemon=True).start()
@@ -2003,8 +2145,9 @@ class OpenDiscoApp(toga.App):
             return _(demo.PHONE_JOBS.get(job["name"], job["name"]))
         if not self.caps["mobile"]:
             from opendisco import devicegui
-            if devicegui._busy:
-                return ", ".join(sorted({_(doing) for doing in devicegui._busy.values()}))
+            busy = devicegui.busy_snapshot()
+            if busy:
+                return ", ".join(sorted({_(doing) for doing in busy.values()}))
             others = [w for w in self.windows if w is not self.main_window and not w.closed
                       and w.title != _("Settings")]
             if others:
@@ -2035,20 +2178,30 @@ class OpenDiscoApp(toga.App):
 
         result, error = None, None
         try:
+            entries = getattr(opts, "selected_login_entries", None)
+            if entries and not self.caps["mobile"]:
+                try:
+                    from opendisco import credprobe, credstore
+                    opts.selected_logins = credprobe.load_saved_logins(entries, credstore)
+                except Exception:
+                    opts.selected_logins = []
             result = core.run_scan(opts, lambda m: self._from_worker(self._append_log, m), progress, keep)
         except SystemExit as e:
             error = str(e.code)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             self._from_worker(self._append_log, traceback.format_exc())
-        self._from_worker(self._finished, result, error)
+        self._from_worker(self._finished, result, error, opts)
 
     async def _refresh_while_running(self):
         while self.running:
-            if self.live_inv is not None:
-                self._show_devices(core.sorted_devices(self.live_inv))
-                if self.shown_packets:
-                    self._show_packets(self.shown_packets[0])
+            try:
+                if self.live_inv is not None:
+                    self._show_devices(core.sorted_devices(self.live_inv))
+                    if self.shown_packets:
+                        self._show_packets(self.shown_packets[0])
+            except Exception:
+                self._append_log("Couldn't refresh live scan view:\n" + traceback.format_exc(), False)
             await asyncio.sleep(1.0)
 
     def _show_packets(self, d, force=False):
@@ -2062,13 +2215,14 @@ class OpenDiscoApp(toga.App):
             else:
                 self._refresh_device()
 
-    def _show_devices(self, devices):
+    def _show_devices(self, devices, check_firmware: bool = True):
         """Fill the table, minus hidden devices and those the search and, on desktops, the filter
         picked over the list leave out. Rows change in place when the same devices are listed, so
         the selection stays put while a scan or a rescan updates them."""
         if devices:  # (a scan from an address lists devices before any scan)
             self._show_list()
-        self._check_firmware(devices)
+        if check_firmware:
+            self._check_firmware(devices)
         row = self._phone_row if self.caps["mobile"] else (lambda d: dict(zip(ACCESSORS, core.device_row(d))))
         self.device_notes.apply(devices)
         listed = [d for d in devices if d.key not in self.hidden]
@@ -2152,13 +2306,19 @@ class OpenDiscoApp(toga.App):
 
                 GLib.idle_add(select)
                 return
+            elif self.caps["platform"] == "windows":
+                lv = getattr(self.table._impl, "native", None)
+                if lv is not None:
+                    lv.SelectedIndices.Clear()
+                    if index is not None:
+                        lv.SelectedIndices.Add(index)
         except Exception:
             pass
         if getattr(self.table.selection, "key", None) != key:  # where it can't be: Details follows what's selected
             self.on_select(self.table)
 
     def on_search(self, widget, **kwargs):
-        self._show_devices(self._all_devices())
+        self._show_devices(self._all_devices(), check_firmware=False)
 
     @staticmethod
     def _phone_row(d) -> dict:
@@ -2175,15 +2335,26 @@ class OpenDiscoApp(toga.App):
             return self.result.devices
         return core.sorted_devices(self.live_inv) if self.live_inv else []
 
-    def _finished(self, result, error):
+    def _finished(self, result, error, opts=None):
         self.running = False
         self.spinner.stop()
         self.start_button.enabled, self.stop_button.enabled = True, False
+        if opts is not None and self.demo is None:
+            checked = getattr(opts, "cred_checked", None)
+            if checked:
+                self._cred_checked.update(checked)
+            saved_logins = getattr(opts, "probe_saved_logins", None)
+            if isinstance(saved_logins, dict) and saved_logins:
+                logins = self.settings.setdefault("device_logins", {})
+                for mac, info in saved_logins.items():
+                    logins[mac] = dict(info)
         if error:
+            self.recheck_button.enabled = bool(self.result and self.result.devices)
             self.status.text = error.removeprefix("error: ")
             asyncio.create_task(self.main_window.dialog(toga.ErrorDialog(_("Scan failed"), self.status.text)))
             return
         if not isinstance(result, core.ScanResult):
+            self.recheck_button.enabled = bool(self.result and self.result.devices)
             self.status.text = _("Done.")
             return
         self.result = result
@@ -2288,9 +2459,16 @@ class OpenDiscoApp(toga.App):
                 self._append_log("Couldn't show the device page:\n" + error, False)
 
     def _page_tick(self):
-        """About once a second while the device page shows a device: its buttons as they are now
-        (a tool that started or finished, a session that opened, changes them with no other word)."""
-        self._refresh_device(settled=True)
+        """About once a second while the device page shows a device: refresh buttons only while
+        dynamic operations (scan, rescan, port search, device tool, or live terminal session) are
+        active so idle sessions do zero redundant work."""
+        busy = False
+        if not self.caps["mobile"]:
+            from opendisco import devicegui
+            busy = bool(devicegui.busy_snapshot())
+        active_term = bool(self.term and any(getattr(s, "alive", False) for s in self.term.sessions.values()))
+        if self.running or self.rescanning or self.finding or busy or active_term:
+            self._refresh_device(settled=True)
 
     def _page_said(self, kind, name, key):
         """A click on the device page: one of the menu's actions, done as the menu does it, or a
@@ -2620,9 +2798,25 @@ class OpenDiscoApp(toga.App):
         elif name == "copy_mac":
             self._copy(d.mac, _("MAC address"))
         elif name == "forget":
-            from opendisco import terminal
+            from opendisco import credprobe, terminal
             alias = terminal.host_key_alias(d.mac, d.ip)
             gone = terminal.forget_host_key(alias, self.known_hosts)
+            extra_files = []
+            probe_kh = getattr(credprobe, "PROBE_KNOWN_HOSTS", None)
+            if probe_kh is not None:
+                extra_files.append(Path(probe_kh))
+            legacy_kh = Path.home() / ".opendisco" / "known_hosts"
+            extra_files.append(legacy_kh)
+            seen_paths = {Path(self.known_hosts)}
+            for kh_path in extra_files:
+                if kh_path in seen_paths or not kh_path.is_file():
+                    continue
+                seen_paths.add(kh_path)
+                if terminal.forget_host_key(alias, kh_path):
+                    gone = True
+                if d.mac and core.valid_mac(d.mac):
+                    if terminal.forget_host_key(core.norm_mac(d.mac), kh_path):
+                        gone = True
             self.status.text = (tr("Forgot the saved SSH key for {ip}: the next connection trusts its new one.",
                                    ip=d.ip) if gone else tr("No SSH key saved for {ip}.", ip=d.ip))
         elif name == "hide":
@@ -2656,10 +2850,15 @@ class OpenDiscoApp(toga.App):
             self.status.text = (tr("Saved the note on {device}.", device=d.ip or d.mac) if d.note
                                 else tr("No note on {device} now.", device=d.ip or d.mac))
 
-        buttons = [toga.Button(_("Cancel"), on_press=lambda w, **kw: finish(None)),
-                   toga.Button(_("Save"), on_press=lambda w, **kw: finish(True))]
+        cancel_btn = toga.Button(_("Cancel"), on_press=lambda w, **kw: finish(None))
+        cancel_btn._phone_role = "gray"
+        save_btn = toga.Button(_("Save"), on_press=lambda w, **kw: finish(True))
+        save_btn._phone_role = "primary"
+        buttons = [cancel_btn, save_btn]
         if d.note:
-            buttons.insert(0, toga.Button(_("Delete note"), on_press=lambda w, **kw: finish(False)))
+            delete_btn = toga.Button(_("Delete note"), on_press=lambda w, **kw: finish(False))
+            delete_btn._phone_role = "danger"
+            buttons.insert(0, delete_btn)
         if not self.caps["mobile"]:
             buttons.insert(1 if d.note else 0, toga.Box(style=Pack(flex=1)))
         kept = (tr("Kept with {mac} in OpenDisco's data on {here}, through rescans, restarts and updates; Details, the "
@@ -2769,6 +2968,10 @@ class OpenDiscoApp(toga.App):
             if answer.done():
                 return
             if ok:
+                user_val = user.value.strip()
+                if user_val and not sshcommon.valid_user(user_val):
+                    problem.text = _("A username can't have spaces, quotes or line breaks.")
+                    return
                 text = port.value.strip()
                 if not text.isdigit() or not 0 < int(text) < 65536:
                     problem.text = _("The port is a number from 1 to 65535.")
@@ -2776,7 +2979,7 @@ class OpenDiscoApp(toga.App):
                 if picker and picker.busy():
                     problem.text = _("Wait a moment: the saved login is still being filled in.")
                     return
-                answer.set_result((user.value.strip(), password.value, int(text)))
+                answer.set_result((user_val, password.value, int(text)))
             else:
                 answer.set_result(None)
             if picker:
@@ -2816,11 +3019,12 @@ class OpenDiscoApp(toga.App):
                 toga.Button(_("Connect"), on_press=lambda w: finish(True))])])
         self._show_over_main(window)
         (password if user.value else user).focus()
-        self.cancel_ssh_login = lambda: finish(False)
+        cancel_cb = lambda: finish(False)  # noqa: E731
+        self.register_dialog_cancel(cancel_cb)
         try:
             return await answer
         finally:
-            self.cancel_ssh_login = None
+            self.unregister_dialog_cancel(cancel_cb)
 
     def _open_ping(self, d):
         from opendisco import terminal
@@ -2986,11 +3190,12 @@ class OpenDiscoApp(toga.App):
                 toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
                 toga.Button(_("Search ports"), on_press=lambda w: finish(True))])], gap=10)
         self._show_over_main(window)
-        self.cancel_port_warning = lambda: finish(False)
+        cancel_cb = lambda: finish(False)  # noqa: E731
+        self.register_dialog_cancel(cancel_cb)
         try:
             ok = await answer
         finally:
-            self.cancel_port_warning = None
+            self.unregister_dialog_cancel(cancel_cb)
         if ok and ticked and ticked[0]:
             self.settings["skip_port_warning"] = True
             self._save_settings()
@@ -3433,7 +3638,7 @@ class OpenDiscoApp(toga.App):
             return
         _kind, button, _text, types = next(e for e in records.SITE_EXPORTS if e[0] == kind)
         names = {"security": "security", "backups": "config-backups", "notes": "notes", "log": "log"}
-        log = self.log.value
+        log = self._full_log()
         await self._save_export(f"opendisco-{names[kind]}-{stamp}.{types[0]}",
                                 tr("Export: {what}", what=_(button).rstrip("…")), types,
                                 lambda path: records.write_site_export(kind, path, devices, self.device_notes, log))
@@ -3441,7 +3646,7 @@ class OpenDiscoApp(toga.App):
     async def _full_export(self, devices, firmware: bool):
         """Save the Full Export (fullexport.py), written in a worker thread: with firmware it can be
         hundreds of MB."""
-        res, site, log = self.result, self.settings.get(records.SITE_KEY, ""), self.log.value
+        res, site, log = self.result, self.settings.get(records.SITE_KEY, ""), self._full_log()
         extras = {"devices": devices, "hidden": set(self.hidden), "activity": fullexport.activity(self),
                   "settings": dict(self.settings), "data": self.paths.data, "cache": self.paths.cache,
                   "firmware": firmware}
@@ -3478,10 +3683,12 @@ class OpenDiscoApp(toga.App):
             close()
             asyncio.create_task(self._save_site_report())
 
+        save_btn = toga.Button(_("Save"), on_press=save)
+        save_btn._phone_role = "primary"
         content = toga.Box(style=Pack(direction=COLUMN, margin=14, gap=10), children=[
             toga.Label(self._wrap(_("The site this report is for, named in its heading (kept for the next one); "
                                     "leave it empty for none."))),
-            site, toga.Box(style=Pack(direction=ROW), children=[toga.Button(_("Save"), on_press=save)])])
+            site, toga.Box(style=Pack(direction=ROW), children=[save_btn])])
         close = self._show_panel(_("Site Report"), content, (440, 170))
         site.focus()
 
@@ -3504,14 +3711,19 @@ class OpenDiscoApp(toga.App):
                 folder = Path(self.paths.cache) / "exports"  # in place of the last one: shared already, or not wanted
                 shutil.rmtree(folder, ignore_errors=True)
                 folder.mkdir(parents=True)
-                path = folder / name
+                path = _safe_export_path(folder, name)
                 await written(str(path))
                 share = getattr(phone.native(self), "share", None) if self.phone_ui else None
                 if share is not None:  # iOS: Files, Mail, AirDrop…
                     share(self, path)
                     return
                 if self.caps["platform"] == "android":
-                    self.status.text = tr("Saved {path}", path=self._save_to_downloads(name, path.read_bytes()))
+                    try:
+                        saved = await asyncio.get_running_loop().run_in_executor(
+                            None, self._save_to_downloads, name, path)
+                    finally:
+                        shutil.rmtree(folder, ignore_errors=True)
+                    self.status.text = tr("Saved {path}", path=saved)
                     return
                 self.status.text = tr("Saved {path}", path=path)
                 return
@@ -3524,18 +3736,23 @@ class OpenDiscoApp(toga.App):
             return
         self.status.text = tr("Saved {path}", path=path)
 
-    def _save_to_downloads(self, name: str, text) -> str:
-        """Android: save a report (text, or a file's bytes) where a file manager or browser can
-        open it, the Downloads folder (Android 10 and later; earlier, the app's folder on shared
-        storage)."""
+    def _save_to_downloads(self, name: str, source) -> str:
+        """Android: save a report (Path streamed in chunks, or text/bytes) where a file manager or
+        browser can open it, the Downloads folder (Android 10 and later; earlier, the app's folder
+        on shared storage)."""
         import mimetypes
         from java import jclass
-        data = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        if not name or "/" in name or "\\" in name or "\x00" in name or name in (".", "..") or Path(name).name != name:
+            raise ValueError(f"Invalid export filename: {name!r}")
         context = self._impl.native.getApplicationContext()
         if jclass("android.os.Build$VERSION").SDK_INT < 29:
-            path = Path(str(context.getExternalFilesDir(None))) / name
-            path.write_bytes(data)
-            return str(path)
+            dst = _safe_export_path(Path(str(context.getExternalFilesDir(None))), name)
+            if isinstance(source, Path):
+                shutil.copyfile(source, dst)
+            else:
+                data = source.encode("utf-8") if isinstance(source, str) else bytes(source)
+                dst.write_bytes(data)
+            return str(dst)
         columns = jclass("android.provider.MediaStore$MediaColumns")
         values = jclass("android.content.ContentValues")()
         values.put(columns.DISPLAY_NAME, name)
@@ -3543,17 +3760,46 @@ class OpenDiscoApp(toga.App):
         values.put(columns.RELATIVE_PATH, jclass("android.os.Environment").DIRECTORY_DOWNLOADS)
         resolver = context.getContentResolver()
         uri = resolver.insert(jclass("android.provider.MediaStore$Downloads").EXTERNAL_CONTENT_URI, values)
-        stream = resolver.openOutputStream(uri)
+        if uri is None:
+            raise OSError(_("Android couldn't create the file in Downloads."))
+        stream = None
         try:
-            stream.write(data)
+            stream = resolver.openOutputStream(uri)
+            if stream is None:
+                raise OSError(_("Android couldn't open the file in Downloads."))
+            if isinstance(source, Path):
+                with open(source, "rb") as fh:
+                    while True:
+                        chunk = fh.read(256 * 1024)
+                        if not chunk:
+                            break
+                        stream.write(chunk)
+            else:
+                data = source.encode("utf-8") if isinstance(source, str) else bytes(source)
+                stream.write(data)
+        except BaseException:
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                stream = None
+            try:
+                resolver.delete(uri, None, None)
+            except Exception:
+                pass
+            raise
         finally:
-            stream.close()
+            if stream is not None:
+                stream.close()
         try:  # Android adds " (1)" when the folder already has that name: say what it's called
             cursor = resolver.query(uri, [columns.DISPLAY_NAME], None, None, None)
             if cursor is not None:
-                if cursor.moveToFirst():
-                    name = cursor.getString(0) or name
-                cursor.close()
+                try:
+                    if cursor.moveToFirst():
+                        name = cursor.getString(0) or name
+                finally:
+                    cursor.close()
         except Exception:
             pass
         return tr("{name} in Downloads", name=name)
@@ -3679,7 +3925,10 @@ class OpenDiscoApp(toga.App):
         return True
 
     def on_reset_networks(self, widget=None, **kwargs):
-        self.networks.value = Path(core.DEFAULT_NETWORKS_FILE).read_text(encoding="utf-8")
+        try:
+            self.networks.value = Path(core.DEFAULT_NETWORKS_FILE).read_text(encoding="utf-8")
+        except OSError as e:
+            self.status.text = tr("Couldn't read default networks: {error}", error=e.strerror or e)
 
     # -- settings and updates -------------------------------------------------------
     def _add_app_commands(self):
@@ -3727,6 +3976,8 @@ class OpenDiscoApp(toga.App):
         closed = []
 
         def closing(widget, **kwargs):
+            if closed:
+                return True
             closed.append(True)
             if on_close:
                 on_close()
@@ -3892,8 +4143,16 @@ class OpenDiscoApp(toga.App):
                 self.deep.value = widget.value
                 changed(widget, "deep_checks")
 
+            def default_login(widget, **kwargs):
+                self.check_default_login.value = widget.value
+                changed(widget, "check_default_login")
+
+            switches.insert(0, toga.Switch(self.check_default_login.text, value=self.check_default_login.value,
+                                           on_change=default_login))
             switches.insert(0, toga.Switch(self.deep.text, value=self.deep.value, on_change=deep))
         heading = Pack(font_weight="bold", margin_top=6)
+        save_sweep_btn = toga.Button(_("Save"), on_press=save_sweep)
+        save_sweep_btn._phone_role = "primary"
         lists = [toga.Label(_("Also sweep these subnets"), style=heading),
                  toga.Label(self._wrap(tr("Routed or VPN subnets that every scan also probes with UBNT discovery, so "
                                           "gear there turns up from here: a subnet or an address a line, # starts a "
@@ -3902,7 +4161,7 @@ class OpenDiscoApp(toga.App):
                                           seconds=records.sweep_seconds(records.SWEEP_LIMIT), unit=records.SECONDS))),
                  sweep,
                  toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
-                     sweep_said, toga.Button(_("Save"), on_press=save_sweep)])]
+                     sweep_said, save_sweep_btn])]
         if self.caps["updates"]:
             switches.append(toga.Label(self._update_summary(), style=Pack(font_size=10)))
         options = [*languages, *switches, toga.Label(i18n.fill(_(vulns.NVD_NOTICE), 60), style=Pack(font_size=10)),
@@ -4008,7 +4267,14 @@ class OpenDiscoApp(toga.App):
 
         # Networks: the list Probe listed networks goes through (its own file, not settings.json)
         if self._offers_setting("networks"):
-            self.networks = toga.MultilineTextInput(value=self.networks_path.read_text(encoding="utf-8"),
+            try:
+                networks_text = self.networks_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                try:
+                    networks_text = Path(core.DEFAULT_NETWORKS_FILE).read_text(encoding="utf-8")
+                except OSError:
+                    networks_text = ""
+            self.networks = toga.MultilineTextInput(value=networks_text,
                                                     style=Pack(flex=1, font_family="monospace", font_size=11))
             opened["networks"] = self.networks.value
             parts["networks"] = [
@@ -4019,11 +4285,12 @@ class OpenDiscoApp(toga.App):
                 toga.Box(style=row, children=[
                     networks_said, toga.Button(_("Restore defaults"), on_press=self.on_reset_networks)])]
 
-        parts["saved_logins"] = [devicegui.saved_logins_section(self),  # (saves itself, as it's edited)
-                                 toga.Switch(_("Save credentials for devices (by MAC)"),
-                                             value=self.settings.get("save_device_credentials", True),
-                                             on_change=lambda widget, **kwargs:
-                                             changes.__setitem__("save_device_credentials", widget.value))]
+        parts["saved_logins"] = [devicegui.saved_logins_section(self)]  # (saves itself, as it's edited)
+        parts["save_device_credentials"] = [
+            toga.Switch(_("Save credentials for devices (by MAC)"),
+                        value=self.settings.get("save_device_credentials", True),
+                        on_change=lambda widget, **kwargs:
+                        changes.__setitem__("save_device_credentials", widget.value))]
         if self._offers_setting("update_status"):
             parts["update_status"] = [toga.Label(self._update_summary(), style=small)]
 
@@ -4161,7 +4428,7 @@ class OpenDiscoApp(toga.App):
         """The toolbar's Recheck credentials: recheck every listed device (forced, bypassing the
         once-per-device memory)."""
         from opendisco import devicegui
-        asyncio.create_task(devicegui.recheck_all(self))
+        asyncio.create_task(devicegui._guarded(self, None, lambda app, _d: devicegui.recheck_all(app)))
 
     def _update_key(self):
         """This install's update key (updatekey.py): never logged or shown beyond its hint."""
@@ -4244,8 +4511,13 @@ class OpenDiscoApp(toga.App):
                              version=release.version)
         notes = toga.MultilineTextInput(readonly=True, value=update.excerpt(release.notes) or _("No release notes."),
                                         style=Pack(flex=1, font_size=12 if self.caps["mobile"] else 11))
+        done = False
 
         def finish(choice):
+            nonlocal done
+            if done:
+                return
+            done = True
             close()
             if choice == "update":
                 asyncio.create_task(self._start_update(release, kind, target, asset))
@@ -4256,10 +4528,14 @@ class OpenDiscoApp(toga.App):
 
         not_now = toga.Button(_("Not now"), on_press=lambda w, **kwargs: finish(None))
         if why:
-            buttons = [not_now, toga.Button(_("Open release page"), on_press=lambda w, **kwargs: finish("page"))]
+            page_btn = toga.Button(_("Open release page"), on_press=lambda w, **kwargs: finish("page"))
+            page_btn._phone_role = "primary"
+            buttons = [not_now, page_btn]
         else:
+            update_btn = toga.Button(_("Update"), on_press=lambda w, **kwargs: finish("update"))
+            update_btn._phone_role = "primary"
             buttons = [toga.Button(_("Release notes"), on_press=lambda w, **kwargs: webbrowser.open(release.page)),
-                       not_now, toga.Button(_("Update"), on_press=lambda w, **kwargs: finish("update"))]
+                       not_now, update_btn]
         if not self.caps["mobile"]:  # the answers on the right
             online = terms.ONLINE.format(version=release.version)
             buttons.insert(0, toga.Button(_("Read the terms"), on_press=lambda w, **kwargs: webbrowser.open(online)))
@@ -4326,8 +4602,6 @@ class OpenDiscoApp(toga.App):
                 path = update.download(asset, folder, key, lambda done, total: self._from_worker(shown, done, total),
                                        cancel)
                 log(f"Downloaded {asset.name}: its SHA-256 matches the signed SHA256SUMS.")
-                if new_key:  # the copy's key once the new version opens (_after_update)
-                    updatekey.stage(self.paths.data, new_key, release.version)
                 if kind in ("macos", "deb", "rpm", "tarball", "appimage"):
                     self._from_worker(installing, tr("Installing OpenDisco {version}…", version=release.version))
                 if kind == "macos":
@@ -4338,12 +4612,16 @@ class OpenDiscoApp(toga.App):
                     update.install_tarball(path, target, release.version, log)
                 elif kind == "appimage":
                     update.install_appimage(path, target, release.version, log)
+                # Stage the rotated key only after installation (or verified hand-off prep) succeeds (#62)
+                if new_key:
+                    updatekey.stage(self.paths.data, new_key, release.version)
             except update.UpdateError as e:
                 error = str(e)
             except Exception as e:
                 error = f"{type(e).__name__}: {e}"
                 log(traceback.format_exc())
             if error:
+                updatekey.discard(self.paths.data)
                 shutil.rmtree(folder, ignore_errors=True)
             self._from_worker(self._update_ready, release, kind, target, path, folder, error, close)
 
@@ -4363,10 +4641,12 @@ class OpenDiscoApp(toga.App):
         close()
         self.update_cancel = None
         if error == "cancelled":
+            updatekey.discard(self.paths.data)
             self.updating = False
             self.status.text = _("Update cancelled.")
             return
         if error:
+            updatekey.discard(self.paths.data)
             self._update_failed(release, error)
             return
         if kind == "android":
@@ -4384,6 +4664,7 @@ class OpenDiscoApp(toga.App):
                 update.relaunch_after_exit(update.relaunch_command(kind, target))
         except Exception as e:
             if kind == "windows":  # nothing was installed
+                updatekey.discard(self.paths.data)
                 self.settings.pop("update", None)
                 self._save_settings()
                 shutil.rmtree(folder, ignore_errors=True)
@@ -4464,6 +4745,7 @@ class OpenDiscoApp(toga.App):
         def not_now(*args, **kwargs):
             self.main_window.on_gain_focus = None
             close()
+            updatekey.discard(self.paths.data)
             self.updating = False
 
         def back(*args, **kwargs):
@@ -4473,12 +4755,14 @@ class OpenDiscoApp(toga.App):
         text = tr("OpenDisco {version} is downloaded and checked. Android installs it once installing apps from "
                   "OpenDisco is allowed: turn on Allow from this source in the settings that open, then come back to "
                   "OpenDisco.", version=release.version)
+        install_btn = toga.Button(_("Install"), on_press=hand_over)
+        install_btn._phone_role = "primary"
         content = toga.Box(style=Pack(direction=COLUMN, gap=10, margin=14 if self.phone_ui else 0), children=[
             toga.Label(self._wrap(text)),
             toga.Box(style=Pack(direction=ROW, gap=8), children=[
                 toga.Button(_("Not now"), on_press=not_now),
                 toga.Button(_("Settings"), on_press=lambda w, **kwargs: self._open_install_setting()),
-                toga.Button(_("Install"), on_press=hand_over)])])
+                install_btn])])
         close = self._show_panel(tr("Install OpenDisco {version}", version=release.version), content, (480, 200),
                                  on_close=not_now)
         self.main_window.on_gain_focus = back
@@ -4497,6 +4781,7 @@ class OpenDiscoApp(toga.App):
         try:
             self._install_apk(path)
         except Exception as e:
+            updatekey.discard(self.paths.data)
             self.settings.pop("update", None)
             self._save_settings()
             self._update_failed(release, tr("Android's installer didn't start ({error})", error=e))
@@ -4517,8 +4802,13 @@ class OpenDiscoApp(toga.App):
         activity.startActivity(intent)
 
     def _ended_by_signal(self, signum):
-        """Told to end: no temporary address or VLAN interface is left behind, nor the demo's folder."""
+        """Told to end: no temporary address or VLAN interface is left behind, nor child terminals or the demo's folder."""
         core.STOP.set()
+        if self.term:
+            try:
+                self.term.close_all()
+            except Exception:
+                pass
         core.release_aliases()
         if self.demo is not None:
             self.demo.end(quitting=True)
@@ -4530,6 +4820,11 @@ class OpenDiscoApp(toga.App):
             self.update_cancel.set()
         if self.cancel_password:
             self.cancel_password()
+        for cancel_cb in list(getattr(self, "_cancel_dialogs", ())):
+            try:
+                cancel_cb()
+            except Exception:
+                pass
         if self.cancel_ssh_login:
             self.cancel_ssh_login()
         if self.cancel_port_warning:

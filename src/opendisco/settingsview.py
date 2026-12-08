@@ -30,6 +30,7 @@ ITEMS = (
     ("subnets_per_vlan", SCANNING, "aliases"),
     ("networks", NETWORKS, "aliases"),
     ("saved_logins", LOGINS, None),
+    ("save_device_credentials", LOGINS, None),
     ("update_status", UPDATES, "updates"),
 )
 

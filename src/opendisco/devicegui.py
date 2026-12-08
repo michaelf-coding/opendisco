@@ -11,6 +11,7 @@ back_up_all().
 import asyncio
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -27,18 +28,53 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import (core, credprobe, credstore, devicetools, fullexport, i18n, linkhealth, mainview, savedlogins, terminal,
-                       terms, toolframe)
+from opendisco import (core, credprobe, credstore, devicetools, fullexport, i18n, linkhealth, mainview, savedlogins,
+                       sshcommon, terminal, terms, toolframe, util)
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
 ACTIONS = ("scan_from", "fw_check", "fw_update", "config", "login", "backup", "backups", "upload", "reboot", "locate",
            "forget_login", "link", "recheck_creds")
 _busy: dict = {}  # device key -> what's running on it
+_busy_lock = threading.RLock()
 _in_use: dict = {}  # downloaded firmware path -> updates using it
+_in_use_lock = threading.Lock()
 _locating: dict = {}  # device key -> the login its LED was set blinking with
 _backup_windows: dict = {}  # MAC -> its open Config backups window
 _backup_all = None  # the Back up all configs window, while it's open
+
+
+def get_busy(key) -> str | None:
+    """Thread-safe lookup of the current busy activity for a device key."""
+    with _busy_lock:
+        return _busy.get(key)
+
+
+def try_acquire_busy(key, doing: str) -> bool:
+    """Atomically claim a device key for an activity; False if another tool already holds it."""
+    with _busy_lock:
+        if key in _busy:
+            return False
+        _busy[key] = doing
+        return True
+
+
+def release_busy(key) -> None:
+    """Thread-safe release of a device key from _busy."""
+    with _busy_lock:
+        _busy.pop(key, None)
+
+
+def busy_snapshot() -> dict:
+    """Thread-safe shallow copy of currently busy devices."""
+    with _busy_lock:
+        return dict(_busy)
+
+
+def _device_busy_notice(app, d) -> None:
+    doing = get_busy(d.key)
+    if doing:
+        app.status.text = tr("{ip} is {doing}: try again once that's done.", ip=d.ip, doing=_(doing))
 
 
 ROUTED = ("ssh", "ping", "web", "rescan", "find_http", "find_https", "find_ssh", "all_ports")
@@ -62,9 +98,10 @@ def menu_state(app, d, titles: dict) -> dict:
     hops = route(app, d)  # (the parentheses stay outside the translations: app.py looks for "(")
     via = f"  ({tr('via {route}', route=' → '.join(h.ip or h.mac for h in hops))})" if hops else ""
     tools = not app.caps["mobile"] and sshrun.available()
-    busy = _busy.get(d.key)
-    ubiquiti = bool(d.info.get("firmware") or d.info.get("platform"))
-    state["fw_check"] = (titles["fw_check"], ubiquiti and not busy)
+    busy = get_busy(d.key)
+    has_fw_info = bool(d.info.get("firmware") or d.info.get("platform"))
+    is_ubnt = credprobe.is_ubiquiti(d)
+    state["fw_check"] = (titles["fw_check"], has_fw_info and not busy)
     for name, action in (("scan_from", "scan"), ("fw_update", "update"), ("config", "edit"), ("login", "login"),
                          ("backup", "backup"), ("upload", "upload"), ("reboot", "reboot"), ("locate", "locate"),
                          ("link", "link")):
@@ -82,8 +119,9 @@ def menu_state(app, d, titles: dict) -> dict:
     if not hops and not ssh_here() and not (app.term and app.term.find(d.key, "ssh")):
         state["ssh"] = (titles["ssh"] + f"  ({_('needs ssh')})", False)
     idle = bool(app.result) and not (app.running or app.rescanning or app.finding)
-    state["recheck_creds"] = (titles["recheck_creds"],
-                              bool(d.ip and d.mac) and ubiquiti and tools and idle and not busy)
+    recheck_title = titles["recheck_creds"] + (via if hops and not busy else "")
+    recheck_reach = bool(d.ip) and (tools and all(h.ip for h in hops) if hops else not app.caps["mobile"])
+    state["recheck_creds"] = (recheck_title, is_ubnt and recheck_reach and idle and not busy)
     if hops:
         reach = bool(d.ip) and tools and all(h.ip for h in hops)
         for name in ("ssh", "ping", "web"):
@@ -94,7 +132,7 @@ def menu_state(app, d, titles: dict) -> dict:
     if state["scan_from"][1] and not idle:  # it adds to the scan's results
         state["scan_from"] = (titles["scan_from"], False)
     state["forget_login"] = (titles["forget_login"], bool(d.mac and _remembered(app, d)))
-    kept = len(devicetools.list_backups(d.mac)) if d.mac else 0
+    kept = devicetools.backup_count(d.mac) if d.mac else 0
     state["backups"] = (titles["backups"] + (f"  ({tr('{count} kept', count=kept)})" if kept else ""),
                         bool(d.mac and (kept or state["backup"][1])))  # filed by MAC: none without one
     return state
@@ -135,55 +173,105 @@ class _RecheckOpts:
     """A tiny opts stand-in for a credential recheck (not a full scan)."""
 
     def __init__(self, app):
-        self.check_default_login = True  # always try the factory default (ubnt/ubnt)
-        self.selected_logins = app._selected_saved_logins()  # the chosen saved logins, if any
+        self.check_default_login = True  # always try Ubiquiti factory defaults
+        self.selected_login_entries = app._selected_saved_login_entries(for_recheck=True)
+        self.selected_logins = []  # populated in worker thread to avoid blocking UI on keyring unlock
         self.save_device_credentials = app.settings.get("save_device_credentials", True)
+        self.known_hosts = getattr(app, "known_hosts", None)
+        self.probe_saved_logins = {}
 
 
-async def recheck_credentials(app, devices):
+async def recheck_credentials(app, devices, via_map: dict | None = None):
     """Recheck the default/saved login on the given already-scanned devices, off a full rescan.
 
     Runs the credential probe on just these devices (bypassing the once-per-device memory, so a
     changed password is noticed), then re-diagnoses so FACTORY-LOGIN warnings appear or clear."""
-    if app.caps["mobile"] or not sshrun.available():
-        app.status.text = _("Recheck credentials needs ssh and scp.")
+    if app.caps["mobile"]:
         return
     if not app.result or app.running or app.rescanning or app.finding:
         app.status.text = _("Works once the scan has finished.")
         return
-    targets = {core.norm_mac(d.mac) for d in devices if d.mac and d.ip}
+    targets = set()
+    for d in devices:
+        if not d.ip or not credprobe.is_ubiquiti(d):
+            continue
+        if d.mac and core.valid_mac(d.mac):
+            targets.add(core.norm_mac(d.mac))
+        elif d.key:
+            targets.add(d.key)
     if not targets:
         app.status.text = _("No device to recheck.")
         return
     opts = _RecheckOpts(app)
+    checked_copy = set(getattr(app, "_cred_checked", set()))
+    saved_creds: list[tuple[str, str, int]] = []
     app.finding = True
     app.start_button.enabled, app.stop_button.enabled = False, True
+    if getattr(app, "recheck_button", None) is not None:
+        app.recheck_button.enabled = False
     app.spinner.start()
     core.STOP.clear()
     app.status.text = tr("Rechecking credentials on {count} device(s)…", count=len(targets))
+    log_cb = lambda m: app._from_worker(app._append_log, m)  # noqa: E731
+
+    def on_saved(mac: str, user: str, port: int) -> None:
+        saved_creds.append((mac, user, port))
 
     def work():
-        return credprobe.probe_inventory(app.result.inv, opts, app._append_log, core.STOP,
-                                         checked=getattr(app, "_cred_checked", None), targets=targets)
+        if opts.selected_login_entries:
+            opts.selected_logins = credprobe.load_saved_logins(opts.selected_login_entries, credstore)
+        return credprobe.probe_inventory(app.result.inv, opts, log_cb, core.STOP,
+                                         checked=checked_copy, targets=targets, via_map=via_map,
+                                         on_saved=on_saved)
 
     try:
         hits = await _work(work)
     finally:
         app.finding = False
         app.start_button.enabled, app.stop_button.enabled = True, False
+        if getattr(app, "recheck_button", None) is not None:
+            app.recheck_button.enabled = bool(app.result and app.result.devices)
         app.spinner.stop()
+    if hasattr(app, "_cred_checked"):
+        app._cred_checked.update(checked_copy)
+    if saved_creds or opts.probe_saved_logins:
+        logins = _logins(app)
+        for mac, user, port in saved_creds:
+            logins[mac] = {"user": user, "port": port}
+        for mac, info in opts.probe_saved_logins.items():
+            logins[mac] = dict(info)
     app._persist_cred_checked()
     app._rediagnose()
-    app.status.text = (tr("Credential recheck: {hits} device(s) accepted a login.", hits=hits) if hits
-                       else _("Credential recheck: no default or saved login worked."))
+    if hasattr(app, "_refresh_device"):
+        app._refresh_device(settled=True)
+    if core.STOP.is_set():
+        app.status.text = (tr("Credential recheck stopped ({hits} device(s) accepted a login).", hits=hits) if hits
+                           else _("Credential recheck stopped."))
+    else:
+        app.status.text = (tr("Credential recheck: {hits} device(s) accepted a login.", hits=hits) if hits
+                           else _("Credential recheck: no default or saved login worked."))
 
 
 async def recheck_flow(app, d):
-    await recheck_credentials(app, [d])
+    hops = route(app, d)
+    via_map = None
+    if hops:
+        asked = await ask_route(app, d, tr("Log in to recheck credentials on {ip}.", ip=d.ip), hops_only=True)
+        if asked is None:
+            return
+        if asked:
+            via_map = {d.key: asked}
+    await recheck_credentials(app, [d], via_map=via_map)
 
 
 async def recheck_all(app):
-    await recheck_credentials(app, list(app.result.devices) if app.result else [])
+    devices = list(app.result.devices) if app.result else []
+    direct = [d for d in devices if not route(app, d)]
+    routed = [d for d in devices if d.ip and credprobe.is_ubiquiti(d) and route(app, d)]
+    if routed:
+        app._append_log(tr("Skipping {count} routed device(s) during bulk credential recheck (recheck each one from "
+                           "its menu to supply hop logins).", count=len(routed)), False)
+    await recheck_credentials(app, direct)
 
 
 def _label(d) -> str:
@@ -403,6 +491,8 @@ def saved_logins_section(app) -> toga.Box:
     def refresh():
         table.data = rows()
         edit.enabled = remove.enabled = False
+        if hasattr(app, "_refresh_saved_login_dropdown"):
+            app._refresh_saved_login_dropdown()
 
     def entry_of(row) -> dict | None:
         return savedlogins.find(app.settings, getattr(row, "id", None)) if row is not None else None
@@ -651,8 +741,12 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
             return
         if ok:
             text = port_box.value.strip()
-            if not user_box.value.strip():
+            user_val = user_box.value.strip()
+            if not user_val:
                 trouble.text = _("The device tools need a username.")
+                return
+            if not sshcommon.valid_user(user_val):
+                trouble.text = _fill(_("A username can't have spaces, quotes or line breaks."), 46)
                 return
             if not text.isdigit() or not 0 < int(text) < 65536:
                 trouble.text = _fill(_("The port is a number from 1 to 65535."), 46)
@@ -660,7 +754,7 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
             if picker and picker.busy():
                 trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
                 return
-            answer.set_result((user_box.value.strip(), password_box.value, int(text), remember.value,
+            answer.set_result((user_val, password_box.value, int(text), remember.value,
                                picker.picked() if picker else None))
         else:
             answer.set_result(None)
@@ -699,11 +793,12 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
                           toga.Button(_("Log in"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
     (password_box if user_box.value else user_box).focus()
-    app.cancel_ssh_login = lambda: finish(False)  # quitting must not leave it waiting
+    cancel_cb = lambda: finish(False)  # noqa: E731
+    app.register_dialog_cancel(cancel_cb)  # quitting must not leave it waiting
     try:
         return await answer
     finally:
-        app.cancel_ssh_login = None
+        app.unregister_dialog_cancel(cancel_cb)
 
 
 # ---------------------------------------------------------------------------
@@ -754,8 +849,9 @@ class Progress:
     def _show(self, text, percent, finished=False, failed=False):
         if text:
             if text.split("…")[0] != self.said.split("…")[0]:
-                self.log.value += time.strftime("%H:%M:%S  ") + text.rstrip(" 0123456789s") + "\n"
-                fullexport.keep_activity(self.app, self.d, self.title, text.rstrip(" 0123456789s"))
+                clean = util.strip_elapsed(text)
+                self.log.value += time.strftime("%H:%M:%S  ") + clean + "\n"
+                fullexport.keep_activity(self.app, self.d, self.title, clean)
                 self.log.scroll_to_bottom()
             self.said, self.percent = text, None
             if self.steps and not finished:
@@ -789,7 +885,7 @@ async def scan_flow(app, d):
     """What the device knows of its neighbours, added to the table: its stations (airOS), LLDP
     neighbours and ARP table."""
     result = app.result
-    if not result or _busy.get(d.key):
+    if not result or get_busy(d.key):
         return
     fam = devicetools.family(d)
     login = await ask_route(app, d, _("Log in to read what it sees: its ARP table and LLDP neighbours and the stations "
@@ -797,7 +893,9 @@ async def scan_flow(app, d):
                             else _("Log in to read what it sees: its ARP table and LLDP neighbours."))
     if not login:
         return
-    _busy[d.key] = N_("scanning")  # (shown translated; devicetools compares them in English)
+    if not try_acquire_busy(d.key, N_("scanning")):  # (shown translated; devicetools compares them in English)
+        _device_busy_notice(app, d)
+        return
     app.spinner.start()
     app.status.text = tr("Reading what {ip} sees…", ip=d.ip)
     try:
@@ -810,8 +908,10 @@ async def scan_flow(app, d):
             app.status.text = tr("Scan from {ip}: {error}", ip=d.ip, error=e)
             return
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
         app.spinner.stop()
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
     if result is not app.result:  # a new scan started meanwhile
         app.status.text = tr("Scan from {ip} finished after a new scan started: start it again.", ip=d.ip)
         return
@@ -845,13 +945,15 @@ def _report_scan(app, d, sightings, seen, new):
 async def link_flow(app, d):
     """Read a radio's link health (linkhealth): its own link, and each station's on an access
     point, into Details' Link section, with weak links flagged and said in the Log."""
-    if _busy.get(d.key):
+    if get_busy(d.key):
         return
     login = await ask_route(app, d, _("Log in to read its link health: signal, noise floor, SNR, capacity, airtime "
                                       "and distance, its own and, on an access point, each station's."))
     if not login:
         return
-    _busy[d.key] = N_("reading its link")
+    if not try_acquire_busy(d.key, N_("reading its link")):
+        _device_busy_notice(app, d)
+        return
     app.spinner.start()
     app.status.text = tr("Reading the link health of {ip}…", ip=d.ip)
     try:
@@ -861,13 +963,15 @@ async def link_flow(app, d):
             app.status.text = tr("Link health of {ip}: {error}", ip=d.ip, error=e)
             return
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
         app.spinner.stop()
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
     linkhealth.keep(d, reading)
     app._rediagnose()  # its issues, in the list and Details (at the end of a scan that's running)
     if app._selected_device() is d:
         app._show_details(d, front=True)  # (the device pane opens if it was hidden)
-    found = [f"  [{tag}] {msg}" for _, tag, msg in linkhealth.issues(d)]
+    found = [f"  [{tag}] {msg}" for _lvl, tag, msg in linkhealth.issues(d)]
     app._append_log("\n".join([linkhealth.summary(d)] + found), status=False)
     app.status.text = linkhealth.summary(d)
 
@@ -904,6 +1008,8 @@ async def routed_ssh(app, d):
 
 
 async def routed_ping(app, d):
+    if not d.ip or not core._usable_ip(d.ip):
+        return
     session = app.term.find(d.key, "ping")
     if session:
         if not session.alive:
@@ -918,10 +1024,11 @@ async def routed_ping(app, d):
         return
     last = hops[-1]  # the last device on the way, its login already through the ones before it
     title = tr("{ip}  ping from {via}  {name}", ip=d.ip, via=last.ip, name=d.name or d.model or "").rstrip()
+    quoted_ip = shlex.quote(d.ip)
     if devicetools.OWN_SSH:
-        app._show_terminal(app.term.open_own(d.key, "ping", title, last, command=f"ping {d.ip}"))
+        app._show_terminal(app.term.open_own(d.key, "ping", title, last, command=f"ping {quoted_ip}"))
         return
-    app._show_terminal(app.term.open(d.key, "ping", title, sshrun.ssh_command(last, f"ping {d.ip}", "-tt"),
+    app._show_terminal(app.term.open(d.key, "ping", title, sshrun.ssh_command(last, f"ping {quoted_ip}", "-tt"),
                                      last.passwords))
 
 
@@ -934,6 +1041,8 @@ def _free_port() -> int:
 async def routed_web(app, d):
     """The web UI through a local port forward from the last device on the way: the browser
     opens 127.0.0.1, and the forward runs as a Terminal session until it's closed."""
+    if not d.ip or not core._usable_ip(d.ip):
+        return
     url = urllib.parse.urlsplit(core.web_url(d, fallback=True))
     port = url.port or (443 if url.scheme == "https" else 80)
     session = app.term.find(d.key, "web")
@@ -950,12 +1059,13 @@ async def routed_web(app, d):
         app.status.text = tr("Opened {url}", url=url.geturl())
         return
     last, local = hops[-1], _free_port()
+    quoted_ip = shlex.quote(d.ip)
     if not any(kind in ("https", "http") for kind in d.services.values()):
         # This computer can't check its ports: the device before it looks for a web server.
         candidates = list(dict.fromkeys([port, 443, 80, 8443, 8080]))
         try:
             out = (await _work(lambda: sshrun.run(last, "for p in " + " ".join(map(str, candidates)) +
-                                                  f"; do nc -z -w1 {d.ip} $p 2>/dev/null && echo $p && break; done"))).out
+                                                  f"; do nc -z -w1 {quoted_ip} $p 2>/dev/null && echo $p && break; done"))).out
         except sshrun.SSHError as e:
             app.status.text = tr("Web UI of {ip}: {error}", ip=d.ip, error=e)
             return
@@ -995,6 +1105,8 @@ def _wait_local(port: int, within: float) -> bool:
 async def routed_find(app, d, kind: str):
     """A port search run on the last device on the way, with its nc: every connection through
     an SSH forward is a channel of its own, far too slow for 65,535 ports from here."""
+    if not d.ip or not core._usable_ip(d.ip):
+        return
     if not (app.settings.get("skip_port_warning") or app.port_warning_accepted or await app._port_warning(d)):
         return
     hops = await ask_route(app, d, tr("Log in to search {ip}'s ports from the device before it.", ip=d.ip),
@@ -1008,6 +1120,7 @@ async def routed_find(app, d, kind: str):
         app.status.text = _("Works once the scan has finished.")
         return
     last, result = hops[-1], app.result
+    quoted_ip = shlex.quote(d.ip)
     name = _(core.SERVICE_NAMES[kind])  # ("services"; protocol names stay)
     ports = core.search_order(kind, result.devices if result else ())
     app.finding = True
@@ -1025,14 +1138,14 @@ async def routed_find(app, d, kind: str):
                 break
             chunk = " ".join(map(str, ports[start:start + 600]))
             try:  # (Stop ends the chunk too: one can take ten minutes)
-                out = sshrun.run(last, f"for p in {chunk}; do nc -z -w1 {d.ip} $p 2>/dev/null && echo $p; done",
+                out = sshrun.run(last, f"for p in {chunk}; do nc -z -w1 {quoted_ip} $p 2>/dev/null && echo $p; done",
                                  timeout=900, stop=core.STOP).out
             except sshrun.SSHError as e:
                 if e.kind == "cancelled":
                     break
                 raise
             for port in (int(p) for p in out.split() if p.isdigit()):
-                banner = sshrun.run(last, f"printf 'HEAD / HTTP/1.0\\r\\n\\r\\n' | nc -w2 {d.ip} {port} 2>/dev/null "
+                banner = sshrun.run(last, f"printf 'HEAD / HTTP/1.0\\r\\n\\r\\n' | nc -w2 {quoted_ip} {port} 2>/dev/null "
                                           "| head -c 80").out
                 found[port] = ("ssh" if banner.startswith("SSH-") else "http" if banner.startswith("HTTP/")
                                else kind if kind != "all" and port in core.SEARCH_FIRST.get(kind, ()) else "open")
@@ -1092,7 +1205,7 @@ async def check_flow(app, d):
     text = devicetools.summary(d, check)
     title = tr("Firmware of {device}", device=_label(d))
     can = (check.newer and devicetools.offers(d, "update")[0] and not devicetools.fits(d, check.release)
-           and bool(d.ip) and sshrun.available() and not _busy.get(d.key))
+           and bool(d.ip) and sshrun.available() and not get_busy(d.key))
     if can and await app.main_window.dialog(toga.QuestionDialog(title, text + "\n\n" + _("Update it now?"))):
         await update_flow(app, d, check)
     elif not can:
@@ -1100,7 +1213,7 @@ async def check_flow(app, d):
 
 
 async def update_flow(app, d, check=None):
-    if _busy.get(d.key):
+    if get_busy(d.key):
         return
     check = check or await _check(app, d)
     if check is None:
@@ -1113,7 +1226,9 @@ async def update_flow(app, d, check=None):
     if why:
         await app.main_window.dialog(toga.ErrorDialog(_("Firmware update"), why))
         return
-    _busy[d.key] = N_("updating")
+    if not try_acquire_busy(d.key, N_("updating")):
+        _device_busy_notice(app, d)
+        return
     try:
         login = await ask_route(app, d, tr("Log in to install firmware {version}.", version=check.latest))
         if not login:
@@ -1148,7 +1263,23 @@ async def update_flow(app, d, check=None):
             return
         await _install(app, d, check, login, warning)
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
+
+
+def _acquire_firmware(release, folder: Path, stop=None, progress=None) -> Path:
+    """Download/verify a firmware release and atomically increment its in-use refcount."""
+    path = devicetools.download_release(release, folder, stop=stop, progress=progress)
+    with _in_use_lock:
+        if path.is_file():
+            _in_use[path] = _in_use.get(path, 0) + 1
+            return path
+    # Narrow window where another worker finished and unlinked the shared file right before we locked
+    path = devicetools.download_release(release, folder, stop=stop, progress=progress)
+    with _in_use_lock:
+        _in_use[path] = _in_use.get(path, 0) + 1
+        return path
 
 
 async def _install(app, d, check, login, warning=""):
@@ -1161,10 +1292,9 @@ async def _install(app, d, check, login, warning=""):
         path = None
         try:
             progress.show(tr("Downloading firmware {version} from Ubiquiti…", version=check.latest), 0)
-            path = devicetools.download_release(
+            path = _acquire_firmware(
                 check.release, folder, stop=progress.stop,
                 progress=lambda done, total: progress.show(None, 100 * done / total if total else None))
-            _in_use[path] = _in_use.get(path, 0) + 1
             progress.show(tr("Downloaded and checked (SHA-256 {checksum}…).",
                              checksum=check.release["sha256_checksum"][:16]), 100)
 
@@ -1181,11 +1311,15 @@ async def _install(app, d, check, login, warning=""):
             outcome["error"] = f"{type(e).__name__}: {e}"
             app._from_worker(app._append_log, traceback.format_exc())
         finally:
-            if path in _in_use:
-                _in_use[path] -= 1
-                if not _in_use[path] and "offline" in outcome:
-                    _in_use.pop(path)
-                    path.unlink(missing_ok=True)  # installed: no need to keep it
+            if path is not None:
+                with _in_use_lock:
+                    count = _in_use.get(path, 0) - 1
+                    if count <= 0:
+                        _in_use.pop(path, None)
+                        if "offline" in outcome:
+                            path.unlink(missing_ok=True)  # installed: no need to keep it
+                    else:
+                        _in_use[path] = count
 
     await _work(work)
     if "error" in outcome:
@@ -1224,7 +1358,7 @@ async def _reread(app, d) -> str | None:
 async def config_flow(app, d):
     kind = devicetools.config_kind(d)
     login = await ask_route(app, d, tr("Log in to read its configuration ({file}).",
-                                       file=devicetools.CONFIG_FILES[kind]))
+                                       file=devicetools.CONFIG_FILES.get(kind, _("its config"))))
     if not login:
         return
     app.status.text = tr("Reading the config of {ip}…", ip=d.ip)
@@ -1259,12 +1393,14 @@ class ConfigEditor:
         self.app, self.d, self.login, self.kind = app, d, login, kind
         self.tools = tools or {"save": True, "apply": True, "why": ""}
         self.saved = text  # as the device has it
+        self._force_close = False
+        self._asking_close = False
         self.box = toga.MultilineTextInput(value=text, style=Pack(flex=1, font_family="monospace", font_size=11))
         self.state = _status()
         self.save_button = toga.Button(_("Save"), on_press=self.save)
         self.apply_button = toga.Button(_("Apply"), on_press=self.apply)
         self.buttons = [toga.Button(_("Reload"), on_press=self.reload), self.save_button, self.apply_button]
-        about = _(ABOUT_CONFIG[kind]).format(file=devicetools.CONFIG_FILES[kind], ip=d.ip)
+        about = _(ABOUT_CONFIG[kind]).format(file=devicetools.CONFIG_FILES.get(kind, _("its config")), ip=d.ip)
         if d.mac:
             about = i18n.sentences(about, _("Before writing, the app keeps the config it read as a backup (Config "
                                             "backups…)."))
@@ -1272,7 +1408,7 @@ class ConfigEditor:
         self.window = toga.Window(title=tr("Config: {device}", device=_label(d)), on_close=self.closing,
                                   **app._window_frame(size))
         self.window.content = _framed(app, size, _header(app, d), [toga.Label(_fill(about, 118)), self.box], _footer(
-            self.state, [*self.buttons, toga.Button(_("Close"), on_press=lambda w: self.window.on_close())]),  # (asks about edits)
+            self.state, [*self.buttons, toga.Button(_("Close"), on_press=lambda w: self.closing(w) and self.window.close())]),  # (asks about edits)
             fields=False)
         self._pending(pending)
         self._enable(True)
@@ -1289,15 +1425,23 @@ class ConfigEditor:
         self.apply_button.enabled = on and self.tools["apply"]
 
     def closing(self, widget, **kwargs):
+        if self._force_close or getattr(self.window, "_demo_force_close", False):
+            return True
         if self.box.value.replace("\r", "") == self.saved.replace("\r", ""):
             return True
-        asyncio.create_task(self._close_unsaved())
+        if not self._asking_close:
+            self._asking_close = True
+            asyncio.create_task(self._close_unsaved())
         return False
 
     async def _close_unsaved(self):
-        if await self.window.dialog(toga.QuestionDialog(_("Discard the changes?"),
-                                                        _("The edits haven't been saved to the device."))):
-            self.window.close()
+        try:
+            if await self.window.dialog(toga.QuestionDialog(_("Discard the changes?"),
+                                                            _("The edits haven't been saved to the device."))):
+                self._force_close = True
+                self.window.close()
+        finally:
+            self._asking_close = False
 
     async def reload(self, widget, **kwargs):
         self._enable(False)
@@ -1367,7 +1511,7 @@ class ConfigEditor:
 # ---------------------------------------------------------------------------
 
 async def login_flow(app, d):
-    if _busy.get(d.key):
+    if get_busy(d.key):
         return
     login = await ask_route(app, d, _("Log in with its current username and password first."))
     if not login:
@@ -1378,7 +1522,9 @@ async def login_flow(app, d):
             _("Change login"), _("Changing the login needs the current password (an SSH key isn't enough): the app "
                                  "checks it against the device's stored hash before writing a new one.")))
         return
-    _busy[d.key] = N_("changing login")
+    if not try_acquire_busy(d.key, N_("changing login")):
+        _device_busy_notice(app, d)
+        return
     try:
         app.status.text = tr("Reading the config of {ip}…", ip=d.ip)
         try:
@@ -1451,9 +1597,12 @@ async def login_flow(app, d):
                                                         "reset to factory defaults gets it back."), failed=True)
             return
         if _remembered(app, d):
-            await _work(credstore.save, d.mac, new_user, new_password)
-            _logins(app)[d.mac] = {"user": new_user, "port": login.port}
-            app._save_settings()
+            if await _work(credstore.save, d.mac, new_user, new_password):
+                _logins(app)[d.mac] = {"user": new_user, "port": login.port}
+                app._save_settings()
+            else:
+                app._append_log(tr("Couldn't update the saved password for {ip} in {store}.",
+                                   ip=d.ip, store=credstore.store_name()), False)
         devicetools.forget_factory_login(d)
         app._save_settings()
         app._rediagnose()
@@ -1463,7 +1612,9 @@ async def login_flow(app, d):
                                 user=new_user))
         app.status.text = tr("{ip}: the login is now {user}.", ip=d.ip, user=new_user)
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
 
 
 async def _new_login_window(app, d, login, text):
@@ -1480,12 +1631,16 @@ async def _new_login_window(app, d, login, text):
             if first.value != second.value:
                 trouble.text = _("The two passwords differ.")
                 return
+            user_val = user_box.value.strip()
+            if user_val and not sshcommon.valid_user(user_val):
+                trouble.text = _fill(_("A username can't have spaces, quotes or line breaks."), 52)
+                return
             try:
-                new_text, scheme = devicetools.new_login(d, login, text, user_box.value.strip(), first.value)
+                new_text, scheme = devicetools.new_login(d, login, text, user_val, first.value)
             except devicetools.ToolError as e:
                 trouble.text = _fill(e, 52)
                 return
-            answer.set_result((new_text, user_box.value.strip(), first.value, scheme))
+            answer.set_result((new_text, user_val, first.value, scheme))
         else:
             answer.set_result(None)
         window.close()
@@ -1511,11 +1666,12 @@ async def _new_login_window(app, d, login, text):
                           toga.Button(_("Change"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
     first.focus()
-    app.cancel_ssh_login = lambda: finish(False)
+    cancel_cb = lambda: finish(False)  # noqa: E731
+    app.register_dialog_cancel(cancel_cb)
     try:
         return await answer
     finally:
-        app.cancel_ssh_login = None
+        app.unregister_dialog_cancel(cancel_cb)
 
 
 # ---------------------------------------------------------------------------
@@ -1524,13 +1680,16 @@ async def _new_login_window(app, d, login, text):
 
 async def backup_flow(app, d):
     """Read the device's config and keep it in its backups folder."""
-    if _busy.get(d.key):
+    if get_busy(d.key):
         return
     kind = devicetools.config_kind(d)
-    login = await ask_route(app, d, tr("Log in to back up its config ({file}).", file=devicetools.CONFIG_FILES[kind]))
+    login = await ask_route(app, d, tr("Log in to back up its config ({file}).",
+                                       file=devicetools.CONFIG_FILES.get(kind, _("its config"))))
     if not login:
         return
-    _busy[d.key] = N_("backing up")
+    if not try_acquire_busy(d.key, N_("backing up")):
+        _device_busy_notice(app, d)
+        return
     app.spinner.start()
     app.status.text = tr("Reading the config of {ip}…", ip=d.ip)
     try:
@@ -1545,9 +1704,11 @@ async def backup_flow(app, d):
             await app.main_window.dialog(toga.ErrorDialog(_("Config backup"), str(e)))
             return
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
         app.spinner.stop()
-    kept = len(devicetools.list_backups(d.mac))
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
+    kept = devicetools.backup_count(d.mac) if d.mac else 0
     app._append_log(tr("Config backup of {device}: {detail}", device=_label(d), detail=backup.path))
     app.status.text = tr("Backed up the config of {ip} ({date}); {count} kept for it. Config backups… lists them.",
                          ip=d.ip, date=backup.date, count=kept)
@@ -1566,14 +1727,18 @@ async def compare_flow(app, d, backup, other=None):
     # The diff's own labels (in its --- and +++ lines) stay as they are
     names = (f"backup {backup.date}", f"backup {other.date}" if other is not None else "on the device now")
     if other is None:
-        if _busy.get(d.key):
-            app.status.text = tr("{ip} is {doing}: compare once that's done.", ip=d.ip, doing=_(_busy[d.key]))
+        doing = get_busy(d.key)
+        if doing:
+            app.status.text = tr("{ip} is {doing}: compare once that's done.", ip=d.ip, doing=_(doing))
             return
         login = await ask_route(app, d, tr("Log in to read its config ({file}) and compare it with the backup taken "
-                                           "{date}.", file=devicetools.CONFIG_FILES[kind], date=backup.date))
+                                           "{date}.", file=devicetools.CONFIG_FILES.get(kind, _("its config")),
+                                           date=backup.date))
         if not login:
             return
-        _busy[d.key] = N_("reading its config")
+        if not try_acquire_busy(d.key, N_("reading its config")):
+            _device_busy_notice(app, d)
+            return
         app.spinner.start()
         app.status.text = tr("Reading the config of {ip} to compare…", ip=d.ip)
         try:
@@ -1583,8 +1748,10 @@ async def compare_flow(app, d, backup, other=None):
             await app.main_window.dialog(toga.ErrorDialog(_("Compare"), str(e)))
             return
         finally:
-            _busy.pop(d.key, None)
+            release_busy(d.key)
             app.spinner.stop()
+            if hasattr(app, "_refresh_device"):
+                app._refresh_device(settled=True)
         app.status.text = ""
     diff, changed = devicetools.config_diff(old, new, *names)
     dates = {"device": _label(d), "count": changed, "date": backup.date,
@@ -1615,6 +1782,8 @@ async def compare_flow(app, d, backup, other=None):
         return
     app._append_log(tr("Config backup of {device}: {detail}", device=_label(d), detail=kept.path))
     _refresh_backups(d)
+    if hasattr(app, "_refresh_device"):
+        app._refresh_device(settled=True)
 
 
 async def backups_flow(app, d):
@@ -1705,13 +1874,14 @@ class BackupsWindow:
     def selected(self, widget, **kwargs):
         chosen = self._chosen()
         backup = self._current()
+        busy = get_busy(self.d.key)
         can = devicetools.offers(self.d, "upload")[0] and bool(self.d.ip) and sshrun.available()
-        self.restore_button.enabled = backup is not None and can and not _busy.get(self.d.key)
+        self.restore_button.enabled = backup is not None and can and not busy
         self.copy_button.enabled = self.delete_button.enabled = backup is not None
         reads = devicetools.offers(self.d, "backup")[0] and bool(self.d.ip) and sshrun.available()
         self.compare_button.text = (_("Compare the two…") if len(chosen) == 2 else _("Compare with its config now…")
                                     if len(chosen) == 1 and reads else _("Compare…"))
-        self.compare_button.enabled = len(chosen) == 2 or (backup is not None and reads and not _busy.get(self.d.key))
+        self.compare_button.enabled = len(chosen) == 2 or (backup is not None and reads and not busy)
         if backup is not None:
             try:
                 self.text.value = backup.text()
@@ -1739,7 +1909,7 @@ class BackupsWindow:
         if backup is None:
             return
         # The device names itself: only what every file system takes ("/" or ":" in it would break the name)
-        who = re.sub(r"[^\w.-]+", "_", self.d.name or self.d.mac or "device").strip("._") or "device"
+        who = util.safe_filename(self.d.name or self.d.mac, fallback="device")
         name = f"{who}_{backup.path.name}"
         path = await self.window.dialog(toga.SaveFileDialog(_("Save a copy of the config"), suggested_filename=name))
         if path:
@@ -1761,6 +1931,8 @@ class BackupsWindow:
         except OSError as e:
             await self.window.dialog(toga.ErrorDialog(_("Delete"), str(e)))
         self.refresh()
+        if hasattr(self.app, "_refresh_device"):
+            self.app._refresh_device(settled=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1862,6 +2034,10 @@ class BackupAllWindow:
 
     def closing(self, widget, **kwargs):
         global _backup_all
+        if getattr(self.window, "_demo_force_close", False):
+            self.stop.set()
+            _backup_all = None
+            return True
         if self.running:  # it carries on; the menu item shows it again
             self.window.hide()
             return False
@@ -1880,10 +2056,12 @@ class BackupAllWindow:
         app.spinner.start()
         try:
             await _work(devicetools.back_up_all, self.jobs, lambda job: app._from_worker(self.show, job), self.stop,
-                        devicetools.BACKUP_AT_ONCE, _busy)
+                        devicetools.BACKUP_AT_ONCE, _busy, _busy_lock)
         finally:
             self.running = False
             app.spinner.stop()
+            if hasattr(app, "_refresh_device"):
+                app._refresh_device(settled=True)
         self.stop_button.enabled = False
         for job in self.jobs:
             self.show(job)
@@ -1903,6 +2081,8 @@ class BackupAllWindow:
         button.enabled = retry
         if job.state == "backed up":
             _refresh_backups(job.d)
+            if hasattr(self.app, "_refresh_device"):
+                self.app._refresh_device(settled=True)
         if self.running:
             done = sum(j.state not in ("waiting", "backing up") for j in self.jobs)
             self.bar.value = 100 * done / max(1, len(self.jobs))
@@ -1917,16 +2097,19 @@ class BackupAllWindow:
     async def one(self, job):
         """A device's own Back up… button: its login asked for, then backed up as the run does."""
         app, d = self.app, job.d
-        if _busy.get(d.key):
-            app.status.text = tr("{ip} is {doing}: back it up once that's done.", ip=d.ip, doing=_(_busy[d.key]))
+        doing = get_busy(d.key)
+        if doing:
+            app.status.text = tr("{ip} is {doing}: back it up once that's done.", ip=d.ip, doing=_(doing))
             return
         _state, button = self.lines[id(job)]
         login = await ask_route(app, d, tr("Log in to back up its config ({file}).",
-                                           file=devicetools.CONFIG_FILES[job.kind]))
+                                           file=devicetools.CONFIG_FILES.get(job.kind, _("its config"))))
         if not login:
             return
+        if not try_acquire_busy(d.key, N_("backing up")):
+            _device_busy_notice(app, d)
+            return
         button.enabled = False
-        _busy[d.key] = N_("backing up")
         job.state, job.said = "backing up", ""  # (the job's state: devicetools says it)
         self.show(job)
         try:
@@ -1934,7 +2117,9 @@ class BackupAllWindow:
         except (sshrun.SSHError, devicetools.ToolError, OSError) as e:
             job.state, job.said = "failed", str(e)
         finally:
-            _busy.pop(d.key, None)
+            release_busy(d.key)
+            if hasattr(app, "_refresh_device"):
+                app._refresh_device(settled=True)
         self.show(job)
         self.summary.text = tr("Done: {summary}.", summary=devicetools.backup_summary(self.jobs))
         app._append_log(tr("Config backup of {device}: {detail}", device=_label(d), detail=job.text))
@@ -1948,7 +2133,7 @@ async def upload_flow(app, d, backup=None):
     """Upload a config to the device: a file, or one of its backups (Restore). It must be the
     device's kind of config and from the same model; the app shows what changes, keeps the
     device's current config as a backup, then saves it (next boot) or applies it now."""
-    if _busy.get(d.key):
+    if get_busy(d.key):
         return
     kind = devicetools.config_kind(d)
     if backup is None:
@@ -1979,7 +2164,9 @@ async def upload_flow(app, d, backup=None):
     login = await ask_route(app, d, tr("Log in to upload {source}: what changes is shown first.", source=source))
     if not login:
         return
-    _busy[d.key] = N_("uploading config")
+    if not try_acquire_busy(d.key, N_("uploading config")):
+        _device_busy_notice(app, d)
+        return
     try:
         app.status.text = tr("Reading the config of {ip} to compare…", ip=d.ip)
         try:
@@ -2014,7 +2201,9 @@ async def upload_flow(app, d, backup=None):
         progress.finish(message, failed=not outcome.get("said"))
         app.status.text = f"{d.ip}: {message}"
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
 
 
 async def _diff_window(app, d, kind, current, text, source, tools):
@@ -2066,11 +2255,12 @@ async def _diff_view(app, title, heading, diff, note, buttons, d=None, warns=Fal
             toga.Button(text, on_press=lambda w, choice=choice: finish(choice), enabled=enabled)
             for text, choice, enabled in buttons]), fields=False)
     app._show_over_main(window)
-    app.cancel_ssh_login = lambda: finish(None)
+    cancel_cb = lambda: finish(None)  # noqa: E731
+    app.register_dialog_cancel(cancel_cb)
     try:
         return await answer
     finally:
-        app.cancel_ssh_login = None
+        app.unregister_dialog_cancel(cancel_cb)
 
 
 # ---------------------------------------------------------------------------
@@ -2078,7 +2268,7 @@ async def _diff_view(app, title, heading, diff, note, buttons, d=None, warns=Fal
 # ---------------------------------------------------------------------------
 
 async def reboot_flow(app, d):
-    if _busy.get(d.key):
+    if get_busy(d.key):
         return
     hops = route(app, d)
     text = tr("{device} restarts and is offline for a minute or two, longer for some models: whatever goes through it "
@@ -2092,7 +2282,9 @@ async def reboot_flow(app, d):
     login = await ask_route(app, d, _("Log in to reboot it."))
     if not login:
         return
-    _busy[d.key] = N_("rebooting")
+    if not try_acquire_busy(d.key, N_("rebooting")):
+        _device_busy_notice(app, d)
+        return
     try:
         progress = Progress(app, tr("Reboot: {ip}", ip=d.ip), "", d, toolframe.REBOOT, warning)
         outcome = {}
@@ -2108,7 +2300,9 @@ async def reboot_flow(app, d):
         progress.finish(message, failed="error" in outcome)
         app.status.text = f"{d.ip}: {message}"
     finally:
-        _busy.pop(d.key, None)
+        release_busy(d.key)
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
 
 
 async def locate_flow(app, d):
@@ -2122,6 +2316,8 @@ async def locate_flow(app, d):
             return
         _locating.pop(d.key, None)
         app.status.text = tr("{ip}: its LED is back to normal.", ip=d.ip)
+        if hasattr(app, "_refresh_device"):
+            app._refresh_device(settled=True)
         return
     login = await ask_route(app, d, _("Log in to blink its LED."))
     if not login:
@@ -2133,6 +2329,8 @@ async def locate_flow(app, d):
         await app.main_window.dialog(toga.ErrorDialog(_("Locate"), str(e)))
         return
     _locating[d.key] = login
+    if hasattr(app, "_refresh_device"):
+        app._refresh_device(settled=True)
     said = "" if state else (_("It doesn't say it's locating: it may be busy (upgrading).") if state is False
                              else _("It doesn't say whether it took."))
     app.status.text = i18n.sentences(tr("{ip}: its LED is blinking.", ip=d.ip), said)
@@ -2193,6 +2391,8 @@ async def scan_address(app):
     if app.result is None and not app.running:
         app.result = result  # the table's devices from now on, as a scan's would be
         app.export_button.enabled = True
+        if getattr(app, "recheck_button", None) is not None:
+            app.recheck_button.enabled = bool(result.devices)
     elif result is not app.result:
         app.status.text = tr("Scan from {ip} finished after a new scan started: start it again.", ip=ip)
         return
@@ -2217,7 +2417,7 @@ async def scan_address(app):
 
 def _empty_result():
     """A scan result with nothing in it yet, for devices added before any scan has run."""
-    return core.ScanResult(core.parse_args([]), [], [], [], [], [], [], core.Inventory(), None, 0.0)
+    return core.empty_scan_result()
 
 
 async def _address_window(app, ip, port, user, password, remember, problem, chosen=None):
@@ -2237,19 +2437,23 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
             return
         if ok:
             address, text = ip_box.value.strip(), port_box.value.strip()
+            user_val = user_box.value.strip()
             if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", address) or not core._usable_ip(address):
                 trouble.text = _fill(_("The address is an IPv4 address, such as 10.20.0.1."), 46)
                 return
             if not text.isdigit() or not 0 < int(text) < 65536:
                 trouble.text = _fill(_("The port is a number from 1 to 65535."), 46)
                 return
-            if not user_box.value.strip():
+            if not user_val:
                 trouble.text = _("Logging in needs a username.")
+                return
+            if not sshcommon.valid_user(user_val):
+                trouble.text = _fill(_("A username can't have spaces, quotes or line breaks."), 46)
                 return
             if picker and picker.busy():
                 trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
                 return
-            answer.set_result((address, int(text), user_box.value.strip(), password_box.value, keep.value,
+            answer.set_result((address, int(text), user_val, password_box.value, keep.value,
                                picker.picked() if picker else None))
         else:
             answer.set_result(None)
@@ -2286,8 +2490,9 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
                           toga.Button(_("Log in and scan"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
     ip_box.focus()
-    app.cancel_ssh_login = lambda: finish(False)
+    cancel_cb = lambda: finish(False)  # noqa: E731
+    app.register_dialog_cancel(cancel_cb)
     try:
         return await answer
     finally:
-        app.cancel_ssh_login = None
+        app.unregister_dialog_cancel(cancel_cb)

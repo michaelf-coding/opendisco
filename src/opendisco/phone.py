@@ -67,7 +67,7 @@ import toga
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, i18n, phonessh
+from opendisco import core, i18n, phonessh, sshcommon
 from opendisco.i18n import N_, _, tr
 
 # Titles of tabs app.py makes, which show them in the app's language: looked up by _(name)
@@ -104,7 +104,7 @@ def _nothing(*args, **kwargs):
     pass
 
 
-FALLBACKS = {"Picker": _SelectionPicker, "watch_keyboard": _nothing, "plain_entry": _nothing,
+FALLBACKS = {"Picker": _SelectionPicker, "watch_keyboard": lambda *args, **kwargs: _nothing, "plain_entry": _nothing,
              "end_editing": _nothing, "done_bar": _nothing, "wide": lambda app: False,
              "side_by_side": lambda app: False, "clear_selection": _nothing, "search_field": _nothing,
              "export_menu": _nothing, "here": lambda app: _("this phone"), "text_box": _nothing,
@@ -217,7 +217,8 @@ def fit(app):
            settings=app.preferences)
     for button in (app.ping_button, app.ssh_button, app.web_button, app.rescan_button, app.scan_from_button,
                    app.firmware_button, app.config_button, app.login_button, app.backups_button,
-                   app.backup_all_button, app.reboot_button, app.locate_button, app.link_button, app.find_button):
+                   app.backup_all_button, app.reboot_button, app.locate_button, app.recheck_device_button,
+                   app.link_button, app.find_button):
         ui.style_button(button, "tinted")
     for button in (app.note_button, app.export_device_button, app.copy_ip_button, app.copy_mac_button,
                    *app.ssh_row.children[1:]):
@@ -236,10 +237,13 @@ def push_panel(app, title: str, content, on_back=None, fit=False):
     """A small page (Settings, a login) over what's showing; returns what closes it. Back closes
     it too, then calls on_back. fit: app.py's panels, made for every platform, get this one's looks
     (fit_panel). (A tablet's is a phone's width, in the middle of the screen.)"""
+    cleanups = []
     if fit:
-        fit_panel(app, content)
+        fit_panel(app, content, cleanups=cleanups)
     page = native(app).Page(app, middle(app, toga.Box(style=Pack(direction=COLUMN, flex=1), children=[content])),
                             on_back)
+    if cleanups and hasattr(page, "_cleanups"):
+        page._cleanups.extend(cleanups)
     page.show(title, "")
     return page.close
 
@@ -255,9 +259,11 @@ def middle(app, content):
 
 
 EDITOR_HEIGHT = 170  # a panel's many-line text box (a note, the subnets to sweep)
-# (fit_panel goes by a button's English text: english())
+# (fit_panel checks explicit _phone_role first, then forward-translated labels so catalog collisions never strip red)
 PRIMARY = ("Save", "Log in", "OK")  # a panel's buttons that go ahead: filled (Done just closes, as Back does)
-DANGER = ("Delete", "Reboot", "Restore", "Upload")  # what changes or loses something on a device: red
+DANGER = ("Delete", "Reboot", "Restore", "Upload")  # English prefixes for destructive actions
+DANGER_LABELS = ("Delete", "Delete note", "Delete…", "Reboot", "Reboot…",
+                 "Restore", "Restore…", "Upload config", "Upload config…")
 _english = {}  # language -> {translated text: English text}
 
 
@@ -286,7 +292,7 @@ def _this_computer(app, text: str):
     return re.sub(pattern, lambda m: here, text)
 
 
-def fit_panel(app, box):
+def fit_panel(app, box, cleanups: list | None = None):
     """A panel app.py made for every platform, made to look at home on a phone: its buttons
     styled (going ahead filled, deleting red, the rest gray) and a row of them at the right; its
     one-line fields and monospaced text (addresses, logins) without auto-capitals or corrections,
@@ -294,17 +300,29 @@ def fit_panel(app, box):
     put the keyboard away and kept clear of it; and "this computer" in its text named for this
     device."""
     ui = native(app)
+    primary_labels = {_(k) for k in PRIMARY}
+    danger_labels = {_(k) for k in DANGER_LABELS}
     for widget in box.children:
         if isinstance(widget, toga.Button):
-            text = english(widget.text or "")  # (one styled already has none: it keeps its looks)
-            if not text:
-                continue
-            if text in PRIMARY:
+            role = getattr(widget, "_phone_role", None)
+            if role == "primary":
                 ui.style_button(widget)
-            elif text.startswith(DANGER):
+            elif role == "danger":
                 ui.style_button(widget, "tinted", "systemRedColor")
-            else:
+            elif role == "tinted":
+                ui.style_button(widget, "tinted")
+            elif role == "gray":
                 ui.style_button(widget, "gray")
+            else:
+                text = widget.text or ""  # (one styled already has none: it keeps its looks)
+                if not text:
+                    continue
+                if text in primary_labels:
+                    ui.style_button(widget)
+                elif text in danger_labels or (i18n.language == "en" and text.startswith(DANGER)):
+                    ui.style_button(widget, "tinted", "systemRedColor")
+                else:
+                    ui.style_button(widget, "gray")
         elif isinstance(widget, toga.MultilineTextInput):
             if "monospace" in str(widget.style.font_family):  # (a note stays prose, corrected as typed)
                 ui.monospaced(widget, 12)
@@ -313,7 +331,9 @@ def fit_panel(app, box):
                 widget.style.update(flex=0, height=EDITOR_HEIGHT)
                 hook(app, "text_box")(widget)
                 hook(app, "done_bar")(app, widget)
-                hook(app, "watch_keyboard")(app, widget, follow=False)
+                unwatch = hook(app, "watch_keyboard")(app, widget, follow=False)
+                if cleanups is not None and callable(unwatch):
+                    cleanups.append(unwatch)
         elif isinstance(widget, toga.TextInput):  # PasswordInput too
             hook(app, "plain_entry")(widget)
         elif isinstance(widget, toga.Switch):
@@ -321,9 +341,9 @@ def fit_panel(app, box):
         elif isinstance(widget, toga.Label) and (named := _this_computer(app, widget.text)) is not None:
             widget.text = named
         elif isinstance(widget, toga.Box):
-            fit_panel(app, widget)
+            fit_panel(app, widget, cleanups=cleanups)
         elif isinstance(widget, toga.ScrollContainer) and isinstance(widget.content, toga.Box):
-            fit_panel(app, widget.content)
+            fit_panel(app, widget.content, cleanups=cleanups)
     if box.children and isinstance(box.children[-1], toga.Box) and all(
             isinstance(w, toga.Button) for w in box.children[-1].children):  # a row of buttons: at the right
         box.children[-1].insert(0, toga.Box(style=Pack(flex=1)))
@@ -447,6 +467,7 @@ def tools(app) -> toga.Box:
     app.backup_all_button = toga.Button(_("Back up all"), on_press=tool("back_up_all"), style=grow)
     app.reboot_button = toga.Button(_("Reboot"), on_press=tool("reboot"), style=grow)
     app.locate_button = toga.Button(_("Locate"), on_press=tool("locate"), style=grow)
+    app.recheck_device_button = toga.Button(_("Recheck credentials"), on_press=tool("recheck_credentials"), style=grow)
     app.link_button = toga.Button(_("Link health"), on_press=tool("link"), style=grow)
     app.port_picker = hook(app, "Picker")(app, [_(kind) for kind in FIND_KINDS])  # (find_port maps it back)
     app.find_button = toga.Button(_("Find"), on_press=lambda w, **kw: find_port(app), style=grow)
@@ -480,6 +501,7 @@ def tools(app) -> toga.Box:
         toga.Box(style=row, children=[app.firmware_button, app.config_button, app.login_button]),
         toga.Box(style=row, children=[app.backups_button, app.backup_all_button]),
         toga.Box(style=row, children=[app.reboot_button, app.locate_button]),
+        toga.Box(style=row, children=[app.recheck_device_button]),
         toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
             toga.Label(_("Find port"), style=Pack(font_weight="bold", margin_left=2)), app.port_picker.widget,
             app.find_button]),
@@ -535,7 +557,9 @@ def _append(app, text: str):
     """Add text to the console as it comes, keeping its last CONSOLE_KEEP characters."""
     value = app.console.value + text
     if len(value) > CONSOLE_KEEP:
-        value = value[value.index("\n", len(value) - CONSOLE_KEEP) + 1:]
+        cut = len(value) - CONSOLE_KEEP
+        nl = value.find("\n", cut)
+        value = value[nl + 1:] if nl != -1 else value[cut:]
     app.console.value = value
     app.console.scroll_to_bottom()
 
@@ -610,13 +634,8 @@ def update_tools(app):
     retitle(app.note_button, _("Edit note") if d and d.note else _("Note"))
     if app.device_job:
         app.rescan_button.enabled = False
-    if phonessh.available():
-        from opendisco import phonetools
-        phonetools.update_buttons(app, d)
-    else:
-        for button in (app.firmware_button, app.config_button, app.login_button, app.backups_button,
-                       app.backup_all_button, app.reboot_button, app.locate_button, app.link_button):
-            button.enabled = False
+    from opendisco import phonetools
+    phonetools.update_buttons(app, d)
 
 
 # -- logging in (SSH) -------------------------------------------------------------------
@@ -629,11 +648,12 @@ def route(app, d) -> list:
     return app.result.inv.route(d) if app.result else []
 
 
-async def ask_route(app, d, purpose: str):
+async def ask_route(app, d, purpose: str, hops_only: bool = False):
     """The login for d, through the devices on its route, each asked for in turn, nearest first
     (a device this phone can reach itself is logged in to directly). None when cancelled, and
     for a device that's no longer listed (a page left open from the demo network, say: its
-    made-up address would be looked for on the real network)."""
+    made-up address would be looked for on the real network). With hops_only=True, returns the
+    tuple of hop logins (or () when directly reachable) without prompting for d itself."""
     from opendisco import devicetools
     if app.result is None or app.result.inv.devices.get(d.key) is not d:
         app._tool_said(tr("{ip} is no longer in the list: scan again.", ip=d.ip or d.mac))
@@ -648,6 +668,8 @@ async def ask_route(app, d, purpose: str):
         if not login:
             return None
         via += (login,)
+    if hops_only:
+        return via
     return await ask_login(app, d, purpose, via)
 
 
@@ -661,7 +683,7 @@ async def warn_factory_login(app, d, login) -> None:
         if devicetools.is_factory(login):
             label = f"{d.ip}  {d.name or d.model or d.mac or ''}".strip()
             await app.main_window.dialog(toga.InfoDialog(
-                _("Factory login"), f"{label}\n\n{core.factory_login_text(login.user, login.password)}"))
+                _("Factory login"), f"{label}\n\n{core.factory_login_text(login.user)}"))
 
 
 async def ask_login(app, d, purpose: str, via: tuple = ()):
@@ -684,21 +706,34 @@ async def ask_login(app, d, purpose: str, via: tuple = ()):
             answer.set_result(login)
 
     async def log_in(*args, **kwargs):
+        if not go.enabled or answer.done():
+            return
         hook(app, "end_editing")(app)
         text = port.value.strip()
         if not text.isdigit() or not 0 < int(text) < 65536:
             trouble.text = _("The port is a number from 1 to 65535.")
             return
-        login = phonessh.Login(d.ip, int(text), user.value.strip(), password.value, alias, app.known_hosts, via)
+        username = user.value.strip()
+        if not username:
+            trouble.text = _("Logging in needs a username.")
+            return
+        if not sshcommon.valid_user(username):
+            trouble.text = _("A username can't have spaces, quotes or line breaks.")
+            return
+        login = phonessh.Login(d.ip, int(text), username, password.value, alias, app.known_hosts, via)
         go.enabled = False
         trouble.text = tr("Logging in to {ip}…", ip=d.ip)
         try:
             await _work(app, phonessh.check_login, login)
         except phonessh.SSHError as e:
+            if answer.done():
+                return
             trouble.text = app._wrap(str(e))
             if e.kind == "key" and forget not in buttons.children:
                 buttons.insert(0, forget)
             go.enabled = True
+            return
+        if answer.done():
             return
         app.phone_passwords[d.key] = login.password
         if d.mac:
@@ -711,7 +746,8 @@ async def ask_login(app, d, purpose: str, via: tuple = ()):
 
     def forget_key(*args, **kwargs):
         phonessh.forget_host_key(alias, app.known_hosts)
-        buttons.remove(forget)
+        if forget in buttons.children:
+            buttons.remove(forget)
         trouble.text = app._wrap(tr("Forgot {ip}'s SSH key: the next login trusts the one it shows.", ip=d.ip))
 
     def cancel(*args, **kwargs):
@@ -755,15 +791,22 @@ async def toggle_ssh(app):
         app.status.text = _("Select a device first.")
         return
     login = await ask_route(app, d, _("Log in for an SSH session."))
-    if not login:
+    if not login or app.ssh is not None or app.result is None:
         return
     key = d.key
     app._tool_said(tr("SSH to {where} as {user}…", where=login.where, user=login.user), begins=True)
     # It starts in the background; a failure arrives as the reason it closed.
-    session = phonessh.Shell(login, lambda text: app._from_worker(_stream, app, phonessh.plain(text)),
-                             lambda reason: app._from_worker(_ssh_ended, app, key, reason), cols=SHELL_COLUMNS)
+    holder = []
+    session = phonessh.Shell(
+        login,
+        lambda text: app._from_worker(_stream, app, phonessh.plain(text)),
+        lambda reason: app._from_worker(_ssh_ended, app, key, reason, holder[0] if holder else None),
+        cols=SHELL_COLUMNS,
+    )
+    holder.append(session)
     app.ssh = (key, session)
-    app.tools_box.insert(len(app.tools_box.children) - 1, app.ssh_row)
+    if app.ssh_row not in app.tools_box.children:
+        app.tools_box.insert(len(app.tools_box.children) - 1, app.ssh_row)
     app.status.text = tr("SSH session with {ip} as {user}: commands go in the line below.", ip=d.ip, user=login.user)
     update_tools(app)
     app.ssh_input.focus()
@@ -775,8 +818,8 @@ def send_ssh(app):
         app.ssh_input.value = ""
 
 
-def _ssh_ended(app, key, reason: str):
-    if app.ssh is None or app.ssh[0] != key:
+def _ssh_ended(app, key, reason: str, session=None):
+    if app.ssh is None or app.ssh[0] != key or (session is not None and app.ssh[1] is not session):
         return
     app.ssh = None
     if app.ssh_row in app.tools_box.children:
@@ -793,13 +836,13 @@ async def scan_from(app):
     beside the page already), where the devices found through it are listed under it."""
     from opendisco import devicetools
     d, result = app._selected_device(), app.result
-    if d is None or not result:
+    if d is None or not result or app.running or app.rescanning or app.finding or app.device_job:
         return
     fam = devicetools.family(d)
     purpose = (_("Log in to read what it sees: its ARP table and LLDP neighbours and the stations associated with it.")
                if fam == "airos" else _("Log in to read what it sees: its ARP table and LLDP neighbours."))
     login = await ask_route(app, d, purpose)
-    if not login:
+    if not login or result is not app.result or app.running or app.rescanning or app.finding or app.device_job:
         return
     app.rescanning = True  # nothing else on the device meanwhile
     app.spinner.start()

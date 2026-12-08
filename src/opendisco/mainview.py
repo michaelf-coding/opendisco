@@ -159,9 +159,9 @@ DOT_LEVELS = ("error", "warn", "note", "ok")  # red, amber, blue, green
 
 def issue_level(issue) -> str:
     """How serious one finding is, for its colour: its own level, a level the app doesn't know
-    taken as a warning, and known CVEs as an error (they turn the dot red)."""
+    taken as a warning, and known CVEs and factory logins as an error (they turn the dot red)."""
     level, tag = issue[0], issue[1]
-    if tag == "CVE":
+    if tag in ("CVE", "FACTORY-LOGIN"):
         return "error"
     return level if level in core.LEVEL_ORDER else "warn"
 

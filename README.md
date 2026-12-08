@@ -221,14 +221,17 @@ with tabs under it):
   "Any interface"), **Scan** and **Stop**, the search, **Export…**, **Settings** and a button
   that switches between light and dark. Before 2.0 Scan was Start, and 1.5.0 and earlier
   label the interface picker **Port**, with "Any port". Under the bar are the options the
-  picked mode uses, and under them a line saying what the mode does. Before the first scan,
+  picked mode uses (including **Check for Default Login**, with an optional **Use credentials**
+  saved-login picker and a **Recheck credentials** button to verify Ubiquiti gear for factory
+  logins), and under them a line saying what the mode does. Before the first scan,
   the list's place holds three ways to begin: **Quick scan**, **Full scan** and **Try the
   demo**. No gear at hand? The **Demo network** lists a made-up tower, and its device tools
   work: see [The demo network](#the-demo-network).
 - **The device list** fills as devices are found. A coloured dot beside each name says how it
-  is: red for an error or a known CVE, amber for warnings, blue for notices only, green when
-  nothing was found. A device that gave no name shows its MAC, or its address. A device found
-  through another device (Scan from device) is listed under it, its name indented.
+  is: red for an error (including a known CVE or an active factory login), amber for warnings,
+  blue for notices only, green when nothing was found. A device that gave no name shows its MAC,
+  or its address. A device found through another device (Scan from device) is listed under it,
+  its name indented.
 - **Filters over the list:** All, Needs attention, CVE risk, Firmware updates and Factory
   login, each with its count. A filter works together with the search.
 - **Search** in the bar narrows the list to the devices whose IP, MAC (in any spelling), model,
@@ -244,11 +247,11 @@ with tabs under it):
   exports, "8.7.11 (latest: 8.7.25)"). **Latency** is measured after every scan: a few pings
   to each device ("3 ms", "12 ms, 25% loss", "no reply"). See [Firmware versions and
   latency](#firmware-versions-and-latency).
-- **Status** names what's wrong in a word or two ("CVE risk", "Factory default", "TFTP
-  recovery mode"), or "Multiple issues (3)". Hovering over a device lists its issues;
+- **Status** names what's wrong in a word or two ("CVE risk", "Factory login", "Factory default",
+  "TFTP recovery mode"), or "Multiple issues (3)". Hovering over a device lists its issues;
   double-clicking it (or **Show issues…**) opens the list, with each CVE's NVD page a click
-  away. A device with known CVEs has a red dot (before 2.0, and on the command line, its
-  Status starts with a red ❗).
+  away. A device with known CVEs or a working factory login has a red dot (before 2.0, and on
+  the command line, its Status starts with a red ❗).
 - **The device's page, beside the list:** selecting a device shows its page on the right,
   from the top of the window to the bottom: its name, model and addresses with the buttons
   used most (Open Web UI, SSH…, Ping, Rescan, Note…), then **Overview** (what's wrong in a
@@ -262,9 +265,9 @@ with tabs under it):
   switches the whole app, the Terminal included. On Windows the dark look is the app's own
   and shows only when Dark is picked.
 - **Right-click a device** (or use the **Device** menu) to open its web UI, SSH to it, ping
-  it or measure its latency, rescan it, back up, edit or upload its config, reboot it, blink
-  its LED, copy its IP or MAC, keep a note on it, export it, forget its saved SSH key, or hide
-  it. See [Right-click menu and the Terminal tab](#right-click-menu-and-the-terminal-tab).
+  it or measure its latency, rescan it, recheck credentials, back up, edit or upload its config,
+  reboot it, blink its LED, copy its IP or MAC, keep a note on it, export it, forget its saved
+  SSH key, or hide it. See [Right-click menu and the Terminal tab](#right-click-menu-and-the-terminal-tab).
 - **A note per device:** **Note…** keeps a note on a device under its MAC address, so it's
   there in every later scan: first in Details, as a ✎ after its name, in the search and in the
   exports.
@@ -289,7 +292,8 @@ with tabs under it):
 
   **Scan data…** saves the device table, with each device's diagnostics, as CSV (for a
   spreadsheet) or JSON. The site-wide extras follow:
-  - a **security report**: known CVEs and outdated firmware, device by device (HTML or CSV);
+  - a **security report**: factory logins, known CVEs and outdated firmware, device by device
+    (HTML or CSV);
   - **config backups**: every one saved, in a .zip with an index;
   - **notes**: every device's note, seen in this scan or not (HTML, CSV or JSON);
   - the **Log** (a text file).
@@ -487,7 +491,8 @@ with tabs along the bottom: **Details**, **Packets**, **Tools**, **Notes** and *
   **Back up all** (as on the desktop, every device in the list with the login typed for it
   since the app opened: phones keep passwords only while the app runs; **Stop** while it
   runs);
-- **Reboot** and **Locate**;
+- **Reboot**, **Locate** and **Recheck credentials** (checks whether a Ubiquiti device accepts
+  a factory login);
 - **Note** and **Export device**;
 - **Copy IP** and **Copy MAC**.
 
@@ -530,7 +535,9 @@ Saved logins (desktops) and two lists:
   release of each device's firmware while the scan runs, for the Firmware column (see
   [Firmware versions and latency](#firmware-versions-and-latency)).
 - **Saved logins** (macOS, Windows, Linux): usernames and passwords for the login windows, each
-  under a label (Office radios, say), with **Add…**, **Edit…** and **Remove**. The login windows
+  under a label (Office radios, say), with **Add…**, **Edit…** and **Remove**, plus **Save
+  credentials for devices (by MAC)** to control whether verified non-factory logins from
+  credential checks are remembered per device. The login windows
   (the device tools, Open SSH… and Scan from device) show a **Saved login** list above Username
   that fills both fields with the one picked. One of them can be the **default**: it fills the login
   fields of any device with no login of its own remembered. The passwords are kept in the same
@@ -548,7 +555,7 @@ Saved logins (desktops) and two lists:
   [Finding gear on other subnets](#finding-gear-on-other-subnets-temporary-aliases--a)), with
   **Restore defaults**.
 
-On phones, Settings also holds the **Deep checks** switch.
+On phones, Settings also holds the **Deep checks** and **Check for Default Login** switches.
 This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ### Languages
@@ -626,10 +633,13 @@ Right-click a device in the table (or select it and use the **Device** menu):
   is kept as a backup.
 - **Change login…** (airMAX, EdgeOS) sets a new username and password. It won't set a factory
   password (`ubnt` or `ui`).
-- Whenever a device tool logs in with a factory login (`ubnt`/`ubnt`, `ui`/`ui`, or `root`
-  with `ubnt` or `ui`), the app says so once and flags the device `FACTORY-LOGIN` (Status:
-  Factory login) until it logs in to it with the same username and another password, or
-  Change login replaces it. The flag is kept by MAC address with the app's settings, so it
+- **Recheck credentials** (and **Check for Default Login** during scans) tests Ubiquiti gear
+  for factory logins (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt`, `root`/`ui`) over SSH or, when
+  SSH is closed, fingerprinted Ubiquiti HTTPS/HTTP login pages, and optionally checks a chosen
+  saved login. Factory logins are never saved to the credential store; whenever a check or
+  device tool logs in with one, the device is flagged `FACTORY-LOGIN` (an error: red dot in the
+  app, red `❗` on the command line) until the factory login is explicitly rejected or replaced
+  with **Change login…**. The flag is kept by MAC address with the app's settings, so it
   outlives rescans and restarts.
 - **Back up config** (airMAX, airFiber, LTU, GigaBeam, EdgeOS) reads the device's config and
   keeps a copy in the app's data folder, filed under its MAC address with the date, its
@@ -821,8 +831,12 @@ signal a link needs, so a weak signal alone is a note, and a low SNR a warning.
 ## Quick start (command line)
 
 ```bash
-python3 opendisco.py
+PYTHONPATH=src python3 -m opendisco
 ```
+
+(From a source checkout, `python3 opendisco.py` also runs the CLI launcher; when developing or
+importing the package directly, `PYTHONPATH=src python3 -m opendisco` avoids the root
+`opendisco.py` file shadowing `src/opendisco`.)
 
 The first run asks for the [terms of use](TERMS.md) to be accepted (type `I agree`), once per
 version, unless the app has accepted them already. `--terms` prints them; scripts and other runs
@@ -851,6 +865,7 @@ Every problem found is listed below the table. `-v` shows every field each devic
 | `opendisco.py 10.20.0.0/24` | Also unicast-probes a routed subnet (another VLAN, a site over VPN) |
 | `opendisco.py --deep` | Adds TCP port checks (22, 80, 443, 8080, 8443, the standard ports given, and the ports each device reports, naming what answers) and the UniFi OS console API (`/api/system`, installed apps) |
 | `opendisco.py --deep --ssh-port 2222 --https-port 8443` | The same, flagging any device whose SSH or web UI isn't on the standard port |
+| `opendisco.py --check-default-login` | After discovery (and while temporary aliases/VLANs are active), checks Ubiquiti gear for factory logins over SSH or fingerprinted HTTPS/HTTP and flags matches as `FACTORY-LOGIN` (can't be combined with `--listen` or `--demo`) |
 | `opendisco.py --listen -t 60` | Sends nothing. Picks up adoption announcements and other hosts' discovery probes |
 | `opendisco.py --watch` | Live monitor that prints NEW, LOST, BACK, REBOOT, IP and CHANGED events |
 | `opendisco.py --raw` | Decodes and hex-dumps every UBNT packet as it arrives |
@@ -872,7 +887,8 @@ Every problem found is listed below the table. `-v` shows every field each devic
 Other options: `-i en0` (only use one interface), `-t 10` (listen longer), `--no-sweep`,
 `--no-mdns`, `--no-ssdp`, `--no-arp`, `--rate 200` (slow the sweep), `--oui 245A4C`
 (recognise another vendor prefix), `--no-latency` (no pings after the scan),
-`--no-firmware-check` (no latest-firmware lookup). `--help` lists all of them.
+`--no-firmware-check` (no latest-firmware lookup), `--no-save-device-credentials` (don't save
+verified non-factory logins to the OS credential store). `--help` lists all of them.
 
 ## Finding gear on other subnets: temporary aliases (`-a`)
 
@@ -1214,7 +1230,7 @@ opened.
 | `LOW-SNR` | Link health: an SNR or CINR under 25 dB | A clearer channel (airView from both ends), a narrower channel width, a stronger signal |
 | `LOW-CAPACITY` | Link health: under half the capacity airOS expects of the link, or airMAX Capacity under 50% | Its signal, SNR and alignment: a slow link takes airtime from every station on the AP |
 | `LOW-QUALITY` | Link health (airMAX M): airMAX Quality under 80% | Retries, likely interference: another channel |
-| `FACTORY-LOGIN` | A device tool logged in to it with a factory login (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt` or `root`/`ui`) | Give it a new password: **Change login…** on airMAX, its web UI on other gear; adopting a UniFi device gives it its own |
+| `FACTORY-LOGIN` | Accepted a factory login (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt` or `root`/`ui`) during a default-login check (`--check-default-login`, **Check for Default Login**, **Recheck credentials**) or a device tool; Status starts with a red ❗ (in the app's window from 2.0: a red dot beside its name) | Give it a new password: **Change login…** on airMAX and EdgeRouters, its web UI on other gear; adopting a UniFi device gives it its own |
 | `CVE` | Its firmware has known vulnerabilities; Status starts with a red ❗ (in the app's window from 2.0: a red dot beside its name) | Upgrade to the version the message names. See [Known vulnerabilities](#known-vulnerabilities-cves) |
 
 **Notes** at the bottom cover the scan itself: UDP 10001 already in use, broadcasts blocked,
@@ -1441,24 +1457,26 @@ Linux one inside containers, so nothing big ends up in iCloud. Finished installe
 
 | Path | What it is |
 |---|---|
-| `src/opendisco/core.py` | The scanner, shared by the app and the CLI |
+| `src/opendisco/core.py`, `util.py`, `vendors.py`, `ubnt.py` | The scanner, shared by the app and the CLI, along with its leaf helpers, vendor OUI tables and UBNT packet decoder |
 | `src/opendisco/app.py` | The GUI |
 | `src/opendisco/terms.py`, `TERMS.md` | The terms of use (`TERMS.md`, also in `src/opendisco/resources/`) and the record of each acceptance, shared by the app and the CLI |
 | `src/opendisco/phone.py`, `phone_android.py`, `phone_ios.py` | The phone screens, shared by Android and iPhone/iPad, and each one's native parts |
 | `src/opendisco/terminal.py` | The Terminal tab: SSH and ping sessions |
 | `src/opendisco/devicetools.py`, `devicegui.py`, `phonetools.py` | The device tools over SSH (firmware, config backups and uploads, Reboot, Locate, login, Scan from device) and their windows on desktops and phones |
+| `src/opendisco/credprobe.py` | Optional Ubiquiti default-login and saved-login verification over SSH and fingerprinted HTTPS/HTTP |
 | `src/opendisco/sshrun.py`, `phonessh.py`, `sshcommon.py`, `credstore.py`, `savedlogins.py` | SSH for the device tools (the computer's `ssh` and `scp`; asyncssh on phones and on a Linux system without them; what both share: the login, result and error), remembered logins in the system's credential store, and Settings' saved logins |
+| `src/opendisco/demo.py`, `demossh.py` | The Demo network's made-up tower, in-memory SSH/shell simulator and state isolation |
 | `src/opendisco/vulns.py` | The CVE check and its updates from the NVD and Ubiquiti's advisories |
 | `src/opendisco/health.py` | Each device's latest firmware, and latency |
-| `src/opendisco/linkhealth.py` | airMAX link health: airOS's `mca-status` and `wstalist` read, the weak links flagged, Details' Link section and the exports' part |
-| `src/opendisco/records.py` | Search, device notes, the device report, the Site Report and the site-wide exports, Settings' subnet list |
+| `src/opendisco/linkhealth.py`, `ethlink.py` | airMAX wireless link health (`mca-status`/`wstalist`) and Ethernet port speed/duplex/error checks |
+| `src/opendisco/records.py`, `fullexport.py` | Search, device notes, the device report, the Site Report, Full Export and the site-wide exports, Settings' subnet list |
 | `src/opendisco/update.py` | Checking for, downloading and installing OpenDisco updates |
 | `src/opendisco/winnet.py` | Windows networking: adapters, Npcap capture, administrator rights |
 | `src/opendisco/resources/` | App icon (redraw with `packaging/make_icons.py`), the default networks file, the built-in CVE list (regenerate with `packaging/update_cves.py`), and the Npcap download and Windows update scripts |
 | `src/opendisco/resources/xterm/` | xterm.js 5.5.0 (MIT), the terminal emulator; `packaging/fetch_xterm.py` fetches it from npm and checks it |
 | `packaging/macos/`, `packaging/windows/`, `packaging/linux/`, `packaging/android/`, `packaging/ios/` | The build scripts, the NSIS installer definition, and the portable Linux version's launcher, menu-entry script and README |
 | `docs/images/` | Screenshots |
-| `opendisco.py` | The command-line launcher |
+| `opendisco.py` | The command-line launcher for source checkouts (`PYTHONPATH=src python3 -m opendisco` runs the package directly) |
 | `LICENSE`, `NOTICE` | The Apache License 2.0, and the copyright and trademark notices |
 | `src/opendisco/resources/THIRD-PARTY-NOTICES.md` | The licenses of the components each build bundles, and where their source code is (the app's Open-source licenses…) |
 | `networks.txt` | The CLI's networks file: not in git, made from the default (`src/opendisco/resources/networks.txt`) on first run. The app keeps its own copy in its data folder |
