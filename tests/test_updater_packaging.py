@@ -466,7 +466,7 @@ class TestPackagingScriptsAndWorkflows(unittest.TestCase):
         self.assertNotIn("Unreleased", out)
         headers = [ln for ln in out.splitlines() if ln.startswith("* ")]
         self.assertGreaterEqual(len(headers), 20)
-        self.assertIn("2.0.0-1", headers[0])
+        self.assertIn(f"{bp.app_version()}-1", headers[0])  # the newest release comes first
         self.assertIn("1.8.3-1", "\n".join(headers))
         for h in headers:
             self.assertRegex(h, r"^\* (Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ")
