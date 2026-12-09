@@ -242,7 +242,9 @@ class TestSubmoduleRegressions(unittest.TestCase):
                 stdout="64 bytes from 192.168.1.20: icmp_seq=1 ttl=64 time=1.2 ms\n",
                 stderr="",
             )
-            with mock.patch.object(health.util, "IS_WINDOWS", False):
+            # the container the checks run in has no ping program: the test doesn't need one
+            with mock.patch.object(health.util, "IS_WINDOWS", False), \
+                    mock.patch.object(health.util, "find_tool", return_value="/bin/ping"):
                 out = health._ping_program(["192.168.1.20"], 1, 1.0, 0.2)
             self.assertIn("192.168.1.20", out)
             called_argv = run_mock.call_args[0][0]
