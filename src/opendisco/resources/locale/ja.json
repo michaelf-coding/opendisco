@@ -520,7 +520,6 @@
  "Forgot the saved username for {device}; {store} had no password for it.": "{device}の保存したユーザー名を削除しました。{store}にはパスワードがありませんでした。",
  "Logging in to {where}…": "{where}にログインしています…",
  "Logged in to {ip} as {user}.": "{user}として{ip}にログインしました。",
- "Remember for this device (in {store})": "このデバイス用に記憶する（{store}に保存）",
  "Scan from {ip} finished after a new scan started: start it again.": "新しいスキャンの開始後に{ip}からのスキャンが終了しました：もう一度開始してください。",
  "Scan from {ip} ({name}): {counts}; {count} device(s), {new} new.": "{ip}（{name}）からのスキャン：{counts}。{count}台のデバイス、うち{new}台が新規。",
  "Opened {url} (forwarded to {ip}:{port}).": "{url}を開きました（{ip}:{port}に転送）。",
@@ -1691,7 +1690,6 @@
  "Check for Default Login": "初期ログインを確認",
  "Use credentials": "認証情報を使う",
  "None": "なし",
- "Save credentials for devices (by MAC)": "デバイスの認証情報を保存 (MAC ごと)",
  "Recheck credentials": "認証情報を再確認",
  "No device to recheck.": "再確認するデバイスがありません。",
  "Rechecking credentials on {count} device(s)…": "{count} 台のデバイスで認証情報を再確認中…",
@@ -1714,5 +1712,7 @@
  "Factory logins": "工場出荷時のログイン情報",
  "Default-login check was not run on this scan; no device reported factory defaults in discovery.": "このスキャンでは初期ログイン確認を実行していません。ディスカバリーで工場出荷時設定を報告したデバイスはありません。",
  "Default-login check ran, but no Ubiquiti device could be probed; no device reported factory defaults in discovery.": "初期ログイン確認を実行しましたが、プローブできたUbiquitiデバイスはありませんでした。ディスカバリーで工場出荷時設定を報告したデバイスはありません。",
- "the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed": "リリースのSHA256SUMSがOpenDisco {version}用ではないため、何もインストールしませんでした"
+ "the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed": "リリースのSHA256SUMSがOpenDisco {version}用ではないため、何もインストールしませんでした",
+ "Remember working logins": "成功したログインを記憶する",
+ "The password goes only to ssh.": "パスワードはsshにのみ渡されます。"
 }

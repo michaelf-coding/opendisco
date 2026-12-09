@@ -520,7 +520,6 @@
  "Forgot the saved username for {device}; {store} had no password for it.": "Nome de usuário salvo de {device} esquecido; {store} não tinha senha para ele.",
  "Logging in to {where}…": "Fazendo login em {where}…",
  "Logged in to {ip} as {user}.": "Login feito em {ip} como {user}.",
- "Remember for this device (in {store})": "Lembrar para este dispositivo (usando {store})",
  "Scan from {ip} finished after a new scan started: start it again.": "O escaneamento a partir de {ip} terminou depois que um novo escaneamento começou: iniciá-lo novamente.",
  "Scan from {ip} ({name}): {counts}; {count} device(s), {new} new.": "Escaneamento a partir de {ip} ({name}): {counts}; {count} dispositivo(s), {new} novo(s).",
  "Opened {url} (forwarded to {ip}:{port}).": "{url} aberto (encaminhado para {ip}:{port}).",
@@ -1691,7 +1690,6 @@
  "Check for Default Login": "Verificar login padrão",
  "Use credentials": "Usar credenciais",
  "None": "Nenhum",
- "Save credentials for devices (by MAC)": "Salvar credenciais dos dispositivos (por MAC)",
  "Recheck credentials": "Verificar credenciais novamente",
  "No device to recheck.": "Nenhum dispositivo para verificar novamente.",
  "Rechecking credentials on {count} device(s)…": "Verificando credenciais novamente em {count} dispositivo(s)…",
@@ -1714,5 +1712,7 @@
  "Factory logins": "Logins de fábrica",
  "Default-login check was not run on this scan; no device reported factory defaults in discovery.": "A verificação de login padrão não foi executada neste escaneamento; nenhum dispositivo informou padrões de fábrica na descoberta.",
  "Default-login check ran, but no Ubiquiti device could be probed; no device reported factory defaults in discovery.": "A verificação de login padrão foi executada, mas nenhum dispositivo Ubiquiti pôde ser sondado; nenhum dispositivo informou padrões de fábrica na descoberta.",
- "the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed": "o SHA256SUMS da versão não é do OpenDisco {version}, por isso nada foi instalado"
+ "the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed": "o SHA256SUMS da versão não é do OpenDisco {version}, por isso nada foi instalado",
+ "Remember working logins": "Lembrar os logins que funcionam",
+ "The password goes only to ssh.": "A senha vai somente para o ssh."
 }

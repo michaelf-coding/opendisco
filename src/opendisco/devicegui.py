@@ -383,6 +383,27 @@ def _remembered(app, d) -> dict | None:
     return _logins(app).get(d.mac) if d.mac else None
 
 
+def remembers_logins(app) -> bool:
+    """Settings' "Remember working logins" (on unless turned off): every login that works on a
+    device is kept for it, by MAC, the password in the credential store and never in a file.
+    Factory logins never are."""
+    return bool(app.settings.get("save_device_credentials", True))
+
+
+async def remember_login(app, mac, user: str, password: str, port: int) -> bool:
+    """Keep a login that just worked for the device with this MAC, as remembers_logins says.
+    True when it was kept; the caller saves the settings."""
+    if not (mac and remembers_logins(app)) or (user, password) in devicetools.FACTORY_LOGINS:
+        return False
+    if not await _work(credstore.available):
+        return False
+    if await _work(credstore.save, mac, user, password):
+        _logins(app)[mac] = {"user": user, "port": port}
+        return True
+    app.status.text = tr("Logged in, but {store} didn't take the password.", store=credstore.store_name())
+    return False
+
+
 def _login(app, d, user: str, password: str, port: int, via: tuple = ()) -> sshrun.Login:
     return sshrun.Login(d.ip, port, user, password, terminal.host_key_alias(d.mac, d.ip), app.known_hosts, via)
 
@@ -687,15 +708,15 @@ async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | Non
     forgets the login as the checkbox says, once it has worked. None when cancelled. (The
     credential store is asked from a worker thread: it can wait up to a minute to be unlocked.)"""
     saved = _remembered(app, d)
-    can_remember = await _work(credstore.available)  # (asked once; _login_window reads the answer kept)
+    await _work(credstore.available)  # (asked once; _login_window reads the answer kept)
     user, password, chosen = await login_to_fill(app, d)
     port = int((saved or {}).get("port") or d.port("ssh"))
-    problem, remember = "", bool(saved)
-    while True:  # until it works or is cancelled, keeping what was typed and ticked
-        answer = await _login_window(app, d, purpose, user, password or "", port, remember, problem, chosen)
+    problem = ""
+    while True:  # until it works or is cancelled, keeping what was typed
+        answer = await _login_window(app, d, purpose, user, password or "", port, problem, chosen)
         if answer is None:
             return None
-        user, password, port, remember, chosen = answer
+        user, password, port, chosen = answer
         login = _login(app, d, user, password, port, via)
         app.status.text = tr("Logging in to {where}…", where=login.where)
         try:
@@ -705,14 +726,7 @@ async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | Non
             problem = str(e)
             continue
         app.status.text = tr("Logged in to {ip} as {user}.", ip=d.ip, user=user)
-        if remember and d.mac and can_remember:
-            if await _work(credstore.save, d.mac, user, password):
-                _logins(app)[d.mac] = {"user": user, "port": port}
-            else:
-                app.status.text = tr("Logged in, but {store} didn't take the password.", store=credstore.store_name())
-        elif saved and not remember:
-            _logins(app).pop(d.mac, None)
-            await _work(credstore.forget, d.mac)
+        await remember_login(app, d.mac, user, password, port)
         app._save_settings()
         await warn_factory_login(app, d, login)
         return login
@@ -729,7 +743,7 @@ async def warn_factory_login(app, d, login) -> None:
                 _("Factory login"), f"{_label(d)}\n\n{core.factory_login_text(login.user, login.password)}"))
 
 
-async def _login_window(app, d, purpose, user, password, port, remembered, problem, chosen=None):
+async def _login_window(app, d, purpose, user, password, port, problem, chosen=None):
     answer = app.loop.create_future()
     user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
     password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
@@ -737,8 +751,6 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
     trouble = _status(_fill(problem, 46))  # the footer's status line: what was wrong with the last try
     can_remember = bool(d.mac) and credstore.available()
-    remember = toga.Switch(tr("Remember for this device (in {store})", store=credstore.store_name()),
-                           value=remembered and can_remember, enabled=can_remember)
 
     def finish(ok):
         if answer.done():
@@ -758,8 +770,7 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
             if picker and picker.busy():
                 trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
                 return
-            answer.set_result((user_val, password_box.value, int(text), remember.value,
-                               picker.picked() if picker else None))
+            answer.set_result((user_val, password_box.value, int(text), picker.picked() if picker else None))
         else:
             answer.set_result(None)
         if picker:
@@ -780,7 +791,8 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
     note = i18n.sentences(
         _("The password goes only to the device.") if devicetools.OWN_SSH
         else _("The password goes only to ssh and scp."),
-        tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()) if can_remember
+        (tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name())
+         if remembers_logins(app) else "") if can_remember
         else _("This computer has no credential store the app can use, so it isn't remembered."))
     size = (560, 370 if picker else 330)
     window = toga.Window(title=tr("Log in to {ip}", ip=d.ip), on_close=closing,
@@ -791,7 +803,6 @@ async def _login_window(app, d, purpose, user, password, port, remembered, probl
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
         toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
         toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box]),
-        remember,
         toga.Label(_fill(note, 72))],
         _footer(trouble, [toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
                           toga.Button(_("Log in"), on_press=lambda w: finish(True))]))
@@ -2358,14 +2369,13 @@ async def scan_address(app):
         app.status.text = _("Scan from device needs ssh and scp.")
         return
     ip, port = "", 22
-    remember, problem = False, ""
-    can_remember = await _work(credstore.available)  # (asked once; _address_window reads the answer kept)
+    problem = ""
     user, password, chosen = await login_to_fill(app)  # no device yet: the default saved login, if any
     while True:
-        answer = await _address_window(app, ip, port, user, password, remember, problem, chosen)
+        answer = await _address_window(app, ip, port, user, password, problem, chosen)
         if answer is None:
             return
-        ip, port, user, password, remember, chosen = answer
+        ip, port, user, password, chosen = answer
         known = app.result.inv.find(ip=ip) if app.result else None
         login = sshrun.Login(ip, port, user, password, terminal.host_key_alias(known.mac if known else None, ip),
                              app.known_hosts)
@@ -2408,12 +2418,11 @@ async def scan_address(app):
         devicetools.relink(result, key, finder)
         app._show_devices(result.devices)
     app.settings["ssh_user"] = user
-    if remember and can_remember:
-        if finder.mac and await _work(credstore.save, finder.mac, user, password):
-            _logins(app)[finder.mac] = {"user": user, "port": port}
-        elif not finder.mac:
-            app._append_log(tr("{ip}'s login isn't remembered: the app didn't learn its MAC address, which it's filed "
-                               "under.", ip=ip))
+    if finder.mac:
+        await remember_login(app, finder.mac, user, password, port)
+    elif remembers_logins(app):
+        app._append_log(tr("{ip}'s login isn't remembered: the app didn't learn its MAC address, which it's filed "
+                           "under.", ip=ip))
     app._save_settings()
     _report_scan(app, finder, sightings, seen, new)
     await warn_factory_login(app, finder, login)
@@ -2424,7 +2433,7 @@ def _empty_result():
     return core.empty_scan_result()
 
 
-async def _address_window(app, ip, port, user, password, remember, problem, chosen=None):
+async def _address_window(app, ip, port, user, password, problem, chosen=None):
     answer = app.loop.create_future()
     ip_box = toga.TextInput(value=ip, placeholder=_("e.g. 10.20.0.1"), style=Pack(flex=1))
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
@@ -2432,9 +2441,6 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
     password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
     picker = saved_login_picker(app, user_box, password_box, chosen)
     trouble = _status(_fill(problem, 46))  # the footer's status line
-    can_remember = credstore.available()
-    keep = toga.Switch(tr("Remember for this device (in {store})", store=credstore.store_name()),
-                       value=remember and can_remember, enabled=can_remember)
 
     def finish(ok):
         if answer.done():
@@ -2457,7 +2463,7 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
             if picker and picker.busy():
                 trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
                 return
-            answer.set_result((address, int(text), user_val, password_box.value, keep.value,
+            answer.set_result((address, int(text), user_val, password_box.value,
                                picker.picked() if picker else None))
         else:
             answer.set_result(None)
@@ -2488,8 +2494,7 @@ async def _address_window(app, ip, port, user, password, remember, problem, chos
         toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box]),
         *([picker.row] if picker else []),
         toga.Box(style=row, children=[toga.Label(_("Username"), style=label), user_box]),
-        toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box]),
-        keep],
+        toga.Box(style=row, children=[toga.Label(_("Password"), style=label), password_box])],
         _footer(trouble, [toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
                           toga.Button(_("Log in and scan"), on_press=lambda w: finish(True))]))
     app._show_over_main(window)
