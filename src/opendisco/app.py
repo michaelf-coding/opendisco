@@ -1142,24 +1142,20 @@ class OpenDiscoApp(toga.App):
         self.theme_button = toga.Button("", on_press=self.on_theme)
         bar.append(self.theme_button)
         self.listen_label = toga.Label(_("Listen (s)"))
-        # The options the picked mode uses (on_mode fills the two compact rows so 1280px displays
-        # never overflow in any locale), and under them, on a line of its own, what the mode does.
-        # Each sub-row keeps the height of its tallest option so the device list stays put across
-        # mode switches (including Demo Mode).
+        # The options the picked mode uses (on_mode fills them), on one row: the scan's options,
+        # then the login check's; under them, on a line of its own, what the mode does. The row
+        # keeps the height of its tallest option so the device list stays put across mode
+        # switches (including Demo Mode).
         del self.mode_help.style.flex
         self.mode_help.style.margin_left = 0
-        self.scan_options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
-        self.cred_options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1))
+        self.scan_options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8))
+        self.cred_options_row = toga.Box(style=Pack(direction=ROW, align_items="center", gap=8, flex=1,
+                                                    margin_left=8))
         self.options_row = self.scan_options_row
-        tallest_scan = toga.Box(style=Pack(width=0, height=self._tallest(self.deep, self.listen)))
-        tallest_cred = toga.Box(style=Pack(width=0, height=self._tallest(self.check_default_login,
-                                                                         self.saved_login_selection)))
-        scan_line = toga.Box(style=Pack(direction=ROW, align_items="center"),
-                             children=[tallest_scan, self.scan_options_row])
-        cred_line = toga.Box(style=Pack(direction=ROW, align_items="center"),
-                             children=[tallest_cred, self.cred_options_row])
-        self.options_holder = toga.Box(style=Pack(direction=COLUMN, gap=4),
-                                       children=[scan_line, cred_line])
+        tallest = toga.Box(style=Pack(width=0, height=self._tallest(self.deep, self.listen, self.check_default_login,
+                                                                    self.saved_login_selection)))
+        self.options_holder = toga.Box(style=Pack(direction=ROW, align_items="center"),
+                                       children=[tallest, self.scan_options_row, self.cred_options_row])
         self.options_area = toga.Box(style=Pack(direction=COLUMN, gap=4),
                                      children=[self.options_holder, self.mode_help])
         self.filter_buttons = {
@@ -1264,8 +1260,9 @@ class OpenDiscoApp(toga.App):
     def _mode_option_rows(self, mode) -> tuple[list, list]:
         """Desktops: (scan_row_widgets, cred_row_widgets) for the picked mode."""
         name, _description, flags, needs = mode
-        if "--demo" in flags:  # (the demo network is the same whatever is switched on)
-            return [], []
+        if "--demo" in flags:  # the demo network is the same whatever is switched on: on_mode greys these
+            return ([self.aliases, self.discovered] if self.caps["aliases"] else []) + [self.deep], \
+                [self.check_default_login, self.use_credentials, self.saved_login_selection]
         scan_row = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
         if "--listen" not in flags:
             scan_row.append(self.deep)
@@ -1957,7 +1954,14 @@ class OpenDiscoApp(toga.App):
                         target_row.remove(child)
                     if wanted:
                         target_row.add(*wanted)
-            # a mode with no options (Demo network): what it does comes first, not under empty rows
+            # The Demo network shows them all, greyed out, so the row doesn't go empty
+            demo = "--demo" in flags
+            self.deep.enabled = self.check_default_login.enabled = not demo
+            if demo:
+                self.use_credentials.enabled = self.saved_login_selection.enabled = False
+            else:
+                self._credential_options_changed()
+            # a mode with no options: what it does comes first, not under an empty row
             first = self.options_holder if (scan_wanted or cred_wanted) else self.mode_help
             if self.options_area.children[0] is not first:
                 self.options_area.remove(first)
