@@ -11,7 +11,9 @@ Hard limits:
 - Only devices identified as Ubiquiti are considered.
 - Bounded per-device attempts: up to MAX_ATTEMPTS (4) family-appropriate factory
   pairs plus up to MAX_EXTRA_LOGINS (2) user-selected saved logins, stopping
-  immediately on the first success.
+  immediately on the first success. Each pair reaches a device at most once per
+  check, and a hard cap of MAX_FACTORY_PER_DEVICE (5) factory logins per device
+  MAC holds over a whole scan (all addresses, protocols and rounds).
 - Factory logins are NEVER saved to the OS credential store; non-factory saved
   credentials are only stored through the OS credential store (credstore) and
   never written to known_hosts.
@@ -88,6 +90,12 @@ if devicetools is not None:
 
 MAX_ATTEMPTS = 4
 MAX_EXTRA_LOGINS = 2
+# Hard cap on logins the user didn't enter (factory pairs) sent to one device, by its MAC, over a
+# whole scan: every address, SSH and the web fallback, every alias/VLAN round and the final
+# phase. The ledger lives on the scan's opts (opts.cred_ledger), so each scan or Recheck starts
+# a fresh one; the checked set keeps a device from being tried again in later scans.
+MAX_FACTORY_PER_DEVICE = 5
+_LEDGER_LOCK = threading.Lock()
 INTER_ATTEMPT_DELAY = 0.35
 HTTP_TIMEOUT = 5.0
 HTTP_READ_LIMIT = 65536
@@ -1299,6 +1307,41 @@ def probe_device(d, factory: bool, extra_logins: list, save: bool,
     return replace(res, attempts=len(sent)) if sent else res
 
 
+def _ledger(opts) -> dict:
+    """The scan's count of factory logins sent, by device (shared by its rounds and workers)."""
+    with _LEDGER_LOCK:
+        ledger = getattr(opts, "cred_ledger", None) if opts is not None else None
+        if not isinstance(ledger, dict):
+            ledger = {}
+            if opts is not None:
+                try:
+                    opts.cred_ledger = ledger
+                except AttributeError:
+                    pass
+        return ledger
+
+
+def _ledger_key(d) -> str:
+    raw = getattr(d, "mac", None)
+    if raw and core.valid_mac(raw):
+        return core.norm_mac(raw)
+    return "key:" + str(getattr(d, "key", None) or (getattr(d, "ips", None) or [""])[0])
+
+
+def _take_factory(ledger: dict, key: str, n: int = 1) -> int:
+    """Reserve up to n factory logins for this device; returns how many may be sent."""
+    with _LEDGER_LOCK:
+        used = ledger.get(key, 0)
+        take = max(0, min(n, MAX_FACTORY_PER_DEVICE - used))
+        ledger[key] = used + take
+        return take
+
+
+def _give_back(ledger: dict, key: str, n: int) -> None:
+    with _LEDGER_LOCK:
+        ledger[key] = max(0, ledger.get(key, 0) - n)
+
+
 def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                   log=None, stop: threading.Event | None = None, recheck: bool = False,
                   known_hosts: Path | str | None = None, via: tuple = (), opts=None,
@@ -1334,6 +1377,7 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
 
     if sent is None:
         sent = set()
+    ledger, lkey = _ledger(opts), _ledger_key(d)
     kh_raw = known_hosts or PROBE_KNOWN_HOSTS
     kh_path = Path(kh_raw)
     via_tuple = tuple(via or ())
@@ -1378,6 +1422,10 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                     return ProbeResult("cancelled")
                 if (user, password) in sent:
                     continue  # already sent to this device on another IP: never twice
+                if _is_factory_pair(user, password) and not _take_factory(ledger, lkey):
+                    if log:
+                        log(f"  {ip}: {MAX_FACTORY_PER_DEVICE} factory logins already sent this scan; no more")
+                    continue
                 sent.add((user, password))
                 if log:
                     log(f"  {ip}:{ssh_port}: trying {user} (attempt {i + 1}/{len(candidates)})")
@@ -1401,6 +1449,8 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                         elif kind in ("refused", "unreachable", "timeout"):
                             if kind != "timeout":
                                 sent.discard((user, password))  # never connected: nothing was sent
+                                if _is_factory_pair(user, password):
+                                    _give_back(ledger, lkey, 1)
                             ip_transport_err = True
                             if any(p not in auth_rejected for p in factory_set):
                                 ip_factory_aborted = True
@@ -1468,6 +1518,8 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
             # Only factory pairs over the web fallback: the user's own saved logins go over SSH
             # alone, never over plain HTTP or unverified HTTPS. A pair already sent is not resent.
             http_pairs = [c for c in candidates if _is_factory_pair(*c) and c not in sent]
+            taken = _take_factory(ledger, lkey, len(http_pairs)) if http_pairs else 0
+            http_pairs = http_pairs[:taken]
             http_res = None
             if http_pairs:
                 http_res = _probe_http_login(
@@ -1477,6 +1529,8 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                 )
                 if http_res is not None:  # None: no fingerprinted web login, nothing was sent
                     sent.update(http_pairs)
+                else:
+                    _give_back(ledger, lkey, len(http_pairs))
             if http_res is not None:
                 any_port_found = True
                 if http_res.status == "cancelled":

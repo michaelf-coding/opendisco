@@ -1847,3 +1847,29 @@ class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
             credprobe.probe_device(d, True, [], False, opts=SimpleNamespace(known_hosts=app_kh))
         self.assertTrue(used)
         self.assertTrue(all(p == probe_kh for p in used), used)
+
+    def test_hard_cap_of_five_factory_logins_per_mac_over_a_scan(self):
+        inv = core.Inventory()
+        d = _ubnt_device(ip="10.0.2.4", mac="24:a4:3c:a2:00:04", console=True)
+        d.add_ip("169.254.2.4")
+        inv.devices[d.key] = d
+        sent = []
+
+        def handler(login, cmd, t, s, ct):
+            sent.append((login.ip, login.user, login.password))
+            raise sshcommon.SSHError("denied", "auth")
+
+        def http(d_, ip, candidates, **kw):
+            sent.extend((ip, u, p) for u, p in candidates)
+            return credprobe.ProbeResult("rejected")
+
+        opts = SimpleNamespace(check_default_login=True, selected_logins=[], save_device_credentials=False,
+                               probe_saved_logins={}, ssh_ports=[22], https_ports=[443])
+        with (
+            mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
+            mock.patch.object(credprobe, "_probe_http_login", side_effect=http),
+        ):
+            for _round in range(4):  # alias/VLAN rounds, the final phase, a Recheck on the same opts
+                credprobe.probe_inventory(inv, opts, targets={"24:a4:3c:a2:00:04"})
+        self.assertEqual(len(sent), credprobe.MAX_FACTORY_PER_DEVICE, sent)
+        self.assertEqual(opts.cred_ledger["24:a4:3c:a2:00:04"], credprobe.MAX_FACTORY_PER_DEVICE)
