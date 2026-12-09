@@ -80,7 +80,7 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # the last Site Report's site and "saved_logins" / "default_login" Settings' saved logins (their
 # passwords are in the credential store).
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins",
-                  "save_device_credentials", "cred_checked", "check_default_login", *SETTINGS, "update",
+                  "save_device_credentials", "cred_checked", "cred_attempts", "check_default_login", *SETTINGS, "update",
                   "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
                   records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # The desktop main window's own: light or dark, the columns switched off, and the panes' sizes
@@ -363,6 +363,14 @@ class OpenDiscoApp(toga.App):
         # MACs already credential-checked, so a scan checks each device at most once (a recheck re-tries)
         self._cred_checked = {core.norm_mac(m) for m in (self.settings.get("cred_checked") or [])
                               if isinstance(m, str) and core.valid_mac(m)}
+        # ... with the address each had then and the logins sent to it: a known MAC is checked
+        # again only at a new address or with signs of a factory reset (credprobe)
+        raw_attempts = self.settings.get("cred_attempts")
+        self._cred_attempts = {
+            core.norm_mac(m): {"ip": str(r.get("ip") or ""), "attempts": int(r.get("attempts") or 0)}
+            for m, r in (raw_attempts.items() if isinstance(raw_attempts, dict) else ())
+            if isinstance(m, str) and core.valid_mac(m) and isinstance(r, dict)
+            and isinstance(r.get("attempts", 0), int)}
         self.device_notes = records.Notes(self.paths.data)  # a note per device, by MAC (notes.json)
         if not self.caps["mobile"]:
             core.SUDO_ASKPASS = self._ask_password  # no terminal here, so the GUI asks
@@ -2113,6 +2121,7 @@ class OpenDiscoApp(toga.App):
             opts.save_device_credentials = False if self.caps["mobile"] else self.settings.get("save_device_credentials", True)
             opts.known_hosts = self.known_hosts
             opts.cred_checked = set(self._cred_checked)  # snapshot: mutated only on worker, merged in _finished
+            opts.cred_attempts = {m: dict(r) for m, r in self._cred_attempts.items()}  # the same
             opts.probe_saved_logins = {}
             opts.recheck_targets = None
         finally:
@@ -2357,6 +2366,9 @@ class OpenDiscoApp(toga.App):
             checked = getattr(opts, "cred_checked", None)
             if checked:
                 self._cred_checked.update(checked)
+            attempts = getattr(opts, "cred_attempts", None)
+            if isinstance(attempts, dict):
+                self._cred_attempts.update(attempts)
             saved_logins = getattr(opts, "probe_saved_logins", None)
             if isinstance(saved_logins, dict) and saved_logins:
                 logins = self.settings.setdefault("device_logins", {})
@@ -4439,6 +4451,7 @@ class OpenDiscoApp(toga.App):
         on every scan."""
         try:
             self.settings["cred_checked"] = sorted(self._cred_checked)
+            self.settings["cred_attempts"] = {m: dict(r) for m, r in sorted(self._cred_attempts.items())}
             self._save_settings()
         except Exception as e:
             self._append_log(f"Couldn't save the credential-check list: {e}", False)

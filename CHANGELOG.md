@@ -54,13 +54,15 @@ and known issues.
   via targeted banner checks even when Deep checks are off, and falls back to fingerprinted
   HTTPS/HTTP web logins for SSH-disabled gear (factory logins only: saved logins go over SSH
   alone). A device gets each login at most once per check, over all its addresses, and never more
-  than five factory logins in one scan, and once a login was sent it is remembered across scans;
-  one that couldn't be reached is tried next time. **Recheck credentials** (desktop device menu,
-  toolbar, and mobile Tools tab) checks again on demand and clears the `FACTORY-LOGIN` warning
-  only on confirmed credential rejection. `FACTORY-LOGIN` is flagged at error severity (❗) and
-  included in Security Reports (HTML and CSV). Probe host keys go to their own `probe_known_hosts`
-  in the app's data folder, apart from the app's `known_hosts`; factory logins are never saved to
-  the credential store, and non-factory passwords only ever go to the system's credential store.
+  than five factory logins in one scan, and once a login was sent its MAC is remembered, with the
+  address and the logins sent, across scans and restarts: it isn't checked again unless it answers
+  at a new address or shows signs of a factory reset. One that couldn't be reached is tried next
+  time. **Recheck credentials** (desktop device menu, toolbar, and mobile Tools tab) checks again
+  on demand and clears the `FACTORY-LOGIN` warning only on confirmed credential rejection.
+  `FACTORY-LOGIN` is flagged at error severity (❗) and included in Security Reports (HTML and
+  CSV). Probe host keys go to their own `probe_known_hosts` in the app's data folder, apart from
+  the app's `known_hosts`; factory logins are never saved to the credential store, and non-factory
+  passwords only ever go to the system's credential store.
 - **README and the GitHub page show 2.0**: new pictures of the main window (light and dark),
   Search, Settings and a tool's login window, all on the Demo network, and the main window's
   description brought up to date. The copyright reads "© 2026 Michael Froehlke" in the docs

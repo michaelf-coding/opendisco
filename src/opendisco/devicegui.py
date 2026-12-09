@@ -179,6 +179,8 @@ class _RecheckOpts:
         self.save_device_credentials = app.settings.get("save_device_credentials", True)
         self.known_hosts = getattr(app, "known_hosts", None)
         self.probe_saved_logins = {}
+        # a copy, merged back after: a recheck notes each device's address and logins too
+        self.cred_attempts = {m: dict(r) for m, r in getattr(app, "_cred_attempts", {}).items()}
 
 
 async def recheck_credentials(app, devices, via_map: dict | None = None):
@@ -234,6 +236,8 @@ async def recheck_credentials(app, devices, via_map: dict | None = None):
         app.spinner.stop()
     if hasattr(app, "_cred_checked"):
         app._cred_checked.update(checked_copy)
+    if isinstance(getattr(app, "_cred_attempts", None), dict):
+        app._cred_attempts.update(opts.cred_attempts)
     if saved_creds or opts.probe_saved_logins:
         logins = _logins(app)
         for mac, user, port in saved_creds:
