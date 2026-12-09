@@ -6,7 +6,40 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
-## Unreleased
+## 2.0.1 (2026-12-08)
+
+- **Security fixes**:
+  - A username can no longer add its own options to the SSH settings OpenDisco writes for a
+    hop through another device, and the SSH and ping commands quote what they're given.
+  - The SSH password typer no longer types the password a second time after the login has
+    succeeded (desktops and phones).
+  - Update firmware refuses a firmware file it can't check, instead of installing it unchecked,
+    and only downloads releases over HTTPS. Temporary files on the device get unpredictable names.
+  - A device's web page can no longer redirect OpenDisco's own requests to another address.
+  - On phones, sharing a config backup stays inside the backups folder.
+  - Exports no longer carry a password, and a CSV cell can't start a spreadsheet formula.
+  - Moving the data folder doesn't follow links out of it.
+- **Updates**: a release is signed together with a small manifest that names its version, so
+  an older release's signed files can't be passed off as a newer one's. Updates check both
+  sources at once, handle IPv6 addresses, pick the right Linux package, and relaunch only once.
+  On Windows, a silent update no longer overwrites a running OpenDisco.
+- **Default-login check**: Demo Mode never sends a real login attempt, Listen mode never logs
+  in, and the check runs before temporary addresses and VLANs are removed. A failed connection
+  or a cancelled check no longer clears a FACTORY-LOGIN warning, and a device that couldn't be
+  checked is checked again next time. Recheck credentials keeps the window responsive.
+- **Scanning**: a second round on discovered VLANs works again; on Windows, a port scan no
+  longer waits out its timeout on every closed port; half-duplex links on Windows are shown;
+  CVE matching understands Ubiquiti's four-part and `+build` firmware versions; the Site Report
+  lists Ethernet link issues again; a packet capture that reaches its 64 MiB limit says so in
+  the Log instead of stopping quietly.
+- **Desktops**: leaving Demo Mode closes its tool windows; the config editor's Close works on
+  Windows; a `settings.json` that isn't UTF-8 no longer stops the app opening; tool windows no
+  longer get in each other's way when several run at once.
+- **Phones**: closing an SSH session no longer hangs; Full Export on Android no longer freezes
+  the app and the Export page scrolls; a very long line in the console no longer crashes it;
+  the red buttons keep their colour in Spanish, Portuguese and Japanese.
+- **Speed**: large networks list, sort and measure latency faster, and the app's log is
+  written in batches.
 
 - **Default-login check, hardened**: a scan tries Ubiquiti's family factory login pairs
   (`ubnt / ubnt`, `ui / ui`, `root / ubnt`, `root / ui`) plus any selected saved login, probes

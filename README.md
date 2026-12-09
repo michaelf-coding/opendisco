@@ -114,6 +114,7 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
 
 | Version | What's new | Released for | Known issues (fixed in) |
 |---|---|---|---|
+| 2.0.1 | A page for each device beside the list, the drawer under the list, tool windows in one layout and Settings in sections. The default-login check finds more factory logins and flags them as errors. Security fixes in SSH logins, the updater, firmware installs and exports, and many fixes on every platform | macOS, Windows, Linux, Android |  |
 | 2.0.0 | A new main window on a Mac, Windows and Linux: one bar, filters with counts, a status dot beside each name, the device beside the list and a drawer under both, light and dark. Product names instead of model codes, Saved logins, Full Export, an Ethernet column, and fixes | macOS, Windows, Linux, Android |  |
 | 1.8.3 | The same app as 1.8.2; only how the installers are built and checked changed | macOS, Windows, Linux, Android |  |
 | 1.8.2 | The Windows installer and uninstaller really close a running OpenDisco (1.8.1's check never found it), and uninstalling no longer leaves files behind. Includes everything in 1.8.1, which was tagged but never released | macOS, Windows, Linux, Android |  |
@@ -158,9 +159,9 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
 
 ## The app
 
-- **Mac:** open `OpenDisco-2.0.0-macos-universal.dmg` (Apple silicon and Intel Macs) and drag
+- **Mac:** open `OpenDisco-2.0.1-macos-universal.dmg` (Apple silicon and Intel Macs) and drag
   the app to Applications.
-- **Windows:** run `OpenDisco-2.0.0-windows-x64-setup.exe` (64-bit; Windows on ARM runs it
+- **Windows:** run `OpenDisco-2.0.1-windows-x64-setup.exe` (64-bit; Windows on ARM runs it
   too). It installs for the current user without administrator rights, with Start menu and
   desktop shortcuts and an uninstaller in Apps.
   - **SmartScreen:** the installer isn't code-signed, so the first time Windows shows
@@ -172,16 +173,16 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
     (`%LOCALAPPDATA%\Programs\OpenDisco`), for example `opendisco.cmd --quick`.
 - **Linux:**
   - **Ubuntu 24.04 LTS, Linux Mint 22, Pop!_OS 24.04:**
-    `sudo apt install ./OpenDisco-2.0.0-ubuntu-24.04-amd64.deb`
-  - **Fedora 44:** `sudo dnf install ./OpenDisco-2.0.0-fedora-44-x86_64.rpm`
+    `sudo apt install ./OpenDisco-2.0.1-ubuntu-24.04-amd64.deb`
+  - **Fedora 44:** `sudo dnf install ./OpenDisco-2.0.1-fedora-44-x86_64.rpm`
   - **Any other distribution** (Debian 13, Arch, newer Ubuntu or Fedora...):
-    - **The AppImage** (x86-64, from 1.6.2): `OpenDisco-2.0.0-linux-x86_64.AppImage`. Make it
+    - **The AppImage** (x86-64, from 1.6.2): `OpenDisco-2.0.1-linux-x86_64.AppImage`. Make it
       executable (`chmod +x`) and run it. It brings its own Python and Toga and uses the
       system's GTK 3 and WebKitGTK 4.1, which most desktops have; if they're missing, it says
       what to install. Given options, it's the command-line tool. It runs on Ubuntu 24.04,
       Debian 13, Fedora 40, Linux Mint 22 and later. Where the system has no `ssh` and `scp`,
       Open SSH… and the device tools use the app's own SSH client (asyncssh, which it brings).
-    - **The portable** `OpenDisco-2.0.0-linux.tar.gz`: extract it and run `./opendisco`; its
+    - **The portable** `OpenDisco-2.0.1-linux.tar.gz`: extract it and run `./opendisco`; its
       `README-LINUX.md` lists the packages to install first. The environment it sets up has the
       app's own SSH client too, for a system without `ssh` and `scp`.
 
@@ -189,7 +190,7 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
   release, and pull in GTK, WebKitGTK, tcpdump, ip, iw and the ssh client. The app is in the
   desktop's app menu, and `opendisco` in a terminal runs it (with options, it's the
   command-line tool).
-- **Android:** `OpenDisco-2.0.0-android.apk`: sideload it with "Install unknown apps"
+- **Android:** `OpenDisco-2.0.1-android.apk`: sideload it with "Install unknown apps"
   allowed, on a phone or a tablet. It installs over 1.4.1 and later, keeping its data. See
   [On phones and tablets](#on-phones-and-tablets). From 1.4.1 the app is signed with
   OpenDisco's own release key, so later versions install over it. 1.4.0 was

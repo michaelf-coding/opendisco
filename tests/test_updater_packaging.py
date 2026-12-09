@@ -28,6 +28,11 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from opendisco import tls, update, updatekey  # noqa: E402
 
+# Signing test releases and making test certificates needs the cryptography package; the checks
+# also run without it (the standard-library Ed25519 check), and these tests are skipped there.
+HAVE_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
+needs_cryptography = unittest.skipUnless(HAVE_CRYPTOGRAPHY, "needs cryptography")
+
 
 def _load_script(name: str, rel_path: str):
     path = REPO_ROOT / rel_path
@@ -111,6 +116,8 @@ class TestSignReleaseAndAntiReplay(unittest.TestCase):
             rc = self.sign_release.main()
         self.assertEqual(rc, 0)
 
+    @needs_cryptography
+
     def test_sign_release_tag_writes_manifest_and_verifies_strict(self):
         _priv, priv_pem, pub_raw = _ed25519_keypair()
 
@@ -146,6 +153,8 @@ class TestSignReleaseAndAntiReplay(unittest.TestCase):
         ):
             with self.assertRaises(SystemExit):
                 self.sign_release.main()
+
+    @needs_cryptography
 
     def test_verify_sums_rejects_cross_version_replay_and_bad_manifest(self):
         priv, _priv_pem, pub_raw = _ed25519_keypair()
@@ -339,6 +348,8 @@ class TestUpdaterFindPickTarballAndKey(unittest.TestCase):
         self.assertIn("300", script)
         self.assertIn("sleep 0.2 2>/dev/null || sleep 1", script)
 
+    @needs_cryptography
+
     def test_concurrent_updatekey_write_atomic_0600(self):
         target = self.tmp / "update-key.pending"
         _priv, _pem, pub_raw = _ed25519_keypair()
@@ -354,6 +365,8 @@ class TestUpdaterFindPickTarballAndKey(unittest.TestCase):
         lines = target.read_text().splitlines()
         self.assertEqual(lines[0], key_text)
         self.assertRegex(lines[1], r"^2\.1\.\d+$")
+
+    @needs_cryptography
 
     def test_tls_load_system_roots_skips_corrupt_pem_and_dedups_symlinks(self):
         cert_dir = self.tmp / "certs"
@@ -453,7 +466,7 @@ class TestPackagingScriptsAndWorkflows(unittest.TestCase):
         self.assertNotIn("Unreleased", out)
         headers = [ln for ln in out.splitlines() if ln.startswith("* ")]
         self.assertGreaterEqual(len(headers), 20)
-        self.assertIn("2.0.0-1", headers[0])
+        self.assertIn(f"{bp.app_version()}-1", headers[0])  # the newest release comes first
         self.assertIn("1.8.3-1", "\n".join(headers))
         for h in headers:
             self.assertRegex(h, r"^\* (Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ")
@@ -485,10 +498,9 @@ class TestPackagingScriptsAndWorkflows(unittest.TestCase):
         self.assertGreaterEqual(len(wf_files), 4)
 
         yaml_py = None
-        try:
-            import yaml  # noqa: F401
+        if importlib.util.find_spec("yaml") is not None:
             yaml_py = sys.executable
-        except ImportError:
+        else:
             if Path("/usr/bin/python3").is_file():
                 chk = subprocess.run(["/usr/bin/python3", "-c", "import yaml"], capture_output=True)
                 if chk.returncode == 0:
@@ -523,6 +535,8 @@ class TestWave4UpdaterAndPackagingRegressions(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    @needs_cryptography
 
     def test_w4b_4_prerelease_to_final_prefix_collision_rejected(self):
         priv, priv_pem, pub_raw = _ed25519_keypair()
