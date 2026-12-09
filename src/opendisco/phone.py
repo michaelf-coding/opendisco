@@ -67,7 +67,7 @@ import toga
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, i18n, phonessh, sshcommon
+from opendisco import core, i18n, phonessh, sshcommon, util
 from opendisco.i18n import N_, _, tr
 
 # Titles of tabs app.py makes, which show them in the app's language: looked up by _(name)
@@ -695,7 +695,7 @@ async def ask_login(app, d, purpose: str, via: tuple = ()):
     answer = app.loop.create_future()
     user = toga.TextInput(value=(saved or {}).get("user") or app.settings.get("ssh_user") or "",
                           placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
-    password = toga.PasswordInput(value=app.phone_passwords.get(d.key, ""), style=Pack(flex=1))
+    password = util.no_password_autofill(toga.PasswordInput(value=app.phone_passwords.get(d.key, ""), style=Pack(flex=1)))
     port = toga.TextInput(value=str((saved or {}).get("port") or d.port("ssh")), style=Pack(flex=1))
     trouble = toga.Label("")
     label = Pack(width=90)

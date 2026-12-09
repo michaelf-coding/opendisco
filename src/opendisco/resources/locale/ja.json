@@ -156,7 +156,6 @@
  "Export {device}": "{device}をエクスポート",
  "; a deep check found no SSH answering.": "。詳細チェックでは、応答するSSHは見つかりませんでした。",
  "e.g. ubnt or admin": "例：ubnt、admin",
- "empty: type it in the terminal, or use an SSH key": "空欄：ターミナルで入力するか、SSHキーを使用",
  "SSH to {ip}": "{ip}へのSSH",
  "Rescan of {ip} failed: {error}": "{ip}の再スキャンに失敗しました：{error}",
  "Rescanned {ip}: answered discovery; {ports}.": "{ip}を再スキャンしました：ディスカバリーに応答、{ports}。",
@@ -1714,5 +1713,9 @@
  "Default-login check ran, but no Ubiquiti device could be probed; no device reported factory defaults in discovery.": "初期ログイン確認を実行しましたが、プローブできたUbiquitiデバイスはありませんでした。ディスカバリーで工場出荷時設定を報告したデバイスはありません。",
  "the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed": "リリースのSHA256SUMSがOpenDisco {version}用ではないため、何もインストールしませんでした",
  "Remember working logins": "成功したログインを記憶する",
- "The password goes only to ssh.": "パスワードはsshにのみ渡されます。"
+ "The password goes only to ssh.": "パスワードはsshにのみ渡されます。",
+ "Login failed.": "ログインに失敗しました。",
+ "Login failed: the device didn't take the password.": "ログインに失敗しました: デバイスがパスワードを受け付けませんでした。",
+ "empty: use an SSH key": "空欄: SSHキーを使用",
+ "Login failed: {reason}": "ログインに失敗しました: {reason}"
 }

@@ -49,6 +49,13 @@ and known issues.
   the default-login check) is kept for it by MAC, the password in the system's credential store
   and never in a file, and filled in the next time, Open SSH included. Factory logins are never
   kept.
+- **Open SSH logs in before the terminal opens** (Mac and Linux, and Windows with its own SSH
+  client): the login window checks the login first and says "Login failed" there, with the
+  reason, so another username or password can be tried. Only a login that works opens a session in
+  the Terminal tab. If ssh asks for the password again later (it was changed on the device), the
+  session closes and the login window opens again, instead of a password prompt in the terminal.
+- **No Passwords pop-up over password boxes on macOS**: clicking into one of the app's password
+  boxes no longer opens macOS's Passwords AutoFill list on top of it.
 - **Found in review before release**: starting a scan from the Demo network no longer uses the
   demo's saved logins and host keys, or saves the demo's devices as checked; a device is no
   longer taken for Ubiquiti gear because of its mDNS name alone; typing in a Terminal session

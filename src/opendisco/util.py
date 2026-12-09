@@ -225,3 +225,18 @@ def atomic_write_zip(path, fill_fn, *, compression: int = zipfile.ZIP_DEFLATED, 
             pass
         raise
     return result
+
+
+def no_password_autofill(widget):
+    """A password box macOS leaves alone: without this, clicking into one opens the Passwords
+    app's AutoFill list over the box (the app's passwords are a device's, which that app doesn't
+    have). Apple's advice: a "new-password" content type with automatic completion off, which
+    also keeps the strong-password suggestion away. Elsewhere it changes nothing. Gives the widget."""
+    native = getattr(getattr(widget, "_impl", None), "native", None)
+    if native is not None and hasattr(native, "setAutomaticTextCompletionEnabled_"):  # (AppKit's NSTextField)
+        try:
+            native.setAutomaticTextCompletionEnabled_(False)
+            native.setContentType_("new-password")
+        except Exception:  # (an older macOS without these)
+            pass
+    return widget
