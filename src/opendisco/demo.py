@@ -550,13 +550,14 @@ class Demo:
         factory = {FACTORY: ["ubnt", "ubnt"]}  # found before: the bench spare's issue shows from the start
         saved = {"id": "demo", "label": _(MODE), "user": "demo"}  # Settings' saved logins: the demo's own
         for key, value in (("hidden", {}), ("ssh_user", "demo"), ("factory_logins", factory),
-                           ("cred_checked", []),
+                           ("cred_checked", []), ("cred_attempts", {}),
                            (savedlogins.KEY, [saved]), (savedlogins.DEFAULT_KEY, saved["id"]),
                            ("device_logins", remembered),  # and, as they are, what the demo may change:
                            ("skip_port_warning", app.settings.get("skip_port_warning", False)),
                            (records.SITE_KEY, app.settings.get(records.SITE_KEY, ""))):
             self._set(app.settings, key, value)
         self._set(app, "_cred_checked", set())
+        self._set(app, "_cred_attempts", {})
         self._set(app, "port_warning_accepted", getattr(app, "port_warning_accepted", False))
         self._set(app, "hidden", app.settings["hidden"])
         app._update_hidden_button()

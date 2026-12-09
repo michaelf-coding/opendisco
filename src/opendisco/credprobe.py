@@ -1605,6 +1605,16 @@ def _should_bypass_checked(d) -> bool:
     return False
 
 
+def _ip_changed(d, attempts_log) -> bool:
+    """Whether a device checked before now answers at another address than it did then (the
+    one reason, besides signs of a factory reset, to check a known MAC again)."""
+    if not isinstance(attempts_log, dict):
+        return False
+    rec = attempts_log.get(core.norm_mac(d.mac))
+    ip = getattr(d, "ip", None) or ""
+    return isinstance(rec, dict) and bool(rec.get("ip")) and bool(ip) and rec["ip"] != ip
+
+
 def _snapshot_inventory(inv) -> list:
     snap = getattr(inv, "snapshot_devices", None)
     if callable(snap):
@@ -1650,6 +1660,9 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
         log("SSH backend unavailable; will use HTTPS/HTTP verification for supported Ubiquiti devices.")
 
     checked = checked if checked is not None else set()
+    # MAC -> {"ip": address when last checked, "attempts": logins sent to it so far}: kept with
+    # the settings by the app, so a checked device isn't checked again after a restart either.
+    attempts_log = getattr(opts, "cred_attempts", None)
     recheck = targets is not None
     all_devices = _snapshot_inventory(inv)
 
@@ -1660,6 +1673,7 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
             d for d in all_devices
             if _should_bypass_checked(d)
             or not (getattr(d, "mac", None) and core.valid_mac(d.mac) and core.norm_mac(d.mac) in checked)
+            or _ip_changed(d, attempts_log)
         ]
 
     if device_filter is not None:
@@ -1706,7 +1720,14 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
             if res.status in ("hit", "rejected") or res.attempts:
                 mac = getattr(d, "mac", None)
                 if mac and core.valid_mac(mac):
-                    checked.add(core.norm_mac(mac))
+                    nm = core.norm_mac(mac)
+                    checked.add(nm)
+                    if isinstance(attempts_log, dict):
+                        prev = attempts_log.get(nm) if isinstance(attempts_log.get(nm), dict) else {}
+                        attempts_log[nm] = {
+                            "ip": getattr(d, "ip", None) or prev.get("ip", ""),
+                            "attempts": int(prev.get("attempts", 0) or 0) + int(res.attempts or 0),
+                        }
             if res.status in ("hit", "rejected"):
                 probed_count += 1
                 if stats is not None and isinstance(stats.get("probed_keys"), set):

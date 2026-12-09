@@ -1873,3 +1873,62 @@ class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
                 credprobe.probe_inventory(inv, opts, targets={"24:a4:3c:a2:00:04"})
         self.assertEqual(len(sent), credprobe.MAX_FACTORY_PER_DEVICE, sent)
         self.assertEqual(opts.cred_ledger["24:a4:3c:a2:00:04"], credprobe.MAX_FACTORY_PER_DEVICE)
+
+
+class TestCheckedDevicesRemembered(CredProbeBaseTest):
+    """A MAC that was checked is not checked again, in this scan, a rescan or after a restart
+    (the app keeps cred_checked and cred_attempts with its settings), unless it answers at
+    another address or shows signs of a factory reset."""
+
+    def _opts(self, attempts):
+        return SimpleNamespace(check_default_login=True, selected_logins=[], save_device_credentials=False,
+                               probe_saved_logins={}, ssh_ports=[22], https_ports=[443],
+                               cred_attempts=attempts)
+
+    def _run(self, inv, opts, checked):
+        sent = []
+
+        def handler(login, cmd, t, s, ct):
+            sent.append(login.ip)
+            raise sshcommon.SSHError("denied", "auth")
+
+        with (
+            mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
+            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
+        ):
+            credprobe.probe_inventory(inv, opts, checked=checked)
+        return sent
+
+    def test_recorded_then_skipped_then_rechecked_at_a_new_address(self):
+        mac = "24:a4:3c:a3:00:01"
+        inv = core.Inventory()
+        d = _ubnt_device(ip="10.0.3.1", mac=mac)
+        inv.devices[d.key] = d
+        checked, attempts = set(), {}
+
+        first = self._run(inv, self._opts(attempts), checked)
+        self.assertEqual(set(first), {"10.0.3.1"})
+        self.assertIn(mac, checked)
+        self.assertEqual(attempts[mac], {"ip": "10.0.3.1", "attempts": len(first)})
+
+        # A rescan, or the app reopened with the same saved lists: nothing is sent.
+        saved = (sorted(checked), {m: dict(r) for m, r in attempts.items()})
+        self.assertEqual(self._run(inv, self._opts(dict(saved[1])), set(saved[0])), [])
+
+        # Same MAC at another address: checked again, and the record follows it.
+        inv2 = core.Inventory()
+        moved = _ubnt_device(ip="10.0.3.9", mac=mac)
+        inv2.devices[moved.key] = moved
+        attempts2 = {m: dict(r) for m, r in saved[1].items()}
+        again = self._run(inv2, self._opts(attempts2), set(saved[0]))
+        self.assertEqual(set(again), {"10.0.3.9"})
+        self.assertEqual(attempts2[mac], {"ip": "10.0.3.9", "attempts": len(first) + len(again)})
+
+    def test_signs_of_factory_reset_check_a_known_mac_again(self):
+        mac = "24:a4:3c:a3:00:02"
+        inv = core.Inventory()
+        d = _ubnt_device(ip="10.0.3.2", mac=mac)
+        d.info["is_default"] = True
+        inv.devices[d.key] = d
+        attempts = {mac: {"ip": "10.0.3.2", "attempts": 1}}
+        self.assertEqual(set(self._run(inv, self._opts(attempts), {mac})), {"10.0.3.2"})

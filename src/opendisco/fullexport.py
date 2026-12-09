@@ -47,7 +47,7 @@ FIRMWARE_FOLDER = "firmware"  # in the app's cache folder (devicegui's and phone
 FIRMWARE_FILE = "firmware-latest.json"  # health.FIRMWARE_FILE, in the data folder
 STORED = (".pcapng", ".bin", ".tar", ".gz", ".zip", ".img")  # kept as they are: compressing gains little
 # settings.json keys that hold logins, dropped whole (the rest is checked key by key, CREDENTIAL)
-LOGIN_SETTINGS = ("device_logins", "factory_logins", "ssh_user", "cred_checked")
+LOGIN_SETTINGS = ("device_logins", "factory_logins", "ssh_user", "cred_checked", "cred_attempts")
 CREDENTIAL = re.compile(r"(?i)pass|secret|token|cred|login|auth|user|private|(?<![a-z])key(?![a-z])|_key\b|^key")
 PRIVATE = N_("It holds the config backups, with password hashes and Wi-Fi keys: keep it private.")
 # What's never in it, and why (manifest.json's "left_out", in English like the rest of the data)
