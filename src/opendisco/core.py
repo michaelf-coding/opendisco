@@ -5545,8 +5545,9 @@ def parse_args(argv=None):
     g.add_argument("--deep", action="store_true", help="--ports plus the UniFi OS console API")
     g.add_argument("--check-default-login", action="store_true",
                    help="after discovery, defensively test Ubiquiti factory logins (ubnt/ubnt, ui/ui, "
-                        "root/ubnt, root/ui by device family) over SSH with HTTPS/HTTP web UI fallback, "
-                        "plus up to two selected saved logins when given, stopping on first success. "
+                        "root/ubnt, root/ui by device family) over SSH with an HTTPS/HTTP web UI fallback for those, "
+                        "plus up to two selected saved logins over SSH only, each login at most once per "
+                        "device, stopping on first success. "
                         "Factory logins are flagged FACTORY-LOGIN and are never saved to the credential store.")
     # Two flags rather than argparse.BooleanOptionalAction, which needs Python 3.9 (the command
     # line still runs on 3.8).

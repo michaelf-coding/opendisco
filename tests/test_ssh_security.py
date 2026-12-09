@@ -304,14 +304,14 @@ class TestTerminalCredstoreAndSavedLogins(unittest.TestCase):
         self.assertTrue(all(abs(x - 0.03) < 1e-9 for x in sleeps[:65]), sleeps[:65])
 
     def test_credstore_linux_empty_password_and_ttl_retry(self):
-        # Empty password preserved (returns "" instead of None when returncode == 0)
+        # An empty answer is "nothing stored": some libsecret versions exit 0 for a missing item
         ok_empty = SimpleNamespace(returncode=0, stdout="", stderr="")
         with (
             mock.patch.object(credstore.sys, "platform", "linux"),
             mock.patch.object(credstore, "_run", return_value=ok_empty),
         ):
             val = credstore.load("24:a4:3c:11:22:33")
-        self.assertEqual(val, "")
+        self.assertIsNone(val)
 
         # TTL retry: False cached briefly, re-probed after TTL expires
         saved_avail = credstore._available

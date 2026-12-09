@@ -85,7 +85,7 @@ def load(mac: str) -> str | None:
         if sys.platform == "win32":
             return _win_read(mac)
         r = _run(["secret-tool", "lookup", "service", SERVICE, "account", _account(mac)])
-        return r.stdout if r.returncode == 0 else None
+        return r.stdout if r.returncode == 0 and r.stdout else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
