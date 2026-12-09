@@ -400,7 +400,7 @@ def _run_nested(login: Login, command: str | None, timeout: float, stop,
     code, text = _call(work, timeout + ct * 4 * len(login.via), stop)
     code = code if code is not None and code >= 0 else 255
     if sentinel and sentinel in text:
-        text = re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}[^\n]*\n?", "", text, count=1)
+        text = re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}\r?\n?", "", text, count=1)  # keeps what follows it
     failure = nested_failure(text, login)
     if failure:  # (it's about reaching the device, not what the command printed)
         raise failure

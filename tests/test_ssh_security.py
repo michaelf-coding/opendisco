@@ -300,9 +300,8 @@ class TestTerminalCredstoreAndSavedLogins(unittest.TestCase):
             asyncio.run(pane._pump())
 
         self.assertGreaterEqual(len(sleeps), 65)
-        self.assertAlmostEqual(sleeps[0], 0.03, places=2)
-        self.assertIn(0.15, sleeps)
-        self.assertIn(0.5, sleeps)
+        # While a session is alive the pump never slows down: typing after a pause isn't late.
+        self.assertTrue(all(abs(x - 0.03) < 1e-9 for x in sleeps[:65]), sleeps[:65])
 
     def test_credstore_linux_empty_password_and_ttl_retry(self):
         # Empty password preserved (returns "" instead of None when returncode == 0)
