@@ -2938,9 +2938,11 @@ class OpenDiscoApp(toga.App):
         login = await self._ssh_login(d)
         if not login:
             return
-        user, password, port = login
+        user, password, port, already_kept = login
         self.settings["ssh_user"] = user
         self._save_settings()
+        if password and not already_kept and d.mac and devicegui.remembers_logins(self):
+            asyncio.create_task(self._remember_ssh_login(d, user, password, port))
         alias = terminal.host_key_alias(d.mac, d.ip)
         who = f"{user}@" if user else ""
         title = tr("{ip}  SSH {user}port {port}", ip=d.ip, user=who, port=port) + (
@@ -2957,8 +2959,9 @@ class OpenDiscoApp(toga.App):
         self._show_terminal(self.term.open(d.key, "ssh", title, argv, password))
 
     async def _ssh_login(self, d):
-        """Ask for the username and password (and confirm the port); None when cancelled."""
-        from opendisco import devicegui, devicetools
+        """Ask for the username and password (and confirm the port); None when cancelled. Gives
+        (user, password, port, already_kept)."""
+        from opendisco import credstore, devicegui, devicetools
         own = devicetools.OWN_SSH
         answer = self.loop.create_future()
         said = d.said_ports("ssh")
@@ -2972,15 +2975,16 @@ class OpenDiscoApp(toga.App):
             where += _("; a deep check found no SSH answering.")
         else:
             where = i18n.stop(where)
-        # The device's own remembered username (not its password: the device tools' login), else
-        # the default saved login (Settings), else the last username typed
-        known_user, known_password, chosen = await devicegui.login_to_fill(self, d, its_password=False)
+        # The device's own remembered login, else the default saved login (Settings), else the
+        # last username typed
+        known_user, known_password, chosen = await devicegui.login_to_fill(self, d)
+        kept = devicegui._remembered(self, d) if chosen is None else None
         user = toga.TextInput(value=known_user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
         password = toga.PasswordInput(value=known_password,
                                       placeholder=_("empty: type it in the terminal, or use an SSH key"),
                                       style=Pack(flex=1))
         picker = devicegui.saved_login_picker(self, user, password, chosen)
-        port = toga.TextInput(value=str(d.port("ssh")), style=Pack(width=80))
+        port = toga.TextInput(value=str((kept or {}).get("port") or d.port("ssh")), style=Pack(width=80))
         problem = toga.Label("", style=Pack(flex=1))
 
         def finish(ok):
@@ -2998,7 +3002,10 @@ class OpenDiscoApp(toga.App):
                 if picker and picker.busy():
                     problem.text = _("Wait a moment: the saved login is still being filled in.")
                     return
-                answer.set_result((user_val, password.value, int(text)))
+                # (already kept: the device's own remembered login, unchanged, so nothing to save)
+                answer.set_result((user_val, password.value, int(text),
+                                   bool(kept) and (user_val, password.value, int(text))
+                                   == (known_user, known_password, int(kept.get("port") or 0))))
             else:
                 answer.set_result(None)
             if picker:
@@ -3028,10 +3035,14 @@ class OpenDiscoApp(toga.App):
                      children=[toga.Label(_("Password"), style=label), password]),
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
                      children=[toga.Label(_("Port"), style=label), port, problem]),
-            toga.Label(_("The password goes only to the device, and is kept in memory to log in again if the "
-                         "connection drops. It isn't stored.") if own
-                       else _("The password goes only to ssh, and is kept in memory to log in again if the "
-                              "connection drops. It isn't stored.")),
+            toga.Label(self._wrap(i18n.sentences(
+                _("The password goes only to the device.") if own else _("The password goes only to ssh."),
+                tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()))
+                if devicegui.remembers_logins(self) and d.mac and credstore.available() else
+                _("The password goes only to the device, and is kept in memory to log in again if the "
+                  "connection drops. It isn't stored.") if own
+                else _("The password goes only to ssh, and is kept in memory to log in again if the "
+                       "connection drops. It isn't stored."))),
             toga.Box(style=Pack(direction=ROW, gap=8), children=[
                 toga.Box(style=Pack(flex=1)),
                 toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
@@ -3044,6 +3055,22 @@ class OpenDiscoApp(toga.App):
             return await answer
         finally:
             self.unregister_dialog_cancel(cancel_cb)
+
+    async def _remember_ssh_login(self, d, user: str, password: str, port: int):
+        """Open SSH typed a login that isn't kept yet: check it once on its own (the terminal can't
+        say whether it worked) and, when it does, keep it for the device like the device tools do."""
+        from opendisco import devicegui, devicetools, terminal
+        try:
+            login = devicetools.sshrun.Login(d.ip, port, user, password, terminal.host_key_alias(d.mac, d.ip),
+                                             self.known_hosts)
+            await devicegui._work(devicetools.sshrun.check_login, login)
+        except Exception:  # (a wrong password, or it went away: nothing is kept)
+            return
+        try:
+            if await devicegui.remember_login(self, d.mac, user, password, port):
+                self._save_settings()
+        except Exception:
+            self._append_log(traceback.format_exc(), False)
 
     def _open_ping(self, d):
         from opendisco import terminal
@@ -4306,7 +4333,7 @@ class OpenDiscoApp(toga.App):
 
         parts["saved_logins"] = [devicegui.saved_logins_section(self)]  # (saves itself, as it's edited)
         parts["save_device_credentials"] = [
-            toga.Switch(_("Save credentials for devices (by MAC)"),
+            toga.Switch(_("Remember working logins"),
                         value=self.settings.get("save_device_credentials", True),
                         on_change=lambda widget, **kwargs:
                         changes.__setitem__("save_device_credentials", widget.value))]

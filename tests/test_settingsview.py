@@ -336,7 +336,7 @@ class TheDesktopWindow(unittest.TestCase):
                  "Subnets probed per VLAN": "Scanning",
                  "Networks probed through temporary addresses": "Networks", "Restore defaults": "Networks",
                  "Saved logins": "Saved logins", "Add…": "Saved logins", "Edit…": "Saved logins",
-                 "Remove": "Saved logins", "Save credentials for devices (by MAC)": "Saved logins"}
+                 "Remove": "Saved logins", "Remember working logins": "Saved logins"}
         for text, section in where.items():
             found = [name for name, said in pages.items() for line in said if line == text]
             self.assertEqual(found, [section], text)

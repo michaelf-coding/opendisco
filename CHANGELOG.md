@@ -43,6 +43,12 @@ and known issues.
   up in every language, not only Japanese.
 - **Speed**: large networks list, sort and measure latency faster, and the app's log is
   written in batches.
+- **Logins that work are remembered**: a new Settings option, **Remember working logins** (under
+  Saved logins, on unless turned off), replaces each login window's "Remember for this device"
+  switch. Every login that works on a device (the device tools, Open SSH, Scan from a device and
+  the default-login check) is kept for it by MAC, the password in the system's credential store
+  and never in a file, and filled in the next time, Open SSH included. Factory logins are never
+  kept.
 - **Found in review before release**: starting a scan from the Demo network no longer uses the
   demo's saved logins and host keys, or saves the demo's devices as checked; a device is no
   longer taken for Ubiquiti gear because of its mDNS name alone; typing in a Terminal session
