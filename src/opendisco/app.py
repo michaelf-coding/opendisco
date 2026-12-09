@@ -1252,8 +1252,9 @@ class OpenDiscoApp(toga.App):
     def _mode_option_rows(self, mode) -> tuple[list, list]:
         """Desktops: (scan_row_widgets, cred_row_widgets) for the picked mode."""
         name, _description, flags, needs = mode
-        if "--demo" in flags:  # (the demo network is the same whatever is switched on)
-            return [], []
+        if "--demo" in flags:  # the demo network is the same whatever is switched on: on_mode greys these
+            return ([self.aliases, self.discovered] if self.caps["aliases"] else []) + [self.deep], \
+                [self.check_default_login, self.use_credentials, self.saved_login_selection]
         scan_row = [self.aliases, self.discovered] if self.caps["aliases"] and name != "Quick" else []
         if "--listen" not in flags:
             scan_row.append(self.deep)
@@ -1945,7 +1946,14 @@ class OpenDiscoApp(toga.App):
                         target_row.remove(child)
                     if wanted:
                         target_row.add(*wanted)
-            # a mode with no options (Demo network): what it does comes first, not under empty rows
+            # The Demo network shows them all, greyed out, so the row doesn't go empty
+            demo = "--demo" in flags
+            self.deep.enabled = self.check_default_login.enabled = not demo
+            if demo:
+                self.use_credentials.enabled = self.saved_login_selection.enabled = False
+            else:
+                self._credential_options_changed()
+            # a mode with no options: what it does comes first, not under an empty row
             first = self.options_holder if (scan_wanted or cred_wanted) else self.mode_help
             if self.options_area.children[0] is not first:
                 self.options_area.remove(first)
