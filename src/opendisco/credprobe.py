@@ -23,7 +23,7 @@ Hard limits:
 from __future__ import annotations
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import http.client
 import ipaddress
 import json
@@ -98,8 +98,10 @@ _GATEWAY_MODEL_RE = re.compile(r"^(?:USG|UXG|UGW|UDM|UCG|UDR|UNVR|UCK|UX)")
 _FORM_USER_RE = re.compile(r"""name\s*=\s*["']username["']""", re.IGNORECASE)
 _FORM_PASS_RE = re.compile(r"""name\s*=\s*["']password["']""", re.IGNORECASE)
 
-# Default probe known_hosts in the app's own data directory (never ~/.opendisco/known_hosts).
-PROBE_KNOWN_HOSTS = vulns.default_data_dir() / "known_hosts"
+# Host keys the probe learns are filed here, apart from the app's own known_hosts (the user
+# asked to keep them apart, #52): a background scan never pins a key into the file the user's
+# own SSH sessions trust. It holds host keys only, never passwords.
+PROBE_KNOWN_HOSTS = vulns.default_data_dir() / "probe_known_hosts"
 
 
 @dataclass(frozen=True)
@@ -108,11 +110,12 @@ class ProbeResult:
 
     status: str
     user: str = ""
-    password: str = ""
+    password: str = field(default="", repr=False)
     port: int = 0
     proto: str = ""
     is_factory: bool = False
     saved_cred: tuple[str, str, int] | None = None
+    attempts: int = 0  # logins actually sent to the device, over every IP and protocol
 
     def __bool__(self) -> bool:
         return self.status == "hit"
@@ -1288,6 +1291,18 @@ def _record_hit(d, ip: str, port: int, proto: str, user: str, password: str,
 def probe_device(d, factory: bool, extra_logins: list, save: bool,
                  log=None, stop: threading.Event | None = None, recheck: bool = False,
                  known_hosts: Path | str | None = None, via: tuple = (), opts=None) -> ProbeResult:
+    """Check one device; every login pair is sent to it at most once, whatever its IPs and
+    protocols. The result's ``attempts`` counts the pairs sent."""
+    sent: set[tuple[str, str]] = set()
+    res = _probe_device(d, factory, extra_logins, save, log=log, stop=stop, recheck=recheck,
+                        known_hosts=known_hosts, via=via, opts=opts, sent=sent)
+    return replace(res, attempts=len(sent)) if sent else res
+
+
+def _probe_device(d, factory: bool, extra_logins: list, save: bool,
+                  log=None, stop: threading.Event | None = None, recheck: bool = False,
+                  known_hosts: Path | str | None = None, via: tuple = (), opts=None,
+                  sent: set | None = None) -> ProbeResult:
     """Verify factory defaults and/or user-selected saved logins on one Ubiquiti device.
 
     Invariants:
@@ -1317,7 +1332,9 @@ def probe_device(d, factory: bool, extra_logins: list, save: bool,
     if not candidates:
         return ProbeResult("skipped_no_port")
 
-    kh_raw = known_hosts or getattr(opts, "known_hosts", None) or PROBE_KNOWN_HOSTS
+    if sent is None:
+        sent = set()
+    kh_raw = known_hosts or PROBE_KNOWN_HOSTS
     kh_path = Path(kh_raw)
     via_tuple = tuple(via or ())
 
@@ -1359,6 +1376,9 @@ def probe_device(d, factory: bool, extra_logins: list, save: bool,
             for i, (user, password) in enumerate(candidates):
                 if stop and stop.is_set():
                     return ProbeResult("cancelled")
+                if (user, password) in sent:
+                    continue  # already sent to this device on another IP: never twice
+                sent.add((user, password))
                 if log:
                     log(f"  {ip}:{ssh_port}: trying {user} (attempt {i + 1}/{len(candidates)})")
                 login = _make_login(ip, ssh_port, user, password, alias, kh_path, via=via_tuple)
@@ -1379,6 +1399,8 @@ def probe_device(d, factory: bool, extra_logins: list, save: bool,
                             if log:
                                 log(f"  {ip}: attempt with {user} rejected (auth)")
                         elif kind in ("refused", "unreachable", "timeout"):
+                            if kind != "timeout":
+                                sent.discard((user, password))  # never connected: nothing was sent
                             ip_transport_err = True
                             if any(p not in auth_rejected for p in factory_set):
                                 ip_factory_aborted = True
@@ -1443,11 +1465,18 @@ def probe_device(d, factory: bool, extra_logins: list, save: bool,
             if stop and stop.is_set():
                 return ProbeResult("cancelled")
             http_rejected: set[tuple[str, str]] = set()
-            http_res = _probe_http_login(
-                d, ip, candidates,
-                opts=opts, log=log, stop=stop, recheck=recheck,
-                auth_rejected=http_rejected,
-            )
+            # Only factory pairs over the web fallback: the user's own saved logins go over SSH
+            # alone, never over plain HTTP or unverified HTTPS. A pair already sent is not resent.
+            http_pairs = [c for c in candidates if _is_factory_pair(*c) and c not in sent]
+            http_res = None
+            if http_pairs:
+                http_res = _probe_http_login(
+                    d, ip, http_pairs,
+                    opts=opts, log=log, stop=stop, recheck=recheck,
+                    auth_rejected=http_rejected,
+                )
+                if http_res is not None:  # None: no fingerprinted web login, nothing was sent
+                    sent.update(http_pairs)
             if http_res is not None:
                 any_port_found = True
                 if http_res.status == "cancelled":
@@ -1465,7 +1494,7 @@ def probe_device(d, factory: bool, extra_logins: list, save: bool,
                         if http_rejected:
                             auth_rejected.update(http_rejected)
                         elif not auth_rejected:
-                            auth_rejected.update(candidates)
+                            auth_rejected.update(http_pairs)
                         factory_aborted = False
                         break
                 elif http_res.status == "unreachable":
@@ -1546,7 +1575,7 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
     factory = bool(getattr(opts, "check_default_login", False))
     extras = list(getattr(opts, "selected_logins", None) or [])
     save = bool(getattr(opts, "save_device_credentials", True))
-    known_hosts = getattr(opts, "known_hosts", None)
+    known_hosts = None  # the probe keeps its own known_hosts (PROBE_KNOWN_HOSTS), never the app's
     probe_saved = getattr(opts, "probe_saved_logins", None)
 
     base_probed = 0
@@ -1617,11 +1646,15 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
             known_hosts=known_hosts, via=_via_for(d), opts=opts,
         )
         with state_lock:
-            if res.status in ("hit", "rejected"):
-                probed_count += 1
+            # Checked once a login was actually sent, whatever came of it, so a device that
+            # dropped the connection part way is not tried again in the next round or scan
+            # (Recheck credentials does that). One that was never reached stays unchecked.
+            if res.status in ("hit", "rejected") or res.attempts:
                 mac = getattr(d, "mac", None)
                 if mac and core.valid_mac(mac):
                     checked.add(core.norm_mac(mac))
+            if res.status in ("hit", "rejected"):
+                probed_count += 1
                 if stats is not None and isinstance(stats.get("probed_keys"), set):
                     key = getattr(d, "key", None)
                     if key is not None:

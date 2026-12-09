@@ -1486,7 +1486,8 @@ class TestWave4CredprobeRegressions(CredProbeBaseTest):
                 mock.patch.object(credprobe, "_probeable_ip", return_value=True),
             ):
                 hits = credprobe.probe_inventory(inv, opts, on_saved=lambda m, u, p: saved_cb.append((m, u, p)))
-            self.assertEqual(hits, 1)
+            # The user's own saved logins are never sent over the web fallback: SSH only.
+            self.assertEqual(hits, 0)
             self.assertEqual(opts.probe_saved_logins, {})
             self.assertEqual(saved_cb, [])
             self.assertEqual(store.saved_calls, [])
@@ -1772,3 +1773,77 @@ class TestWave4CredprobeRegressions(CredProbeBaseTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
+    """Each login pair reaches a device at most once, over all its IPs and protocols; the user's
+    saved logins never go over the web fallback; the probe keeps its own known_hosts."""
+
+    def test_no_pair_sent_twice_and_saved_logins_ssh_only(self):
+        d = _ubnt_device(ip="10.0.2.1", mac="24:a4:3c:a2:00:01", console=True)
+        d.add_ip("169.254.2.1")
+        sent = []
+
+        def handler(login, cmd, t, s, ct):
+            sent.append(("ssh", login.ip, login.user, login.password))
+            if len(sent) <= 2:
+                raise sshcommon.SSHError("denied", "auth")
+            raise sshcommon.SSHError("dropped", "timeout")  # e.g. fail2ban after two
+
+        def http(d_, ip, candidates, **kw):
+            for user, password in candidates:
+                sent.append(("http", ip, user, password))
+            return credprobe.ProbeResult("unreachable")
+
+        with (
+            mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
+            mock.patch.object(credprobe, "_probe_http_login", side_effect=http),
+            mock.patch.object(credprobe, "has_saved_login", return_value=False),
+        ):
+            res = credprobe.probe_device(d, True, [("admin", "S4vedPass!")], False,
+                                         known_hosts=self.kh_path)
+        pairs = [(u, p) for _, _, u, p in sent]
+        self.assertEqual(len(pairs), len(set(pairs)), sent)
+        self.assertEqual(res.attempts, len(set(pairs)))
+        self.assertNotIn(("http", "admin", "S4vedPass!"), [(k, u, p) for k, _, u, p in sent])
+        for kind, _, user, password in sent:
+            if kind == "http":
+                self.assertTrue(credprobe._is_factory_pair(user, password))
+
+    def test_device_marked_checked_once_a_login_was_sent(self):
+        inv = core.Inventory()
+        d = _ubnt_device(ip="10.0.2.2", mac="24:a4:3c:a2:00:02")
+        inv.devices[d.key] = d
+
+        def handler(login, cmd, t, s, ct):
+            raise sshcommon.SSHError("dropped", "timeout")
+
+        checked = set()
+        opts = SimpleNamespace(check_default_login=True, selected_logins=[], save_device_credentials=False,
+                               probe_saved_logins={}, ssh_ports=[22], https_ports=[443])
+        with (
+            mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
+            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
+        ):
+            credprobe.probe_inventory(inv, opts, checked=checked)
+        self.assertIn("24:a4:3c:a2:00:02", checked)
+
+    def test_probe_ignores_the_apps_known_hosts(self):
+        self.assertNotEqual(credprobe.PROBE_KNOWN_HOSTS.name, "known_hosts")
+        d = _ubnt_device(ip="10.0.2.3", mac="24:a4:3c:a2:00:03")
+        app_kh = self.tmp_dir / "app" / "known_hosts"
+        probe_kh = self.tmp_dir / "probe" / "probe_known_hosts"
+        used = []
+
+        def handler(login, cmd, t, s, ct):
+            used.append(Path(login.known_hosts))
+            raise sshcommon.SSHError("denied", "auth")
+
+        with (
+            mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
+            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
+            mock.patch.object(credprobe, "PROBE_KNOWN_HOSTS", probe_kh),
+        ):
+            credprobe.probe_device(d, True, [], False, opts=SimpleNamespace(known_hosts=app_kh))
+        self.assertTrue(used)
+        self.assertTrue(all(p == probe_kh for p in used), used)
