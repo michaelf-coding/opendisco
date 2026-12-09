@@ -469,6 +469,7 @@ class OpenDiscoApp(toga.App):
         elif not mobile:  # SSH and ping sessions to devices
             from opendisco import terminal
             self.term = terminal.TerminalPane(toga, Pack, dark=self.dark)  # light or dark with the app
+            self.term.on_login_failed = self._ssh_login_failed
             lower.append((_("Terminal"), self.term.box))
         if not phone_ui:
             lower.append((_("On the wire"), self.wire))
@@ -1895,7 +1896,7 @@ class OpenDiscoApp(toga.App):
         answer, done = {}, threading.Event()
 
         def show():
-            box = toga.PasswordInput(style=Pack(flex=1))
+            box = util.no_password_autofill(toga.PasswordInput(style=Pack(flex=1)))
 
             def finish(value):
                 if done.is_set():
@@ -2942,7 +2943,9 @@ class OpenDiscoApp(toga.App):
         self._show_tab(_("Terminal"))
         self.term.show(session)
 
-    async def _open_ssh(self, d):
+    async def _open_ssh(self, d, problem: str = ""):
+        """Open SSH: the login window checks the login first, and only one that works gets a
+        session in the Terminal tab. problem: why the last one stopped working (the window says so)."""
         from opendisco import devicegui, devicetools, terminal
         session = self.term.find(d.key, "ssh")
         if session:  # already logged in: just show it
@@ -2951,14 +2954,14 @@ class OpenDiscoApp(toga.App):
         if not devicegui.ssh_here():
             self.status.text = _("Open SSH… needs an ssh client on this computer (OpenSSH's).")
             return
-        login = await self._ssh_login(d)
+        login = await self._ssh_login(d, problem)
         if not login:
             return
-        user, password, port, already_kept = login
+        user, password, port = login
         self.settings["ssh_user"] = user
+        if password:
+            await devicegui.remember_login(self, d.mac, user, password, port)
         self._save_settings()
-        if password and not already_kept and d.mac and devicegui.remembers_logins(self):
-            asyncio.create_task(self._remember_ssh_login(d, user, password, port))
         alias = terminal.host_key_alias(d.mac, d.ip)
         who = f"{user}@" if user else ""
         title = tr("{ip}  SSH {user}port {port}", ip=d.ip, user=who, port=port) + (
@@ -2974,10 +2977,21 @@ class OpenDiscoApp(toga.App):
             return
         self._show_terminal(self.term.open(d.key, "ssh", title, argv, password))
 
-    async def _ssh_login(self, d):
-        """Ask for the username and password (and confirm the port); None when cancelled. Gives
-        (user, password, port, already_kept)."""
-        from opendisco import credstore, devicegui, devicetools
+    def _ssh_login_failed(self, session):
+        """A Terminal session's login stopped working (ssh asked for the password again): it's
+        closed, and the login window opens again saying so, to try another username or password."""
+        self.term.close(session)
+        d = next((x for x in (self.result.devices if self.result else ()) if x.key == session.device_key), None)
+        if d is None:
+            self.status.text = _("Login failed.")
+            return
+        asyncio.create_task(self._open_ssh(d, _("Login failed: the device didn't take the password.")))
+
+    async def _ssh_login(self, d, problem_text: str = ""):
+        """Ask for the username and password (and confirm the port), then log in once to check
+        them, as the device tools do: a login that doesn't work says why here, to try again. Gives
+        (user, password, port); None when cancelled."""
+        from opendisco import credstore, devicegui, devicetools, terminal
         own = devicetools.OWN_SSH
         answer = self.loop.create_future()
         said = d.said_ports("ssh")
@@ -2996,34 +3010,52 @@ class OpenDiscoApp(toga.App):
         known_user, known_password, chosen = await devicegui.login_to_fill(self, d)
         kept = devicegui._remembered(self, d) if chosen is None else None
         user = toga.TextInput(value=known_user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
-        password = toga.PasswordInput(value=known_password,
-                                      placeholder=_("empty: type it in the terminal, or use an SSH key"),
-                                      style=Pack(flex=1))
+        password = util.no_password_autofill(toga.PasswordInput(value=known_password,
+                                                                placeholder=_("empty: use an SSH key"),
+                                                                style=Pack(flex=1)))
         picker = devicegui.saved_login_picker(self, user, password, chosen)
         port = toga.TextInput(value=str((kept or {}).get("port") or d.port("ssh")), style=Pack(width=80))
-        problem = toga.Label("", style=Pack(flex=1))
+        problem = devicegui._status(devicegui._fill(problem_text, 44))
+        connect = toga.Button(_("Connect"), on_press=lambda w: finish(True))
+
+        async def check(user_val, password_val, port_val):
+            """Log in and out once; the window closes only on a login that works."""
+            login = devicegui.sshrun.Login(d.ip, port_val, user_val, password_val,
+                                             terminal.host_key_alias(d.mac, d.ip), self.known_hosts)
+            problem.text = tr("Logging in to {where}…", where=login.where)
+            connect.enabled = False
+            try:
+                await devicegui._work(devicegui.sshrun.check_login, login)
+            except devicegui.sshrun.SSHError as e:
+                if not answer.done():
+                    problem.text = devicegui._fill(tr("Login failed: {reason}", reason=e), 44)
+                    connect.enabled = True
+                return
+            if answer.done():  # (cancelled meanwhile)
+                return
+            answer.set_result((user_val, password_val, port_val))
+            if picker:
+                picker.close()
+            window.close()
 
         def finish(ok):
-            if answer.done():
+            if answer.done() or (ok and not connect.enabled):  # (a check is under way)
                 return
             if ok:
                 user_val = user.value.strip()
                 if user_val and not sshcommon.valid_user(user_val):
-                    problem.text = _("A username can't have spaces, quotes or line breaks.")
+                    problem.text = devicegui._fill(_("A username can't have spaces, quotes or line breaks."), 44)
                     return
                 text = port.value.strip()
                 if not text.isdigit() or not 0 < int(text) < 65536:
-                    problem.text = _("The port is a number from 1 to 65535.")
+                    problem.text = devicegui._fill(_("The port is a number from 1 to 65535."), 44)
                     return
                 if picker and picker.busy():
-                    problem.text = _("Wait a moment: the saved login is still being filled in.")
+                    problem.text = devicegui._fill(_("Wait a moment: the saved login is still being filled in."), 44)
                     return
-                # (already kept: the device's own remembered login, unchanged, so nothing to save)
-                answer.set_result((user_val, password.value, int(text),
-                                   bool(kept) and (user_val, password.value, int(text))
-                                   == (known_user, known_password, int(kept.get("port") or 0))))
-            else:
-                answer.set_result(None)
+                asyncio.create_task(check(user_val, password.value, int(text)))
+                return
+            answer.set_result(None)
             if picker:
                 picker.close()
             window.close()
@@ -3038,7 +3070,7 @@ class OpenDiscoApp(toga.App):
         password.on_confirm = lambda widget: finish(True)
         user.on_confirm = lambda widget: password.focus()
         label = Pack(width=80)
-        size = (520, 290 if picker else 250)
+        size = (520, 320 if picker else 280)
         window = toga.Window(title=tr("SSH to {ip}", ip=d.ip), on_close=closing,
                              **self._window_frame(size, resizable=False))
         window.content = self._fit_content(size, [
@@ -3050,7 +3082,7 @@ class OpenDiscoApp(toga.App):
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
                      children=[toga.Label(_("Password"), style=label), password]),
             toga.Box(style=Pack(direction=ROW, align_items="center", gap=8),
-                     children=[toga.Label(_("Port"), style=label), port, problem]),
+                     children=[toga.Label(_("Port"), style=label), port]),
             toga.Label(self._wrap(i18n.sentences(
                 _("The password goes only to the device.") if own else _("The password goes only to ssh."),
                 tr("Remembered logins are kept in {store}, never in a file.", store=credstore.store_name()))
@@ -3059,10 +3091,10 @@ class OpenDiscoApp(toga.App):
                   "connection drops. It isn't stored.") if own
                 else _("The password goes only to ssh, and is kept in memory to log in again if the "
                        "connection drops. It isn't stored."))),
-            toga.Box(style=Pack(direction=ROW, gap=8), children=[
-                toga.Box(style=Pack(flex=1)),
+            toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
+                problem,
                 toga.Button(_("Cancel"), on_press=lambda w: finish(False)),
-                toga.Button(_("Connect"), on_press=lambda w: finish(True))])])
+                connect])])
         self._show_over_main(window)
         (password if user.value else user).focus()
         cancel_cb = lambda: finish(False)  # noqa: E731
@@ -3071,22 +3103,6 @@ class OpenDiscoApp(toga.App):
             return await answer
         finally:
             self.unregister_dialog_cancel(cancel_cb)
-
-    async def _remember_ssh_login(self, d, user: str, password: str, port: int):
-        """Open SSH typed a login that isn't kept yet: check it once on its own (the terminal can't
-        say whether it worked) and, when it does, keep it for the device like the device tools do."""
-        from opendisco import devicegui, devicetools, terminal
-        try:
-            login = devicetools.sshrun.Login(d.ip, port, user, password, terminal.host_key_alias(d.mac, d.ip),
-                                             self.known_hosts)
-            await devicegui._work(devicetools.sshrun.check_login, login)
-        except Exception:  # (a wrong password, or it went away: nothing is kept)
-            return
-        try:
-            if await devicegui.remember_login(self, d.mac, user, password, port):
-                self._save_settings()
-        except Exception:
-            self._append_log(traceback.format_exc(), False)
 
     def _open_ping(self, d):
         from opendisco import terminal

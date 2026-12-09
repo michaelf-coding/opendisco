@@ -219,6 +219,9 @@ class Session:
         self.out, self.lock = deque(), threading.Lock()
         self.alive = False
         self.key_changed = False
+        # ssh asked again for the device's password, which didn't work: the session ends, and the
+        # pane's on_login_failed opens the login window again (not a prompt in the terminal)
+        self.login_failed = False
         self.proc = self.fd = None
         self.start()
 
@@ -264,8 +267,11 @@ class Session:
         self._emit(self._ended(code))
 
     def _watch(self, data: bytes) -> None:
-        """Type the password when ssh asks for it, once per connection: if it asks again, the
-        password was wrong, and the prompt is left to answer by hand. Only until someone types:
+        """Type the password when ssh asks for it, once per connection: if it asks again (or asks
+        for one there is none of), the login didn't work, and the session ends with login_failed
+        rather than leave the prompt to answer by hand: the login window asks, where another
+        username can be typed too. (Through other devices, where each asks for its own, the prompt
+        is left to answer by hand.) Only until someone types:
         ssh asks before anything can be typed, so a prompt after that is another program's (sudo,
         su, an ssh from the device to somewhere else) once ssh got in with a key instead, and the
         device's password isn't that one's to have."""
@@ -274,12 +280,19 @@ class Session:
             self.key_changed = True
         self.tail = seen[-300:]
         shown = plain(self.tail)
-        if self.password and not self.hands_on and PASSWORD_PROMPT.search(shown):
+        if self.hands_on or not PASSWORD_PROMPT.search(shown):
+            return
+        if self.password:
             who, password = prompt_password(self.password, shown)
             if password and may_type(self.password, who, self.typed, 1):
                 self.typed[who] = 1
                 self.tail = b""
                 self.write((password + "\r").encode())
+                return
+        if not isinstance(self.password, dict) and self.kind == "ssh" and not self.login_failed:
+            self.login_failed = True
+            self.tail = b""
+            self.close()
 
     def _ended(self, code) -> bytes:
         if self.kind == "ping":
@@ -401,7 +414,12 @@ class OwnSession(Session):
             self._emit(self._ended(0))
 
     async def _ask(self, prompt: str):
-        """A password typed in the terminal, not shown, as ssh asks for one; None if it's closed."""
+        """A password typed in the terminal, not shown, as ssh asks for one; None if it's closed.
+        For a device's own SSH session, none: the login didn't work, so the session ends with
+        login_failed and the login window asks again (as Session does)."""
+        if self.kind == "ssh" and not isinstance(self.password, dict):
+            self.login_failed = True
+            return None
         future = asyncio.get_running_loop().create_future()
         self.asking = (bytearray(), future, asyncio.get_running_loop())
         self._emit(prompt.encode("utf-8"))
@@ -549,6 +567,7 @@ class TerminalPane(webpane.Bridge):
         self.count = 0
         self._bridge()  # ready, calls (JavaScript to run once the page is ready), pumping
         self.on_close = on_close
+        self.on_login_failed = None  # (session): a session whose login stopped working, which it closes
         self.dark = dark  # the page's look: dark as a terminal usually is, or light with the app (set_theme)
         self.device = None  # the device show_device last showed for
         self._pump_wake = False
@@ -688,6 +707,13 @@ class TerminalPane(webpane.Bridge):
                         batch[sid] = base64.b64encode(data).decode()
                 if batch:
                     self.view.evaluate_javascript(f"write({json.dumps(batch)})")
+                failed = [s for s in self.sessions.values()
+                          if getattr(s, "login_failed", False) and not getattr(s, "alive", True)]
+                for session in failed:
+                    if self.on_login_failed:
+                        self.on_login_failed(session)  # (it closes the session)
+                    else:
+                        self.close(session)
                 alive = any(getattr(s, "alive", True) for s in self.sessions.values())
                 woke = getattr(self, "_pump_wake", False)
                 if woke:

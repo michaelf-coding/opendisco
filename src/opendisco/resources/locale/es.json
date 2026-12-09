@@ -156,7 +156,6 @@
  "Export {device}": "Exportar {device}",
  "; a deep check found no SSH answering.": "; una comprobación a fondo no encontró ningún SSH que responda.",
  "e.g. ubnt or admin": "p. ej., ubnt o admin",
- "empty: type it in the terminal, or use an SSH key": "vacía: escribirla en la terminal o usar una clave SSH",
  "SSH to {ip}": "SSH a {ip}",
  "Rescan of {ip} failed: {error}": "Falló el nuevo escaneo de {ip}: {error}",
  "Rescanned {ip}: answered discovery; {ports}.": "Se volvió a escanear {ip}: respondió al descubrimiento; {ports}.",
@@ -1714,5 +1713,9 @@
  "Default-login check ran, but no Ubiquiti device could be probed; no device reported factory defaults in discovery.": "Se ejecutó la comprobación de inicio de sesión de fábrica, pero no se pudo sondear ningún dispositivo Ubiquiti; ningún dispositivo indicó valores de fábrica en el descubrimiento.",
  "the release's SHA256SUMS isn't for OpenDisco {version}, so nothing was installed": "el SHA256SUMS de la versión no corresponde a OpenDisco {version}, así que no se instaló nada",
  "Remember working logins": "Recordar los inicios de sesión que funcionan",
- "The password goes only to ssh.": "La contraseña solo se pasa a ssh."
+ "The password goes only to ssh.": "La contraseña solo se pasa a ssh.",
+ "Login failed.": "Error al iniciar sesión.",
+ "Login failed: the device didn't take the password.": "Error al iniciar sesión: el dispositivo no aceptó la contraseña.",
+ "empty: use an SSH key": "vacía: usar una clave SSH",
+ "Login failed: {reason}": "Error al iniciar sesión: {reason}"
 }

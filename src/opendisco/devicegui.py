@@ -588,8 +588,8 @@ async def _saved_login_window(app, entry: dict | None) -> str:
     user_box = toga.TextInput(value=entry["user"] if entry else "", placeholder=_("e.g. ubnt or admin"),
                               style=Pack(flex=1))
     hint = _("unchanged") if entry else ""
-    first = toga.PasswordInput(placeholder=hint, style=Pack(flex=1))
-    second = toga.PasswordInput(placeholder=hint, style=Pack(flex=1))
+    first = util.no_password_autofill(toga.PasswordInput(placeholder=hint, style=Pack(flex=1)))
+    second = util.no_password_autofill(toga.PasswordInput(placeholder=hint, style=Pack(flex=1)))
     default = toga.Switch(_("Use as the default for every login"),
                           value=savedlogins.is_default(app.settings, entry) if entry
                           else not savedlogins.entries(app.settings))
@@ -746,7 +746,7 @@ async def warn_factory_login(app, d, login) -> None:
 async def _login_window(app, d, purpose, user, password, port, problem, chosen=None):
     answer = app.loop.create_future()
     user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
-    password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
+    password_box = util.no_password_autofill(toga.PasswordInput(value=password, style=Pack(flex=1)))
     picker = saved_login_picker(app, user_box, password_box, chosen)
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
     trouble = _status(_fill(problem, 46))  # the footer's status line: what was wrong with the last try
@@ -1635,8 +1635,8 @@ async def login_flow(app, d):
 async def _new_login_window(app, d, login, text):
     answer = app.loop.create_future()
     user_box = toga.TextInput(value=login.user, style=Pack(flex=1))
-    first = toga.PasswordInput(style=Pack(flex=1))
-    second = toga.PasswordInput(style=Pack(flex=1))
+    first = util.no_password_autofill(toga.PasswordInput(style=Pack(flex=1)))
+    second = util.no_password_autofill(toga.PasswordInput(style=Pack(flex=1)))
     trouble = _status()  # the footer's status line: what's wrong with what was typed
 
     def finish(ok):
@@ -2438,7 +2438,7 @@ async def _address_window(app, ip, port, user, password, problem, chosen=None):
     ip_box = toga.TextInput(value=ip, placeholder=_("e.g. 10.20.0.1"), style=Pack(flex=1))
     port_box = toga.TextInput(value=str(port), style=Pack(width=80))
     user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
-    password_box = toga.PasswordInput(value=password, style=Pack(flex=1))
+    password_box = util.no_password_autofill(toga.PasswordInput(value=password, style=Pack(flex=1)))
     picker = saved_login_picker(app, user_box, password_box, chosen)
     trouble = _status(_fill(problem, 46))  # the footer's status line
 
