@@ -384,3 +384,26 @@ class TestWave4CoreRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReviewFixes201(unittest.TestCase):
+    def test_mdns_name_alone_does_not_make_a_device_ubiquiti(self):
+        from opendisco import core
+        d = core.Device(key="b8:27:eb:00:00:01", mac="b8:27:eb:00:00:01", ips=["192.0.2.50"])
+        d.mdns = {"hostnames": ["unifi.local"], "services": ["_ssh._tcp"], "instances": ["unifi"]}
+        self.assertNotEqual(d.vendor, "Ubiquiti")
+
+    def test_save_device_credentials_flags_without_boolean_optional_action(self):
+        import argparse
+        from unittest import mock
+        from opendisco import core
+        with mock.patch.object(argparse, "BooleanOptionalAction", None, create=True):
+            self.assertFalse(core.parse_args(["--no-save-device-credentials"]).save_device_credentials)
+            self.assertTrue(core.parse_args([]).save_device_credentials)
+            self.assertTrue(core.parse_args(["--save-device-credentials"]).save_device_credentials)
+
+    def test_sentinel_strip_keeps_output_run_onto_its_line(self):
+        from opendisco import sshrun
+        s = "__OD_X__"
+        self.assertEqual(sshrun._strip_sentinel("user@host's password: " + s + "\n/tmp/od.1\n", s), "/tmp/od.1\n")
+        self.assertEqual(sshrun._strip_sentinel(s + "/tmp/od.1\nmore\n", s), "/tmp/od.1\nmore\n")

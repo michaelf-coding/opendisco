@@ -364,13 +364,8 @@ class Device:
             return ssdp_vendor
         if ssdp_text and UBNT_HINT.search(ssdp_text):
             return "Ubiquiti"
-        mdns_text = " ".join(list(self.mdns.get("hostnames", ())) + list(self.mdns.get("services", ()))
-                             + list(self.mdns.get("instances", ())))
-        mdns_vendor = vendor_from_text(mdns_text)
-        if mdns_vendor:
-            return mdns_vendor
-        if mdns_text and UBNT_HINT.search(mdns_text):
-            return "Ubiquiti"
+        # Not from mDNS names: anyone can call their host "unifi" (a self-hosted controller on a
+        # Raspberry Pi), and the vendor decides the default-login check and the recovery hints.
         code = self.model_code
         if code and (
             (code.strip().lower() not in _GENERIC_MODEL_CODES and models.product_name(code))
@@ -5553,9 +5548,14 @@ def parse_args(argv=None):
                         "root/ubnt, root/ui by device family) over SSH with HTTPS/HTTP web UI fallback, "
                         "plus up to two selected saved logins when given, stopping on first success. "
                         "Factory logins are flagged FACTORY-LOGIN and are never saved to the credential store.")
-    g.add_argument("--save-device-credentials", action=argparse.BooleanOptionalAction, default=True,
+    # Two flags rather than argparse.BooleanOptionalAction, which needs Python 3.9 (the command
+    # line still runs on 3.8).
+    g.add_argument("--save-device-credentials", dest="save_device_credentials", action="store_true",
+                   default=True,
                    help="when a probed non-factory login succeeds, save it against the device MAC "
                         "(default: on when --check-default-login is used)")
+    g.add_argument("--no-save-device-credentials", dest="save_device_credentials", action="store_false",
+                   help="don't save logins the default-login check finds")
     g.add_argument("--all-ports", action="store_true",
                    help="check every TCP port on the TARGET addresses given and name what answers on each "
                         "(SSH, HTTPS, HTTP...), the way a port scanner would; about 20-60s a device. Intrusion "

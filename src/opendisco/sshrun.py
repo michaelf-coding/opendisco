@@ -191,7 +191,9 @@ def _make_disarm_sentinel() -> str:
 def _strip_sentinel(text: str, sentinel: str) -> str:
     if not sentinel or sentinel not in text:
         return text
-    return re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}[^\n]*\n?", "", text, count=1)
+    # Up to the marker and its line end only: on Windows the console can run the first real
+    # line of output onto the marker's line, and that line has to stay.
+    return re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}\r?\n?", "", text, count=1)
 
 
 def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None,

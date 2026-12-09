@@ -2091,6 +2091,11 @@ class OpenDiscoApp(toga.App):
             except SystemExit as e:
                 await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
                 return
+            # The demo ends first (nothing after parse_args can call the scan off): while it's open,
+            # known_hosts, the checked set and the saved logins are its own, not the real ones.
+            if self.demo is not None:
+                self.demo.end()
+                self.demo = None
             opts.selected_login_entries = self._selected_saved_login_entries()
             opts.selected_logins = []  # resolved on the worker thread to avoid blocking UI on keyring unlock
             opts.save_device_credentials = False if self.caps["mobile"] else self.settings.get("save_device_credentials", True)
@@ -2098,9 +2103,6 @@ class OpenDiscoApp(toga.App):
             opts.cred_checked = set(self._cred_checked)  # snapshot: mutated only on worker, merged in _finished
             opts.probe_saved_logins = {}
             opts.recheck_targets = None
-            if self.demo is not None:  # only now, when nothing can call the scan off: the demo's devices go
-                self.demo.end()
-                self.demo = None
         finally:
             self.starting = False
         self.running, self.result, self.live_inv = True, None, None
@@ -2348,6 +2350,8 @@ class OpenDiscoApp(toga.App):
                 logins = self.settings.setdefault("device_logins", {})
                 for mac, info in saved_logins.items():
                     logins[mac] = dict(info)
+            if checked or (isinstance(saved_logins, dict) and saved_logins):
+                self._persist_cred_checked()  # a stopped or failed scan's checks count too
         if error:
             self.recheck_button.enabled = bool(self.result and self.result.devices)
             self.status.text = error.removeprefix("error: ")
@@ -2467,8 +2471,11 @@ class OpenDiscoApp(toga.App):
             from opendisco import devicegui
             busy = bool(devicegui.busy_snapshot())
         active_term = bool(self.term and any(getattr(s, "alive", False) for s in self.term.sessions.values()))
-        if self.running or self.rescanning or self.finding or busy or active_term:
+        now_busy = bool(self.running or self.rescanning or self.finding or busy or active_term)
+        # Once more on the tick after it all went quiet (a closed terminal session tells no one).
+        if now_busy or getattr(self, "_tick_busy", True):
             self._refresh_device(settled=True)
+        self._tick_busy = now_busy
 
     def _page_said(self, kind, name, key):
         """A click on the device page: one of the menu's actions, done as the menu does it, or a

@@ -699,8 +699,9 @@ class TerminalPane(webpane.Bridge):
                     idle_ticks = 60
                     delay = 0.5
                 else:
+                    # A live session's keystrokes and output only move on this loop: it stays quick.
                     idle_ticks += 1
-                    delay = 0.03 if idle_ticks < 33 else (0.15 if idle_ticks < 60 else 0.5)
+                    delay = 0.03
                 await asyncio.sleep(delay)
         finally:
             self.pumping = False
