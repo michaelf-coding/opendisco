@@ -134,6 +134,27 @@ def _level(level: str) -> str:
     return level if i18n.language == i18n.ENGLISH else _(LEVELS.get(level, level))
 
 
+def _whole_points(app):
+    """macOS: text can measure in half points ("Deep checks" in English, much of Japanese), and
+    Toga's layout drops the half, so a switch or a button lost its last characters to "…". Their
+    widths are rounded up to whole points, in every language. (Not under Toga's dummy backend,
+    which the tests run the app on, on a Mac too.)"""
+    if core.platform_name() != "macos" or not type(app._impl).__module__.startswith("toga_cocoa"):
+        return
+    from toga_cocoa.widgets import button, switch
+    for widget in (button.Button, switch.Switch):
+        if getattr(widget.rehint, "whole_points", False):
+            continue
+
+        def whole(self, rehint=widget.rehint):
+            rehint(self)
+            width = self.interface.intrinsic.width
+            self.interface.intrinsic.width = at_least(math.ceil(getattr(width, "value", width)))
+
+        whole.whole_points = True
+        widget.rehint = whole
+
+
 def _translate_toga(app):
     """Toga's standard commands and menus (made before startup, built into menus after it) and its
     dialogs' buttons, in the app's language. Windows and GTK label a dialog's buttons in the
@@ -161,16 +182,6 @@ def _translate_toga(app):
                 self.native.addButtonWithTitle(_("OK"))
 
         dialogs.NSAlertDialog.__init__ = labelled
-        # Japanese text measures in half points, and Toga's layout drops the half: a switch or a
-        # button lost its last characters to "…". Whole points, rounded up.
-        from toga_cocoa.widgets import button, switch
-        for widget in (button.Button, switch.Switch):
-            def whole(self, rehint=widget.rehint):
-                rehint(self)
-                width = self.interface.intrinsic.width
-                self.interface.intrinsic.width = at_least(math.ceil(getattr(width, "value", width)))
-
-            widget.rehint = whole
     elif platform == "ios":
         from toga_iOS import dialogs
         for name in ("add_null_response_button", "add_true_response_button", "add_false_response_button"):
@@ -335,6 +346,7 @@ class OpenDiscoApp(toga.App):
         self.settings = self._load_settings()
         # Settings' language, else the system's: set once, before any window or menu has text
         i18n.set_language(i18n.choose(self.settings.get(i18n.SETTING)))
+        _whole_points(self)
         _translate_toga(self)
         self.hidden = self.settings.setdefault("hidden", {})  # device key (its MAC) -> what it was
         # Sanitize factory_logins on load so only valid Ubiquiti factory pairs under valid MACs are kept (#59)

@@ -38,6 +38,9 @@ and known issues.
 - **Phones**: closing an SSH session no longer hangs; Full Export on Android no longer freezes
   the app and the Export page scrolls; a very long line in the console no longer crashes it;
   the red buttons keep their colour in Spanish, Portuguese and Japanese.
+- **On a Mac, "Deep checks" shows in full** in the options row, in English too. Text that
+  measures in half points lost its last letters to "…"; switch and button widths are now rounded
+  up in every language, not only Japanese.
 - **Speed**: large networks list, sort and measure latency faster, and the app's log is
   written in batches.
 - **Found in review before release**: starting a scan from the Demo network no longer uses the
