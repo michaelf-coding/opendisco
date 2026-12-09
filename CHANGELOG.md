@@ -40,6 +40,11 @@ and known issues.
   the red buttons keep their colour in Spanish, Portuguese and Japanese.
 - **Speed**: large networks list, sort and measure latency faster, and the app's log is
   written in batches.
+- **Found in review before release**: starting a scan from the Demo network no longer uses the
+  demo's saved logins and host keys, or saves the demo's devices as checked; a device is no
+  longer taken for Ubiquiti gear because of its mDNS name alone; typing in a Terminal session
+  is no longer late after a pause; the command line runs on Python 3.8 again; a stopped scan
+  remembers which devices it checked.
 
 - **Default-login check, hardened**: a scan tries Ubiquiti's family factory login pairs
   (`ubnt / ubnt`, `ui / ui`, `root / ubnt`, `root / ui`) plus any selected saved login, probes
