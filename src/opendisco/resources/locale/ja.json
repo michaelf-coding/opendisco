@@ -1719,8 +1719,6 @@
  "{minutes} minute(s)": "{minutes}分",
  "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device}は直近{window}で{count}回ログインを拒否しました。保護のため、{wait}の間このデバイスへのログインは試行しません。",
  "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "直近{window}でデバイスが{count}回ログインを拒否しました。保護のため、{wait}の間ログインは試行しません。",
- "its default gateway {ip} is there": "デフォルトゲートウェイ{ip}がそこにあります",
- "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。",
  "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: パブリックサブネットは、ネットワークに自分のものとして登録されている場合にのみスイープされます。プライベート (10.x、172.16-31.x、192.168.x) と共有 (100.64-127.x) のサブネットは登録不要です。",
  "Its config backups leave out passwords, password hashes and Wi-Fi keys (Config backups saves them whole). It still maps the network: keep it private.": "設定バックアップからはパスワード、パスワードハッシュ、Wi-Fi キーが除かれています（設定バックアップではそのまま保存されます）。それでもネットワークの構成がわかるため、非公開にしてください。",
  "Activity log: the logins the app tried and the changes it made": "アクティビティログ: アプリが試したログインと行った変更",

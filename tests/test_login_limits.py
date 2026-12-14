@@ -1,5 +1,5 @@
-"""Login-failure limits (sshcommon.LIMITS), the config-apply polling order, the temporary-address
-networks of Tunnel mode, and the default-login check's address scope. Made-up addresses only."""
+"""Login-failure limits (sshcommon.LIMITS), the config-apply polling order, the default-login
+check's address scope and the public networks a scan needs listed. Made-up addresses only."""
 import os
 import shutil
 import sys
@@ -10,12 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from opendisco import core, credprobe, devicetools, records, sshcommon, tunnel  # noqa: E402
+from opendisco import core, credprobe, devicetools, records, sshcommon  # noqa: E402
 from opendisco.sshcommon import Login, Result, SSHError  # noqa: E402
-
-STATE = ("@@addr\n1: lo    inet 127.0.0.1/8 scope host lo\n5: br0    inet 192.0.2.20/24 brd 192.0.2.255 scope "
-         "global br0\n@@client\n198.51.100.99 50122 192.0.2.20 22\n@@route\n"
-         "default via 192.0.2.1 dev br0\n192.0.2.0/24 dev br0 scope link\n")
 
 
 class Limits(unittest.TestCase):
@@ -137,38 +133,6 @@ class ConfirmOrder(unittest.TestCase):
             state, code, _said, _dropped = devicetools._confirm([old, new], "abc", 60, None, lambda m: None)
         self.assertEqual((state, code), ("done", 0))
         self.assertEqual(used, ["old-secret"] * 3)  # the new password was never sent while the old one worked
-
-
-class TemporaryAddresses(unittest.TestCase):
-    def login(self):
-        return Login("203.0.113.10", 2222, "admin", "secret", "203.0.113.10-2222", Path("/nonexistent/kh"))
-
-    def test_only_private_networks_get_one(self):
-        state = tunnel.parse_state(STATE)
-        with mock.patch.object(tunnel.sshrun, "run") as run, self.assertRaises(tunnel.TunnelError):
-            tunnel.add_alias(self.login(), state, "198.51.100.5", "o1")
-        run.assert_not_called()
-
-    def test_never_the_subnet_of_its_default_gateway(self):
-        state = tunnel.parse_state(STATE.replace("default via 192.0.2.1", "default via 10.9.8.1"))
-        self.assertEqual(state.gateways, ["10.9.8.1"])
-        with mock.patch.object(tunnel.sshrun, "run") as run, self.assertRaises(tunnel.TunnelError):
-            tunnel.add_alias(self.login(), state, "10.9.8.20", "o1")
-        run.assert_not_called()
-
-    def test_an_alias_interface_it_has_is_never_replaced_nor_taken_down(self):
-        with mock.patch.object(tunnel.sshrun, "run", return_value=Result(0, "ifconfig 192.168.50.250\n", "")) as run:
-            alias = tunnel.add_alias(self.login(), tunnel.parse_state(STATE), "192.168.50.20", "o1")
-        command = run.call_args[0][1]
-        self.assertLess(command.index('! ifconfig br0:o1 2>/dev/null | grep -q "inet "'),
-                        command.index("ifconfig br0:o1 $A netmask"))
-        self.assertIn('grep -qE "inet (addr:)?(192\\.168\\.50\\.250) "', alias.remove_command())
-        removal = tunnel.remove_alias_command("br0")
-        self.assertIn("then ifconfig br0:od down", removal)
-        self.assertIn("192\\.168\\.1\\.249", removal)
-        p = tunnel.plan(tunnel.parse_addresses("5: br0    inet 10.0.0.2/24 brd 10.0.0.255 scope global br0"))
-        look = tunnel.tunnel_command(p, "/tmp/x")
-        self.assertIn('! ifconfig br0:od 2>/dev/null | grep -q "inet " && ifconfig br0:od', look)
 
 
 class CheckScope(unittest.TestCase):

@@ -1370,7 +1370,7 @@ a packet for decoding.
 
 OpenDisco is for technicians working on network equipment they administer: finding it,
 diagnosing it, updating it and securing it. These limits are part of the app, not settings, and
-apply to the app, the command line and Tunnel mode alike:
+apply to the app and the command line alike:
 
 - **Rejected logins.** After a device rejects 3 logins in 15 minutes, OpenDisco doesn't try
   another login on it until the 15 minutes have passed, and after 10 rejected logins across all
@@ -1397,10 +1397,6 @@ apply to the app, the command line and Tunnel mode alike:
   includes it.
 - **The Full Export** leaves the secrets out of its config backups (passwords and their hashes,
   Wi-Fi and RADIUS keys, SNMP communities). Export > Config backups saves them whole.
-- **Tunnel mode** works only through a Ubiquiti jump device. It adds temporary addresses on the
-  jump device only in private or shared networks, never in the subnet of its default gateway,
-  and removes them when the connection closes. The command line asks for the Tunnel password at
-  a terminal; it isn't read from the environment.
 - **The Terms of Use** (section 7) prohibit removing or bypassing these safeguards to use
   OpenDisco on networks or equipment you aren't authorized to manage.
 
