@@ -376,6 +376,42 @@ def all_backups() -> list:
     return [(mac, paths) for mac, paths in found if paths]
 
 
+# What a config backup's secrets look like, removed from the Full Export's copies (redact_config).
+# airOS and airFiber system.cfg: key=value lines, a secret when a part of the key between dots
+# names one (users.1.password, aaa.1.wpa.psk, aaa.1.radius.auth.1.secret, snmp.community...).
+_CFG_SECRET_PART = re.compile(r"(?i)^(?:.*pass(?:wd|word|phrase)?.*|psk\d*|.*secret.*|community|key\d*|wep_?key\d*"
+                              r"|.*private.*|.*_key|auth_key|pin)$")
+# EdgeOS config.boot: "name value" lines whose name is a secret's (the value can be quoted, or
+# open a node: "community public {")
+_BOOT_SECRET = re.compile(r"(?i)^(\s*(?:encrypted-password|plaintext-password|password|pre-shared-secret|secret"
+                          r"|shared-secret|community|passphrase|md5-key|authentication-key|key|private-key)\s+)"
+                          r"(\"(?:[^\"\\]|\\.)*\"|\S+)(\s*\{?\s*)$")
+REDACTED = "REMOVED"
+
+
+def redact_config(text: str) -> tuple:
+    """A config backup without its secrets (passwords and their hashes, Wi-Fi and RADIUS keys,
+    SNMP communities, private keys): each value replaced by REDACTED. Returns (text, how many)."""
+    out, count = [], 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        end = line[len(body):]
+        key, eq, value = body.partition("=")
+        secret = eq and value and " " not in key.strip() and value.strip() not in ("enabled", "disabled")
+        if secret and any(_CFG_SECRET_PART.match(part) for part in key.strip().split(".")):
+            out.append(f"{key}={REDACTED}{end}")
+            count += 1
+            continue
+        m = _BOOT_SECRET.match(body)
+        if m and not eq:
+            value = f'"{REDACTED}"' if m.group(2).startswith('"') else REDACTED
+            out.append(f"{m.group(1)}{value}{m.group(3)}{end}")
+            count += 1
+            continue
+        out.append(line)
+    return "".join(out), count
+
+
 def _sidecar(path: Path) -> Path | None:
     """The .json devicetools keeps beside a backup (where it came from: model, firmware,
     reason...), if it's there; a restore checks the model with it."""

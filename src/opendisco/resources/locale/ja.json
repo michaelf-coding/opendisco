@@ -1589,7 +1589,6 @@
  "OpenDisco Full Export": "OpenDisco 完全エクスポート",
  "Everything from this scan: every device, its packets (pcapng for Wireshark), reports, logs, notes, backups and firmware": "このスキャンのすべて：各デバイスとそのパケット（Wireshark 用の pcapng）、レポート、ログ、メモ、バックアップ、ファームウェア",
  "Everything from this scan, packets, backups and firmware too: .zip": "このスキャンのすべて（パケット、バックアップ、ファームウェアも）：.zip",
- "It holds the config backups, with password hashes and Wi-Fi keys: keep it private.": "コンフィグのバックアップ（パスワードのハッシュと Wi-Fi キーを含む）が入っています。外部に出さないでください。",
  "With the downloaded firmware": "ダウンロードしたファームウェアを含める",
  "uploaded": "アップロードしたもの",
  "backups {backups}, firmware {firmware}": "バックアップ {backups}、ファームウェア {firmware}",
@@ -1788,5 +1787,7 @@
  "its default gateway {ip} is there": "デフォルトゲートウェイ{ip}がそこにあります",
  "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。",
  "{name} doesn't identify as Ubiquiti gear, so Tunnel mode won't use it: it works only through Ubiquiti devices (airMAX, airFiber, LTU, UniFi, EdgeMAX, UISP).": "{name}はUbiquiti機器として識別されないため、トンネルモードでは使用しません。トンネルモードはUbiquitiデバイス（airMAX、airFiber、LTU、UniFi、EdgeMAX、UISP）経由でのみ動作します。",
- "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: パブリックサブネットは、ネットワークに自分のものとして登録されている場合にのみスイープされます。プライベート (10.x、172.16-31.x、192.168.x) と共有 (100.64-127.x) のサブネットは登録不要です。"
+ "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: パブリックサブネットは、ネットワークに自分のものとして登録されている場合にのみスイープされます。プライベート (10.x、172.16-31.x、192.168.x) と共有 (100.64-127.x) のサブネットは登録不要です。",
+ "Its config backups leave out passwords, password hashes and Wi-Fi keys (Config backups saves them whole). It still maps the network: keep it private.": "設定バックアップからはパスワード、パスワードハッシュ、Wi-Fi キーが除かれています（設定バックアップではそのまま保存されます）。それでもネットワークの構成がわかるため、非公開にしてください。",
+ "Activity log: the logins the app tried and the changes it made": "アクティビティログ: アプリが試したログインと行った変更"
 }

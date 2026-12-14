@@ -9,10 +9,12 @@ lists every file with its size and SHA-256, and what was left out and why.
     devices/<ip>-<name>/  report.html  device.json  packets.txt  packets.pcapng  activity.txt  backups/
     firmware/  (the firmware the app downloaded for upgrades)
     app/  settings.json (without logins)  firmware-latest.json  cve-list.json  about.json  update.log
+          activity.log  (auditlog: the logins the app tried and the changes it made)
 
 It's the customer's data: it stays a file the user saves (a save dialog, a phone's share sheet).
 Saved SSH passwords, the update key, signing material and the logins in settings.json never go
-in; the config backups do (they hold password hashes and Wi-Fi keys: Export's text says so).
+in; the config backups do, without their secrets (records.redact_config: password hashes, Wi-Fi
+and RADIUS keys, SNMP communities). Export > Config backups saves them whole.
 
 Also keeps what each device tool did, by device (keep_activity), so the export has it after the
 tool's window has closed. Standard library only.
@@ -38,7 +40,7 @@ import zipfile
 from html import escape
 from pathlib import Path
 
-from opendisco import __version__, core, i18n, pcapng, records, util, vulns
+from opendisco import __version__, auditlog, core, i18n, pcapng, records, util, vulns
 from opendisco.i18n import _, N_, tr
 
 ACTIVITY_KEPT = 2000  # lines kept per device, the oldest dropped first
@@ -49,11 +51,14 @@ STORED = (".pcapng", ".bin", ".tar", ".gz", ".zip", ".img")  # kept as they are:
 # settings.json keys that hold logins, dropped whole (the rest is checked key by key, CREDENTIAL)
 LOGIN_SETTINGS = ("device_logins", "factory_logins", "ssh_user", "cred_checked", "cred_attempts")
 CREDENTIAL = re.compile(r"(?i)pass|secret|token|cred|login|auth|user|private|(?<![a-z])key(?![a-z])|_key\b|^key")
-PRIVATE = N_("It holds the config backups, with password hashes and Wi-Fi keys: keep it private.")
+PRIVATE = N_("Its config backups leave out passwords, password hashes and Wi-Fi keys (Config backups saves them "
+             "whole). It still maps the network: keep it private.")
 # What's never in it, and why (manifest.json's "left_out", in English like the rest of the data)
 NEVER = [("Saved SSH passwords", "kept in the system's credential store (Keychain, Credential Manager...): never exported"),
          ("The update key and signing material", "they guard the app's updates: never exported"),
-         ("SSH terminal output", "not kept by the app: it can be large, and it isn't saved anywhere to export")]
+         ("SSH terminal output", "not kept by the app: it can be large, and it isn't saved anywhere to export"),
+         ("Secrets in the config backups (passwords and their hashes, Wi-Fi and RADIUS keys, SNMP communities)",
+          "each value is replaced by REMOVED: Export > Config backups saves the backups whole")]
 _ACTIVITY_LOCK = threading.Lock()
 
 
@@ -428,7 +433,8 @@ def _fill(out: _Zip, res, notes, log_text, site, extras, demo, progress) -> dict
     progress(_("Full Export: the index and reports…"))
     fw_names = [p.relative_to(Path(cache) / FIRMWARE_FOLDER).as_posix() for p in firmware]
     out.put("index.html", _index(res, site, demo, folders, hidden, backups, list(zip(firmware, fw_names)),
-                                 notes is not None, has_wire, extras.get("settings") is not None))
+                                 notes is not None, has_wire, extras.get("settings") is not None,
+                                 bool(data and auditlog.log_path(data).is_file())))
     out.put("site-report.html", records.site_report(res, site, demo))
     out.put("scan.json", _json(core.result_to_dict(res, full=True)))
     out.put("scan.csv", core.export_csv(res), csv=True)
@@ -466,10 +472,18 @@ def _fill(out: _Zip, res, notes, log_text, site, extras, demo, progress) -> dict
         if lines:
             out.put(f"{top}/activity.txt", activity_text(lines))
         for p, name in zip(paths, names):
-            out.copy(f"{top}/backups/{name}", p)
+            removed = _put_backup(out, f"{top}/backups/{name}", p)
             meta = records._sidecar(p)
             if meta:
-                out.copy(f"{top}/backups/{name}.json", meta)
+                try:
+                    info = json.loads(meta.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    info = None
+                if isinstance(info, dict):
+                    info["secrets_removed"] = removed  # (its sha256 is the whole backup's)
+                    out.put(f"{top}/backups/{name}.json", _json(info))
+                else:
+                    out.copy(f"{top}/backups/{name}.json", meta)
 
     for n, (p, name) in enumerate(zip(firmware, fw_names), 1):
         progress(tr("Full Export: firmware {done} of {total}…", done=n, total=len(firmware)))
@@ -485,6 +499,8 @@ def _fill(out: _Zip, res, notes, log_text, site, extras, demo, progress) -> dict
     log = Path(update["folder"]) / "update.log" if isinstance(update, dict) and update.get("folder") else None
     if log is not None and log.is_file():
         out.copy("app/update.log", log)
+    if data and auditlog.log_path(data).is_file():
+        out.copy("app/activity.log", auditlog.log_path(data))
     out.put("app/about.json", _json(about(res)))
 
     manifest = {"tool": "opendisco", "version": __version__, "kind": "full export",
@@ -493,9 +509,21 @@ def _fill(out: _Zip, res, notes, log_text, site, extras, demo, progress) -> dict
                                                                                    or time.time())),
                 "site": site or None, "demo": bool(demo), "devices": len(devices),
                 "files": out.files, "left_out": left_out,
-                "private": "Config backups hold device password hashes and Wi-Fi keys: keep this file private."}
+                "private": "Config backups are without their secrets; the rest still maps the network: keep this "
+                           "file private."}
     out.put("manifest.json", _json(manifest))
     return manifest
+
+
+def _put_backup(out, name: str, path: Path) -> int:
+    """A config backup without its secrets (records.redact_config); returns how many were removed."""
+    try:
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+    except OSError:
+        return 0
+    text, removed = records.redact_config(text)
+    out.put(name, text.encode("utf-8", "surrogateescape"))
+    return removed
 
 
 def about(res) -> dict:
@@ -505,7 +533,8 @@ def about(res) -> dict:
             "interrupted": res.interrupted}
 
 
-def _index(res, site, demo, folders, hidden, backups, firmware, has_notes, has_wire, has_settings) -> str:
+def _index(res, site, demo, folders, hidden, backups, firmware, has_notes, has_wire, has_settings,
+           has_activity=False) -> str:
     """index.html: what's in the .zip, linked."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(getattr(res, "finished", None) or time.time()))
 
@@ -551,5 +580,7 @@ def _index(res, site, demo, folders, hidden, backups, firmware, has_notes, has_w
     out.append(f"<h2>{escape(_('The app'))}</h2><ul>"
                + (link("app/settings.json", _("Settings (without logins)")) if has_settings else "")
                + link("app/cve-list.json", _("The CVE list used"))
-               + link("app/about.json", _("Version and platform")) + "</ul>")
+               + link("app/about.json", _("Version and platform"))
+               + (link("app/activity.log", _("Activity log: the logins the app tried and the changes it made"))
+                  if has_activity else "") + "</ul>")
     return records._page(_("OpenDisco Full Export"), "\n".join(out))

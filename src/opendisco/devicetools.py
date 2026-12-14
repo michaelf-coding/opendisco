@@ -50,7 +50,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from opendisco import core, ethlink, i18n, linkhealth, tls
+from opendisco import auditlog, core, ethlink, i18n, linkhealth, tls
 from opendisco.i18n import _, N_, sentences, tr
 
 if core.platform_name() in ("ios", "android"):  # no ssh program there: asyncssh, with the same calls
@@ -553,6 +553,7 @@ INSTALL_STARTS = (N_("Starting the installation. The device restarts on its own:
                      "Don't unplug it."))
 
 
+@auditlog.audited("install firmware")
 def install_firmware(d, login: sshrun.Login, path: Path, report, stop=None, version: str = "") -> float:
     """Copy the firmware to the device, check it there and start the installer, then wait for
     the device to go down and come back. report(text, percent or None). version: the release's,
@@ -919,6 +920,7 @@ _CANT_TELL = {
 }
 
 
+@auditlog.audited("write config")
 def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=None,
                  new_login: sshrun.Login | None = None, confirm_within: float = 240, check_tools: bool = False) -> str:
     """Write the config and save it to flash; with apply, apply it in place too (rc.softrestart
@@ -1235,6 +1237,7 @@ def boot_lines(text: str) -> list:
     return [l.strip().replace('"', "") for l in body.split("\n") if l.strip()]
 
 
+@auditlog.audited("write config")
 def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=None,
                  confirm_within: float = 300) -> str:
     """Save an EdgeRouter's config for the next boot, or load, commit and save it now. Staged and
@@ -1797,6 +1800,7 @@ def _uptime(login: sshrun.Login, stop=None) -> float | None:
         return -1.0  # it answers, but doesn't say
 
 
+@auditlog.audited("restart")
 def reboot(login: sshrun.Login, d, report=None, stop=None, within: float = 600) -> float:
     """Restart the device with its family's command (REBOOT) and wait until it's back: it has
     stopped answering, or its uptime started again. report(text). Returns the seconds it took."""
@@ -1839,6 +1843,7 @@ def reboot(login: sshrun.Login, d, report=None, stop=None, within: float = 600) 
                        minutes=within // 60))
 
 
+@auditlog.audited("locate LED")
 def locate(login: sshrun.Login, d, on: bool = True, stop=None) -> bool | None:
     """Start (or stop) blinking its LED. Returns whether it's locating now, as it says (None:
     it doesn't say)."""
@@ -2461,6 +2466,7 @@ EDGEOS_LOGIN_FAILURES = {
 }
 
 
+@auditlog.audited("change login")
 def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, report=None, stop=None,
                         confirm_within: float = 240) -> str:
     """Change an EdgeRouter's login (the steps of edgeos_login): the new login or password committed
