@@ -1647,7 +1647,7 @@ class OpenDiscoApp(toga.App):
         self.term.show(session)
 
     async def _open_ssh(self, d):
-        from opendisco import devicegui, devicetools, terminal
+        from opendisco import devicegui, devicetools, sshcommon, terminal
         session = self.term.find(d.key, "ssh")
         if session:  # already logged in: just show it
             self._show_terminal(session)
@@ -1665,6 +1665,12 @@ class OpenDiscoApp(toga.App):
         who = f"{user}@" if user else ""
         title = tr("{ip}  SSH {user}port {port}", ip=d.ip, user=who, port=port) + (
             f"  {d.name or d.model}" if d.name or d.model else "")
+        limits = devicetools.sshrun.Login(d.ip, port, user, password, alias, self.known_hosts)
+        try:  # the app's limits on rejected logins hold for SSH sessions too
+            sshcommon.check_login_allowed(limits)
+        except sshcommon.SSHError as e:
+            self.status.text = str(e)
+            return
         if devicetools.OWN_SSH:  # no ssh here: the app's own SSH client, in the Terminal tab all the same
             own = devicetools.sshrun.Login(d.ip, port, user, password, alias, self.known_hosts)
             self._show_terminal(self.term.open_own(d.key, "ssh", title, own))
@@ -1674,7 +1680,7 @@ class OpenDiscoApp(toga.App):
             terminal.open_console_window(argv)
             self.status.text = tr("SSH to {ip} opened in its own window.", ip=d.ip)
             return
-        self._show_terminal(self.term.open(d.key, "ssh", title, argv, password))
+        self._show_terminal(self.term.open(d.key, "ssh", title, argv, password, limits))
 
     async def _ssh_login(self, d):
         """Ask for the username and password (and confirm the port); None when cancelled."""
@@ -2604,6 +2610,18 @@ class OpenDiscoApp(toga.App):
             targets, problems = records.parse_sweep_list(sweep.value)
             if problems:
                 sweep_said.text = self._wrap(problems[0])
+                return False
+            try:  # a public subnet is swept only once the networks file lists it as yours
+                listed = (self.networks.value if self.networks is not None
+                          else self.networks_path.read_text(encoding="utf-8"))
+            except OSError:
+                listed = ""
+            public = records.undeclared_public(targets, listed)
+            if public:
+                sweep_said.text = self._wrap(tr(
+                    "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private "
+                    "(10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.",
+                    subnets=", ".join(public[:3])))
                 return False
             self.settings[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
             self._save_settings()

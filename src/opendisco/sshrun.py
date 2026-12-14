@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-from opendisco import terminal
+from opendisco import sshcommon, terminal
 from opendisco.i18n import _, tr
 from opendisco.sshcommon import (ANSI, CLIENT_NOISE, Login, Result, SSHError, _as_dict, last_hop,
                                  nested_command, nested_failure, route_text)  # (shared with phonessh)
@@ -146,6 +146,7 @@ def route_config(login: Login, upto: int | None = None) -> Path:
     return path
 
 
+@sshcommon.guarded
 def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None) -> Result:
     """Run a command on the device. Raises SSHError when ssh couldn't connect or log in;
     otherwise the result holds the command's exit code (255: the connection dropped). Through a
@@ -186,6 +187,7 @@ def _run_nested(login: Login, command: str, timeout: float, stop) -> Result:
     return Result(code, out, text)
 
 
+@sshcommon.guarded
 def check_login(login: Login, stop: threading.Event | None = None) -> None:
     """Log in and out again: raises SSHError if that doesn't work."""
     result = run(login, "true", timeout=40, stop=stop)
@@ -205,6 +207,7 @@ def download(login: Login, path: str, local: Path, stop: threading.Event | None 
     _copy(login, scp_command(login, remote(login, path), str(local)), None, stop, 120)
 
 
+@sshcommon.guarded
 def _copy(login: Login, argv: list, progress, stop, idle: float) -> None:
     def seen(data: bytes) -> None:
         if progress:

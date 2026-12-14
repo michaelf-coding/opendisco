@@ -32,7 +32,7 @@ import threading
 import time
 from pathlib import Path
 
-from opendisco import core
+from opendisco import core, sshcommon
 from opendisco.i18n import _, tr
 from opendisco.sshcommon import (ANSI, CLIENT_NOISE, Login, Result, SSHError, last_hop, nested_command,
                                  nested_failure, route_text)  # (shared with sshrun)
@@ -301,6 +301,7 @@ def _failure(e: Exception, login: Login, hop: Login | None = None, changed: bool
 # Running
 # ---------------------------------------------------------------------------
 
+@sshcommon.guarded
 def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None) -> Result:
     """Run a command on the device. Raises SSHError when it couldn't connect or log in, or the
     connection dropped; otherwise the result holds the command's exit code. Through a device that
@@ -395,6 +396,7 @@ class _PasswordTyper:
             self.unanswered = True
 
 
+@sshcommon.guarded
 def check_login(login: Login, stop: threading.Event | None = None) -> None:
     """Log in and out again: raises SSHError if that doesn't work."""
     result = run(login, "true", timeout=40, stop=stop)
@@ -418,6 +420,7 @@ def download(login: Login, path: str, local: Path, stop: threading.Event | None 
     _copy(login, lambda conn: ((conn, path), str(local)), None, stop, 120)
 
 
+@sshcommon.guarded
 def _copy(login: Login, paths, progress, stop, idle: float) -> None:
     if login.nested:
         raise SSHError(tr("A device on the way to {ip} ({route}) doesn't forward connections, so files can't be "

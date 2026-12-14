@@ -1494,5 +1494,13 @@
  "On Android: Settings › Network › Wi-Fi › the network › ✎ (or Advanced) › IP settings › Static.": "Androidの場合: 設定 › ネットワーク › Wi-Fi › そのネットワーク › ✎（または詳細設定） › IP設定 › 静的。",
  "Keep addresses (--hold) keeps that address for working on it, and Open Web UI, SSH and Ping put it back when it's needed.": "「アドレスを保持」（--hold）を使うと、そのアドレスを保持してこのデバイスで作業できます。「Web UIを開く」、SSH、Pingは必要なときにそのアドレスを戻します。",
  "{network}: probed through {address}, the temporary address OpenDisco keeps on {interface}.": "{network}: OpenDiscoが{interface}に保持している一時アドレス{address}経由でプローブしました。",
- "Answers discovery from other subnets (older firmware does), but its address isn't in this phone's subnet ({networks}), so its web UI can't be reached from here.": "他のサブネットからの探索に応答します（古いファームウェアはそうします）が、アドレスがこの電話のサブネット（{networks}）にないため、ここからWeb UIに届きません。"
+ "Answers discovery from other subnets (older firmware does), but its address isn't in this phone's subnet ({networks}), so its web UI can't be reached from here.": "他のサブネットからの探索に応答します（古いファームウェアはそうします）が、アドレスがこの電話のサブネット（{networks}）にないため、ここからWeb UIに届きません。",
+ "A wrong config takes effect now and can cut the device off. If the app can't reach it again, it goes back by itself to the config it ran before and restarts after 10 minutes; if that fails too, getting it back may need someone on site.": "誤った設定はすぐに反映され、デバイスに接続できなくなることがあります。アプリが再接続できない場合、デバイスは 10 分後に以前の設定に自動的に戻して再起動します。それも失敗した場合、復旧には現地での作業が必要になることがあります。",
+ "It isn't set to go back automatically: the device couldn't keep a copy of its config, or couldn't restart on its own.": "自動的に元に戻す設定はされていません: デバイスが設定のコピーを保持できなかったか、自動で再起動できません。",
+ "{minutes} minute(s)": "{minutes}分",
+ "If the app can't reach the device again, it goes back by itself to the config it ran before and restarts, {minutes} minutes after the change.": "アプリがデバイスに再接続できない場合、デバイスは変更から {minutes} 分後に、以前の設定に自動的に戻して再起動します。",
+ "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "直近{window}でデバイスが{count}回ログインを拒否しました。保護のため、{wait}の間ログインは試行しません。",
+ "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device}は直近{window}で{count}回ログインを拒否しました。保護のため、{wait}の間このデバイスへのログインは試行しません。",
+ "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: パブリックサブネットは、ネットワークに自分のものとして登録されている場合にのみスイープされます。プライベート (10.x、172.16-31.x、192.168.x) と共有 (100.64-127.x) のサブネットは登録不要です。",
+ "The app couldn't reach it again to keep the change, so it goes back by itself to the config it ran before and restarts, {minutes} minutes after the change.": "変更を確定するためにアプリが再接続できなかったため、デバイスは変更から {minutes} 分後に、以前の設定に自動的に戻して再起動します。"
 }

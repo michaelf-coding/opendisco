@@ -27,7 +27,7 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from opendisco import i18n
+from opendisco import i18n, sshcommon
 from opendisco.i18n import N_, _, tr
 from opendisco.sshcommon import ANSI
 
@@ -179,8 +179,11 @@ class Session:
     to collect; once it ends, Enter starts it again with the same settings."""
 
     def __init__(self, sid: str, device_key: str, kind: str, title: str, argv: list,
-                 password: "str | dict | None" = None):
+                 password: "str | dict | None" = None, limits=None):
         self.sid, self.device_key, self.kind, self.title, self.argv = sid, device_key, kind, title, argv
+        # The login (sshcommon.Login) a reconnect counts against: the app's limits on rejected logins
+        # hold for Enter's reconnects too, and a password ssh asks for again counts as rejected.
+        self.limits = limits
         # In memory only, to log in again after a reconnect. Through other devices (ssh -J), one
         # per device on the way: {the name its host key is filed under: password}.
         self.password = password or None
@@ -194,6 +197,7 @@ class Session:
     # -- running ---------------------------------------------------------
     def start(self) -> None:
         self.typed, self.tail = {}, b""
+        self.login_failed = False  # (per connection: a password asked for again counts once)
         env = dict(os.environ, TERM="xterm-256color")
         rows, cols = self.size
         if IS_WINDOWS:
@@ -244,6 +248,12 @@ class Session:
                 self.typed[who] = 1
                 self.tail = b""
                 self.write((password + "\r").encode())
+                return
+            if password and self.kind == "ssh" and not self.login_failed:  # asked again: it was rejected
+                self.login_failed = True
+                self._note_rejected()
+                self.tail = b""
+                self.close()
 
     def _ended(self, code) -> bytes:
         if self.kind == "ping":
@@ -283,7 +293,29 @@ class Session:
             self.write(data)
         elif b"\r" in data:
             self._emit(b"\r\n")
-            self.start()
+            if not self._limit_refused():
+                self.start()
+
+    def _limit_refused(self) -> bool:
+        """Whether the app's limit on rejected logins refuses a reconnect now (it says so)."""
+        if getattr(self, "limits", None) is None:
+            return False
+        try:
+            sshcommon.check_login_allowed(self.limits)
+        except sshcommon.SSHError as e:
+            from opendisco import auditlog
+            auditlog.record(self.limits, "login refused by limit", via="terminal")
+            self._emit(f"\x1b[33m[{e}]\x1b[0m\r\n".encode())
+            return True
+        return False
+
+    def _note_rejected(self) -> None:
+        """The device asked for the password again: a rejected login, counted as the tools count it."""
+        if getattr(self, "limits", None) is None:
+            return
+        from opendisco import auditlog
+        sshcommon.note_login_failed(self.limits)
+        auditlog.record(self.limits, "login rejected", via="terminal")
 
     def resize(self, cols: int, rows: int) -> None:
         if cols < 2 or rows < 2 or (rows, cols) == self.size:
@@ -327,7 +359,7 @@ class OwnSession(Session):
                  forward: tuple | None = None):
         self.login, self.command, self.forward = login, command, forward
         self.shell, self.asking = None, None  # asking: (typed so far, future, loop) while a password is asked
-        super().__init__(sid, device_key, kind, title, [], login.password)
+        super().__init__(sid, device_key, kind, title, [], login.password, limits=login if kind == "ssh" else None)
 
     def start(self) -> None:
         from opendisco import phonessh
@@ -357,7 +389,10 @@ class OwnSession(Session):
             self._emit(self._ended(0))
 
     async def _ask(self, prompt: str):
-        """A password typed in the terminal, not shown, as ssh asks for one; None if it's closed."""
+        """A password typed in the terminal, not shown, as ssh asks for one; None if it's closed.
+        Asked when the login's own password was rejected, which counts against the app's limits."""
+        if self.kind == "ssh" and self.password and not isinstance(self.password, dict):
+            self._note_rejected()
         future = asyncio.get_running_loop().create_future()
         self.asking = (bytearray(), future, asyncio.get_running_loop())
         self._emit(prompt.encode("utf-8"))
@@ -499,8 +534,10 @@ class TerminalPane:
         return next((self.sessions[sid] for sid in reversed(self.order)
                      if self.sessions[sid].device_key == device_key and self.sessions[sid].kind == kind), None)
 
-    def open(self, device_key: str, kind: str, title: str, argv: list, password: str | None = None) -> Session:
-        return self._add(title, lambda sid, title: Session(sid, device_key, kind, title, argv, password))
+    def open(self, device_key: str, kind: str, title: str, argv: list, password: str | None = None,
+             limits=None) -> Session:
+        """limits: the login (sshcommon.Login) its reconnects count against."""
+        return self._add(title, lambda sid, title: Session(sid, device_key, kind, title, argv, password, limits))
 
     def open_own(self, device_key: str, kind: str, title: str, login, command: str | None = None,
                  forward: tuple | None = None) -> Session:
