@@ -6,6 +6,29 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## 1.8.4 (2026-12-14)
+
+Safeguards that keep OpenDisco a tool for administering your own equipment, from 2.1.0.
+
+- **Login limits**: OpenDisco stops trying to log in to a device that rejected 3 logins in 15
+  minutes, and to any device after 10 rejected logins in 15 minutes, and says how long to wait.
+  This includes Open SSH and reconnecting a Terminal session. The limits hold across restarts
+  and the command line.
+- **Public networks**: a scan, a sweep subnet or a temporary-address network at a public address
+  needs that network listed in the networks file (Settings > Networks) as one of yours. Private,
+  shared and link-local networks need no listing.
+- **Activity log**: OpenDisco keeps `activity.log` in its data folder: rejected logins, logins
+  refused by a limit, working logins (once per device every 10 minutes) and every change it
+  makes to a device (config, login, firmware, restart, Locate), never a password.
+- **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
+  airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
+  again after the change, the device puts that config back and restarts.
+- **Change login** (airMAX): while the new login is applied, OpenDisco checks progress with the
+  login that works, instead of sending the new password before the device takes it.
+- **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
+  removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts
+  the updated terms at the next start.
+
 ## 1.8.3 (2026-11-18)
 
 The app is the same as 1.8.2; this release is the first built with the new release process.
