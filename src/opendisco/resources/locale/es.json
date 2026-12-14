@@ -1722,5 +1722,6 @@
  "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device} rechazó {count} inicios de sesión en los últimos {window}. Para protegerlo, la app no intentará otro inicio de sesión en él durante {wait}.",
  "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "Los dispositivos rechazaron {count} inicios de sesión en los últimos {window}. Para protegerlos, la app no intentará otro inicio de sesión durante {wait}.",
  "its default gateway {ip} is there": "su puerta de enlace predeterminada {ip} está ahí",
- "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "No se añadirá una dirección temporal en {net} en {name}: solo las redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) la reciben."
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "No se añadirá una dirección temporal en {net} en {name}: solo las redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) la reciben.",
+ "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: una subred pública solo se barre cuando Redes la incluye como una de las suyas. Las subredes privadas (10.x, 172.16-31.x, 192.168.x) y compartidas (100.64-127.x) no necesitan figurar."
 }

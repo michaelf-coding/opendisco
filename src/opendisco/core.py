@@ -5687,6 +5687,11 @@ def parse_args(argv=None):
     if opts.demo and (opts.targets or opts.listen or opts.watch or opts.alias_mode or opts.sniff
                       or opts.cleanup_aliases or opts.list_interfaces or opts.check_default_login):
         p.error("--demo lists made-up devices: it can't be combined with scanning options or targets")
+    public = public_targets(opts, p.error)
+    if public:
+        p.error(f"{', '.join(public[:3])}{' and more' if len(public) > 3 else ''}: a public network is scanned only "
+                f"when the networks file lists it as one of yours ({opts.networks}). Private (10.x, 172.16-31.x, "
+                "192.168.x), shared (100.64-127.x) and link-local networks need no listing")
     if opts.timeout is None:
         opts.timeout = 30.0 if opts.listen else 6.0
     opts.rate = max(10, opts.rate)
@@ -5721,6 +5726,40 @@ def parse_vlan_ids(specs, error) -> list:
                 error("--vlan: ranges are limited to 256 VLANs")
             ids.update(range(lo, hi + 1))
     return sorted(ids)
+
+
+# Networks scanned without being declared: private (RFC 1918), shared (RFC 6598) and link-local.
+# Any other (public) target or --alias network has to be inside a network the networks file lists,
+# the operator's statement that it's theirs.
+OWN_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                    "100.64.0.0/10", "169.254.0.0/16"))
+
+
+def _target_network(t: str):
+    try:
+        return ipaddress.IPv4Network(t, strict=False)
+    except ValueError:
+        try:
+            return ipaddress.IPv4Network(socket.gethostbyname(t))
+        except (OSError, UnicodeError):
+            return None  # (expand_targets says it can't be resolved)
+
+
+def public_targets(opts, parser_error) -> list:
+    """The targets and --alias networks that are public and not inside a network the networks
+    file lists ([] when there are none)."""
+    wanted = [(t, _target_network(t)) for t in opts.targets]
+    for spec in opts.alias or ():
+        try:
+            wanted += [(spec, a.network) for a in parse_alias_spec(spec)]
+        except ValueError:
+            continue  # (load_alias_targets says what's wrong with it)
+    public = [(t, net) for t, net in wanted if net is not None and not any(net.subnet_of(own) for own in OWN_NETS)]
+    if not public:
+        return []
+    declared = ([a.network for a in load_alias_targets(opts.networks, [], parser_error)]
+                if opts.networks and os.path.exists(opts.networks) else [])
+    return [t for t, net in public if not any(net.subnet_of(d) for d in declared)]
 
 
 def expand_targets(targets, parser_error):

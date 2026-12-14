@@ -1461,6 +1461,25 @@ def parse_sweep_list(text: str) -> tuple:
     return targets, problems
 
 
+def undeclared_public(targets, networks_text: str) -> list:
+    """The sweep targets that are public networks the networks file (its text) doesn't list: a
+    scan refuses them (core.public_targets)."""
+    declared = []
+    for line in (networks_text or "").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            try:
+                declared += [a.network for a in core.parse_alias_spec(line)]
+            except ValueError:
+                continue
+    found = []
+    for t in targets:
+        net = ipaddress.IPv4Network(t, strict=False)
+        if not any(net.subnet_of(own) for own in core.OWN_NETS) and not any(net.subnet_of(d) for d in declared):
+            found.append(t)
+    return found
+
+
 def sweep_seconds(addresses: int) -> float:
     """What sweeping this many more addresses adds to a scan (two passes, core.Scanner)."""
     return 2 * addresses / SWEEP_RATE

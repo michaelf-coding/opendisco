@@ -4402,6 +4402,18 @@ class OpenDiscoApp(toga.App):
                 wrong = self._networks_problem()
                 if wrong:
                     found.append((settingsview.NETWORKS, networks_said, wrong))
+            if not found:  # a public subnet is swept only once the networks file lists it as yours
+                try:
+                    listed = (self.networks.value if self.networks is not None
+                              else self.networks_path.read_text(encoding="utf-8"))
+                except OSError:
+                    listed = ""
+                public = records.undeclared_public(records.parse_sweep_list(sweep.value)[0], listed)
+                if public:
+                    found.append((settingsview.SCANNING, sweep_said, tr(
+                        "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private "
+                        "(10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.",
+                        subnets=", ".join(public[:3]))))
             return found
 
         def apply() -> bool:
