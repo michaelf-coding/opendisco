@@ -4438,9 +4438,11 @@ class OpenDiscoApp(toga.App):
             """Every section's changes at once: the changed settings into settings.json, the
             networks file, the look. "" when saved, else what couldn't be written: "networks"
             or "settings" (then the settings are as they were before Save)."""
+            networks_saved = False
             if self.networks is not None and self.networks.value != opened["networks"]:
                 if not self.on_save_networks():  # first: if it can't be written, nothing else is saved yet
                     return "networks"
+                networks_saved = True
             if sweep.value != opened["sweep"]:
                 changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
             turns = mainview.APPEARANCE_KEY in changes
@@ -4455,8 +4457,11 @@ class OpenDiscoApp(toga.App):
                             self.settings.pop(key, None)
                         else:
                             self.settings[key] = value
-                    save_said.text = self._wrap(tr("Couldn't save {path}: {error}", path=self.settings_path,
-                                                   error=error.strerror or error))
+                    said = [tr("Couldn't save {path}: {error}", path=self.settings_path, error=error.strerror or error)]
+                    if networks_saved:  # (written first): it stays saved
+                        said.append(tr("Saved {path}", path=self.networks_path))
+                        opened["networks"] = self.networks.value
+                    save_said.text = self._wrap("\n".join(said))
                     return "settings"
             if turns:
                 self._apply_appearance()

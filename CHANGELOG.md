@@ -10,11 +10,11 @@ and known issues.
 
 - **Data folder**: a new data folder holding only Finder's or Explorer's own files (a
   `.DS_Store`, `Thumbs.db` or `desktop.ini`) no longer counts as in use, so the earlier
-  version's settings, backups and logins are brought over. Data that 2.0.0 to 2.1.0 skipped this
-  way is brought over at the next start, as long as nothing has been saved in the new folder
-  since. If something has, nothing is overwritten and the earlier folder is still there,
-  unchanged. To bring it over by hand, quit OpenDisco, move everything except `.moved.json` out
-  of the new data folder, then start OpenDisco again.
+  version's settings, backups and logins are brought over. For data that 2.0.0 to 2.1.0 skipped
+  this way, the next start adds the earlier folder's data to what's there, once, and never
+  replaces anything: each file the new folder doesn't have, each setting it doesn't have (or
+  has empty), and the networks list if it's still the default. The earlier folder stays as it
+  was.
 - **Settings**: when `settings.json` can't be written (no permission, a full disk), Save keeps
   the Settings window open with what you picked and says why. The settings stay as they were,
   instead of looking saved until the next start. A `settings.json` edited by hand with a

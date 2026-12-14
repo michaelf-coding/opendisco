@@ -294,15 +294,24 @@ for name, error in (("denied", PermissionError(13, "Permission denied")), ("full
     of_kind(window.content, "Selection")[0].value = "日本語"
     choose(window, 1)
     of_kind(window.content, "Switch")[0].value = True
+    if name == "full":  # the networks file too: it's written first, and stays written
+        choose(window, 2)
+        file_before = app.networks_path.read_text(encoding="utf-8")
+        of_kind(window.content, "MultilineTextInput")[0].value = file_before + "10.88.0.0/24\n"
     press(window, "Save")
     unwritable[name] = {"closed": window.closed, "saved same": saved() == before,
+                        "networks": [t for t in texts(window.content) if "Saved " in t and "networks.txt" in t],
                         "in memory": [app.settings.get("language"), app.settings.get("check_firmware")],
-                        "says": [t for t in texts(window.content) if error.strerror in t],
-                        "picked": of_kind(window.content, "Switch")[0].value}
+                        "says": [t for t in texts(window.content) if error.strerror in t]}
+    choose(window, 1)
+    unwritable[name]["picked"] = of_kind(window.content, "Switch")[0].value
     util.atomic_write_text = write
     press(window, "Save")
     unwritable[name]["again"] = {"closed": window.closed, "saved": [saved().get("language"),
                                                                     saved().get("check_firmware")]}
+    if name == "full":
+        unwritable[name]["networks file"] = "10.88.0.0/24" in app.networks_path.read_text(encoding="utf-8")
+        app.networks_path.write_text(file_before, encoding="utf-8")
     window = settings_window()  # back as it was for the rest
     choose(window, 0)
     of_kind(window.content, "Selection")[0].value = "Español"
@@ -427,6 +436,9 @@ class TheDesktopWindow(unittest.TestCase):
                 self.assertEqual(len(said["says"]), 1)
                 self.assertIs(said["picked"], True)  # still there, to Save again
                 self.assertEqual(said["again"], {"closed": True, "saved": ["ja", True]})
+        self.assertEqual(self.out["unwritable"]["denied"]["networks"], [])
+        self.assertEqual(len(self.out["unwritable"]["full"]["networks"]), 1)  # says the networks file was saved
+        self.assertIs(self.out["unwritable"]["full"]["networks file"], True)
 
     def test_cancel_changes_nothing(self):
         cancel = self.out["cancel"]
