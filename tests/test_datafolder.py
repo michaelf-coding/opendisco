@@ -139,14 +139,14 @@ class MoveOldData(unittest.TestCase):
         (self.old / "networks.txt").write_text("10.9.0.0/24 # the earlier version's own\n")
 
     def test_an_earlier_folder_skipped_by_an_earlier_version_is_brought_over_now(self):
-        self.skipped({"hidden": {}, "language": "system", "cred_checked": []})
+        self.skipped({"hidden": {"11:22:33:44:55:66": "x"}, "language": "system", "cred_checked": []})
         self.assertEqual(datafolder.move_old_data(self.new), self.new)
         self.assertEqual((self.new / "known_hosts").read_text(), "host key")
         self.assertTrue(filecmp.cmp(self.old / "config-backups" / "aa-bb-cc-dd-ee-ff" / "1.cfg",
                                     self.new / "config-backups" / "aa-bb-cc-dd-ee-ff" / "1.cfg", shallow=False))
         self.assertEqual(json.loads((self.new / "settings.json").read_text()),
-                         {"hidden": {"aa:bb:cc:dd:ee:ff": "AP"}, "language": "system", "cred_checked": [],
-                          "ssh_user": "ubnt"})  # the empty ones filled, the language picked since kept
+                         {"hidden": {"11:22:33:44:55:66": "x"}, "language": "system", "cred_checked": [],
+                          "ssh_user": "ubnt"})  # the missing ones added, those set since kept
         self.assertEqual((self.new / "networks.txt").read_text(), "10.9.0.0/24 # the earlier version's own\n")
         self.assertEqual((self.new / "terms.json").read_text(), '{"accepted": ["this version"]}')
         self.assertEqual(self.marker(), {**self.marker(), "done": True, "from": str(self.old), "recovered": True})
@@ -165,6 +165,17 @@ class MoveOldData(unittest.TestCase):
         self.assertEqual((self.new / "networks.txt").read_text(), "10.1.0.0/24\n")
         self.assertEqual((self.new / "known_hosts").read_text(), "a key saved since")
         self.assertTrue((self.new / "config-backups" / "aa-bb-cc-dd-ee-ff" / "1.cfg").exists())
+
+    def test_logins_and_hidden_devices_emptied_since_stay_empty(self):
+        cleared = {"hidden": {}, "saved_logins": [], "device_logins": {}, "factory_logins": {}}
+        self.skipped({**cleared, "ssh_user": "", "cred_checked": []})
+        (self.old / "settings.json").write_text(json.dumps({
+            "hidden": {"aa:bb:cc:dd:ee:ff": "AP"}, "saved_logins": [{"id": "1", "label": "x", "user": "ubnt"}],
+            "device_logins": {"aa:bb:cc:dd:ee:ff": "ubnt"}, "factory_logins": {"aa:bb:cc:dd:ee:ff": ["ubnt"]},
+            "ssh_user": "ubnt", "cred_checked": ["aa:bb:cc:dd:ee:ff"]}))
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual(json.loads((self.new / "settings.json").read_text()),
+                         {**cleared, "ssh_user": "ubnt", "cred_checked": ["aa:bb:cc:dd:ee:ff"]})
 
     def test_a_skipped_earlier_folder_that_cannot_be_brought_is_tried_again(self):
         self.skipped({})

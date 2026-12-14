@@ -41,6 +41,9 @@ OS_METADATA = (".ds_store", ".localized", "thumbs.db", "ehthumbs.db", "desktop.i
 MARKER = ".moved.json"  # {"done": bool, "from": the earlier folder or None, "time": ...}
 RECOVERED = "recovered"  # in MARKER: a skipped earlier folder was brought over later (_recover)
 SETTINGS, NETWORKS = "settings.json", "networks.txt"  # the app's own (app.py)
+# settings.json's lists of logins and hidden devices: one that's empty may have been emptied
+# (savedlogins.KEY, app.py's "device_logins", "factory_logins", "hidden")
+CLEARABLE = ("saved_logins", "device_logins", "factory_logins", "hidden")
 DEFAULT_NETWORKS = Path(__file__).resolve().parent / "resources" / NETWORKS  # (core.DEFAULT_NETWORKS_FILE)
 STAGING = ".copying-"  # <data folder's name><this>...: a copy being made beside the data folder
 in_use = None  # the earlier folder, when move_old_data couldn't bring it over this time
@@ -281,8 +284,8 @@ def _copy_checked(source: Path, target: Path) -> None:
 
 def _merge_settings(source: Path, target: Path) -> None:
     """The earlier settings.json's settings that target doesn't have, added to it. One that's
-    there but empty ({}, [], "") counts as not there: the app writes some that way when it
-    starts afresh (no hidden devices, no saved logins)."""
+    there but empty ({}, [], "") counts as not there, except for CLEARABLE: lists someone may
+    have emptied on purpose, which must not come back."""
     try:
         earlier = json.loads(source.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -297,7 +300,8 @@ def _merge_settings(source: Path, target: Path) -> None:
     if not isinstance(earlier, dict) or not isinstance(here, dict):
         return
     added = {key: value for key, value in earlier.items()
-             if (key not in here or here[key] in ({}, [], "", None)) and value not in ({}, [], "", None)}
+             if (key not in here or (here[key] in ({}, [], "", None) and key not in CLEARABLE))
+             and value not in ({}, [], "", None)}
     if not added:
         return
     payload = json.dumps({**here, **added}, indent=1)

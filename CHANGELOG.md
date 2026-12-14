@@ -13,7 +13,7 @@ and known issues.
   version's settings, backups and logins are brought over. For data that 2.0.0 to 2.1.0 skipped
   this way, the next start adds the earlier folder's data to what's there, once, and never
   replaces anything: each file the new folder doesn't have, each setting it doesn't have (or
-  has empty), and the networks list if it's still the default. The earlier folder stays as it
+  has empty, apart from logins and hidden devices, which may have been cleared), and the networks list if it's still the default. The earlier folder stays as it
   was.
 - **Settings**: when `settings.json` can't be written (no permission, a full disk), Save keeps
   the Settings window open with what you picked and says why. The settings stay as they were,
