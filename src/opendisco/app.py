@@ -2134,6 +2134,7 @@ class OpenDiscoApp(toga.App):
                 return
             # A scan of this network: the last tunnel's logins are no longer used for what it lists
             self.tunnel_logins.clear()
+            self.tunnel_keys.clear()
             # The demo ends first (nothing after parse_args can call the scan off): while it's open,
             # known_hosts, the checked set and the saved logins are its own, not the real ones.
             if self.demo is not None:

@@ -76,6 +76,7 @@ async def open_from_list(app, kind: str, d, port: int, login, ip: str = "") -> N
     path as Connect, listed in the Tunnel window, which stays where it is."""
     tw = window(app)
     if tw is None:  # (closed: then the tunnel is disconnected, and its login gone)
+        app.status.text = _("The tunnel is disconnected: pick Tunnel as the Mode and press Scan to open it again.")
         return
     if tw.login is None:
         tw.login = login
@@ -83,10 +84,16 @@ async def open_from_list(app, kind: str, d, port: int, login, ip: str = "") -> N
 
 
 def shutdown(app) -> None:
-    """Quitting: every connection closed, every temporary address taken off (blocking, briefly)."""
+    """Quitting: every connection closed, every temporary address taken off (blocking, briefly),
+    a closed window's not yet removed ones included."""
     tw = getattr(app, "tunnel_window", None)
     if tw is not None:
         tw.end_all(wait=True)
+    for login, alias in list(getattr(app, "tunnel_pending", None) or []):
+        try:
+            tunnel.remove_alias(login, alias)
+        except Exception:
+            pass
 
 
 class TunnelWindow:
@@ -331,7 +338,10 @@ class TunnelWindow:
         name = self.name or login.ip
         if self.ifaces is None:
             self.ifaces = await devicegui._work(tunnel.read_state, login)
-        if not tunnel.on_subnet(self.ifaces, c.ip):
+        said = await devicegui._work(tunnel.probe, login, c.ip, c.port)
+        if (said in ("silent", "down") and not tunnel.on_subnet(self.ifaces, c.ip)
+                and not tunnel.routed(self.ifaces, c.ip)):
+            # Out of the device's reach by its own routes: an address of its own in the target's subnet
             net = ipaddress.IPv4Network(f"{c.ip}/24", strict=False)
             alias = self.aliases.get(net)
             if alias is None:
@@ -341,7 +351,19 @@ class TunnelWindow:
                                         "it's removed when its connections close.", name=name, ip=alias.ip,
                                         target=c.ip))
             c.alias = alias
-        await devicegui._work(tunnel.check_reach, login, c.ip, c.port, name)
+            said = await devicegui._work(tunnel.probe, login, c.ip, c.port)
+        if said == "refused":
+            raise tunnel.TunnelError(tr("{ip} refused port {port}.", ip=c.ip, port=c.port))
+        if said == "silent":
+            raise tunnel.TunnelError(tr("{name} can't reach {ip} (no reply).", name=name, ip=c.ip))
+        if said in ("up", "down"):  # its nc can't check ports: try anyway, and say so
+            if said == "down":
+                text = tr("{name} can't check {ip}'s port {port} (no usable nc), and {ip} doesn't answer ping: "
+                          "trying anyway.", name=name, ip=c.ip, port=c.port)
+            else:
+                text = tr("{name} can't check {ip}'s port {port} (no usable nc): trying anyway.", name=name, ip=c.ip,
+                          port=c.port)
+            self.connect_said.text = devicegui._fill(text, 90)
         if c.kind == "SSH":
             await self._ssh(c, d)
         else:
@@ -374,8 +396,9 @@ class TunnelWindow:
         app, login = self.app, self.login
         if d.port("ssh") != c.port:
             d.services[c.port] = "ssh"
+        alias = None if d.mac else tunnel.target_alias(login, c.ip)  # (by its MAC when the scan learned it)
         target = await devicegui.ask_login(app, d, tr("Log in to {ip} through {route}.", ip=c.ip, route=login.ip),
-                                           (login,))
+                                           (login,), alias=alias)
         if target is None:
             raise tunnel.TunnelError(_("Cancelled."))
         title = tr("{ip}  SSH {user}@ via {route}  {name}", ip=c.ip, user=target.user, route=login.ip,
@@ -526,9 +549,14 @@ class TunnelWindow:
         if self.finder_key:
             tunnels.pop(self.finder_key, None)
         if login is not None and aliases:
+            pending = self.app.tunnel_pending = [*(getattr(self.app, "tunnel_pending", None) or []),
+                                                 *((login, alias) for alias in aliases)]
+
             async def remove():
                 for alias in aliases:
                     await self._remove(login, alias)
+                    if (login, alias) in pending:
+                        pending.remove((login, alias))
             self.app.loop.create_task(remove())
         self.app.tunnel_window = None
         return True

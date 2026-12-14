@@ -404,8 +404,9 @@ async def remember_login(app, mac, user: str, password: str, port: int) -> bool:
     return False
 
 
-def _login(app, d, user: str, password: str, port: int, via: tuple = ()) -> sshrun.Login:
-    return sshrun.Login(d.ip, port, user, password, terminal.host_key_alias(d.mac, d.ip), app.known_hosts, via)
+def _login(app, d, user: str, password: str, port: int, via: tuple = (), alias: str | None = None) -> sshrun.Login:
+    return sshrun.Login(d.ip, port, user, password, alias or terminal.host_key_alias(d.mac, d.ip), app.known_hosts,
+                        via)
 
 
 # ---------------------------------------------------------------------------
@@ -710,7 +711,7 @@ async def forget_login(app, d) -> None:
                                device=d.ip or d.mac, store=credstore.store_name()))
 
 
-async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | None:
+async def ask_login(app, d, purpose: str, via: tuple = (), alias: str | None = None) -> sshrun.Login | None:
     """Ask for the username, password and port, then log in once to check them. Remembers or
     forgets the login as the checkbox says, once it has worked. None when cancelled. (The
     credential store is asked from a worker thread: it can wait up to a minute to be unlocked.)"""
@@ -724,7 +725,7 @@ async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | Non
         if answer is None:
             return None
         user, password, port, chosen = answer
-        login = _login(app, d, user, password, port, via)
+        login = _login(app, d, user, password, port, via, alias)
         app.status.text = tr("Logging in to {where}…", where=login.where)
         try:
             await _work(sshrun.check_login, login)

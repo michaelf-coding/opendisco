@@ -505,19 +505,44 @@ def remove_alias(login, alias: Alias) -> None:
     sshrun.run(login, alias.remove_command(), timeout=30)
 
 
-def check_reach(login, ip: str, port: int, name: str = "") -> None:
-    """Whether the device reaches ip's port: TunnelError, in plain words, when it doesn't (no
-    reply, refused). Says nothing when the device can't tell (no nc)."""
-    name = name or login.ip
+def probe(login, ip: str, port: int) -> str:
+    """What the device sees of ip's port: "open", "refused" (it answers ping, not the port),
+    "silent" (neither); or, where its nc can't check ports (none, or one without -z: tried on its
+    own SSH server first), "up" (ip answers ping) or "down" (it doesn't)."""
     target = str(ipaddress.IPv4Address(ip))
-    command = (f"if command -v nc >/dev/null 2>&1; then if nc -z -w 3 {target} {int(port)} 2>/dev/null; "
-               f"then echo open; elif ping -c 1 -W 2 {target} >/dev/null 2>&1; then echo refused; "
-               f"else echo silent; fi; else echo unknown; fi")
-    said = (sshrun.run(login, command, timeout=30).out.split() or ["unknown"])[-1]
+    port = int(port)
+    command = ("S=$(echo $SSH_CONNECTION | cut -d \" \" -f 3); S=${S:-127.0.0.1}; "
+               "P=$(echo $SSH_CONNECTION | cut -d \" \" -f 4); P=${P:-22}; "
+               "if command -v nc >/dev/null 2>&1 && nc -z -w 2 $S $P >/dev/null 2>&1; then "
+               f"if nc -z -w 3 {target} {port} >/dev/null 2>&1; then echo open; "
+               f"elif ping -c 1 -W 2 {target} >/dev/null 2>&1; then echo refused; else echo silent; fi; "
+               f"elif ping -c 1 -W 2 {target} >/dev/null 2>&1; then echo up; else echo down; fi")
+    said = (sshrun.run(login, command, timeout=30).out.split() or ["down"])[-1]
+    return said if said in ("open", "refused", "silent", "up", "down") else "down"
+
+
+def check_reach(login, ip: str, port: int, name: str = "") -> str:
+    """probe, with a TunnelError in plain words when the device can't reach ip's port (refused,
+    no reply). "up" and "down" (it can't check the port) are returned for the caller to warn."""
+    said = probe(login, ip, port)
     if said == "refused":
         raise TunnelError(tr("{ip} refused port {port}.", ip=ip, port=port))
     if said == "silent":
-        raise TunnelError(tr("{name} can't reach {ip} (no reply).", name=name, ip=ip))
+        raise TunnelError(tr("{name} can't reach {ip} (no reply).", name=name or login.ip, ip=ip))
+    return said
+
+
+def routed(state, ip: str) -> bool:
+    """Whether the device routes ip somewhere by a route of its own (not its default route)."""
+    addr = ipaddress.IPv4Address(ip)
+    own = [i.network for i in state]
+    return any(addr in r for r in getattr(state, "routes", ()) if r.prefixlen > 0 and r not in own)
+
+
+def target_alias(login, ip: str) -> str:
+    """The name a device's host key is filed under when it's reached through a tunnel by its
+    address only: the tunnel's and its own (a private address is another device at each site)."""
+    return f"{host_alias(login.ip, login.port)}-{ipaddress.IPv4Address(ip)}"
 
 
 def forwarding_refused(text: str) -> bool:

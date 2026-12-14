@@ -1778,5 +1778,8 @@
  "Any address the jump device reaches. On a subnet it isn't on, it gets a temporary address there first, removed when the connection closes.": "Qualquer endereço que o dispositivo de salto alcance. Numa sub-rede em que ele não está, ele recebe primeiro um endereço temporário lá, removido quando a conexão fecha.",
  "Connections close when the tunnel disconnects or this window closes. The browser warns about the device's self-signed certificate.": "As conexões fecham quando o túnel é desconectado ou esta janela é fechada. O navegador avisa sobre o certificado autoassinado do dispositivo.",
  "Look for factory-reset gear (192.168.1.x)": "Procurar equipamentos restaurados de fábrica (192.168.1.x)",
- "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "Um endereço temporário em 192.168.1.0/24 no dispositivo de salto enquanto ele escaneia, removido depois; não é usado quando o próprio tráfego dele usa essa sub-rede."
+ "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "Um endereço temporário em 192.168.1.0/24 no dispositivo de salto enquanto ele escaneia, removido depois; não é usado quando o próprio tráfego dele usa essa sub-rede.",
+ "The tunnel is disconnected: pick Tunnel as the Mode and press Scan to open it again.": "O túnel está desconectado: escolha Túnel como Modo e pressione Escanear para abri-lo de novo.",
+ "{name} can't check {ip}'s port {port} (no usable nc), and {ip} doesn't answer ping: trying anyway.": "{name} não consegue verificar a porta {port} de {ip} (nenhum nc utilizável) e {ip} não responde ao ping: tentando mesmo assim.",
+ "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} não consegue verificar a porta {port} de {ip} (nenhum nc utilizável): tentando mesmo assim."
 }

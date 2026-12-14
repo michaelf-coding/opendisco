@@ -222,6 +222,40 @@ class Scanning(unittest.TestCase):
             self.assertEqual(tunnel.test(login()), (False, "No SSH answer (timed out)."))
 
 
+class Connecting(unittest.TestCase):
+    def probe(self, out):
+        with mock.patch.object(tunnel.sshrun, "run", return_value=Result(0, out, "")) as run:
+            said = tunnel.probe(login(), "192.168.1.20", 443)
+        return said, run.call_args[0][1]
+
+    def test_probe_checks_nc_on_the_devices_own_ssh_first(self):
+        said, command = self.probe("open\n")
+        self.assertEqual(said, "open")
+        self.assertLess(command.index("nc -z -w 2 $S $P"), command.index("nc -z -w 3 192.168.1.20 443"))
+        self.assertIn("$SSH_CONNECTION", command)
+        self.assertEqual(self.probe("garbage")[0], "down")
+        self.assertEqual(self.probe("")[0], "down")
+
+    def test_check_reach_says_why_or_leaves_it_unknown(self):
+        for out, error in (("refused", "refused port 443"), ("silent", "can't reach 192.168.1.20")):
+            with mock.patch.object(tunnel.sshrun, "run", return_value=Result(0, out, "")), \
+                    self.assertRaises(tunnel.TunnelError) as caught:
+                tunnel.check_reach(login(), "192.168.1.20", 443, "Radio 1")
+            self.assertIn(error, str(caught.exception))
+        for out in ("open", "up", "down"):  # (up and down: its nc can't check ports)
+            with mock.patch.object(tunnel.sshrun, "run", return_value=Result(0, out, "")):
+                self.assertEqual(tunnel.check_reach(login(), "192.168.1.20", 443), out)
+
+    def test_routed_only_by_its_own_routes(self):
+        state = tunnel.parse_state(STATE + "10.20.0.0/16 via 192.0.2.1 dev br0\n")
+        self.assertTrue(tunnel.routed(state, "10.20.3.4"))
+        self.assertFalse(tunnel.routed(state, "172.16.0.5"))  # (the default route only)
+        self.assertFalse(tunnel.routed(state, "192.0.2.44"))  # (its own subnet)
+
+    def test_typed_address_host_key_names_the_tunnel_too(self):
+        self.assertEqual(tunnel.target_alias(login(), "192.168.1.20"), "203.0.113.10-2222-192.168.1.20")
+
+
 class CommandLine(unittest.TestCase):
     def test_tunnel_options(self):
         opts = core.parse_args(["--tunnel", "203.0.113.10:2222", "--tunnel-user", "admin"])

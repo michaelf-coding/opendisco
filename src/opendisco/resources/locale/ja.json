@@ -1778,5 +1778,8 @@
  "Any address the jump device reaches. On a subnet it isn't on, it gets a temporary address there first, removed when the connection closes.": "ジャンプデバイスが届く任意のアドレス。属していないサブネットでは、先にそこへ一時アドレスを追加し、接続を閉じると削除します。",
  "Connections close when the tunnel disconnects or this window closes. The browser warns about the device's self-signed certificate.": "トンネルを切断するかこのウィンドウを閉じると接続は閉じます。ブラウザはデバイスの自己署名証明書について警告します。",
  "Look for factory-reset gear (192.168.1.x)": "工場出荷状態の機器を探す（192.168.1.x）",
- "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "スキャン中はジャンプデバイスに 192.168.1.0/24 の一時アドレスを追加し、後で削除します。デバイス自身の通信がそのサブネットを使う場合は行いません。"
+ "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "スキャン中はジャンプデバイスに 192.168.1.0/24 の一時アドレスを追加し、後で削除します。デバイス自身の通信がそのサブネットを使う場合は行いません。",
+ "The tunnel is disconnected: pick Tunnel as the Mode and press Scan to open it again.": "トンネルは切断されています。もう一度開くには、モードで「トンネル」を選び、「スキャン」を押してください。",
+ "{name} can't check {ip}'s port {port} (no usable nc), and {ip} doesn't answer ping: trying anyway.": "{name} は {ip} のポート {port} を確認できません（使える nc がありません）。{ip} は ping にも応答しません。このまま試します。",
+ "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} は {ip} のポート {port} を確認できません（使える nc がありません）。このまま試します。"
 }
