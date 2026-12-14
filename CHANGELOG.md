@@ -20,6 +20,18 @@ and known issues.
   instead of looking saved until the next start. A `settings.json` edited by hand with a
   `"language"` that isn't a language code (a list, say) no longer stops OpenDisco from opening:
   it uses the system's language, and other settings are kept.
+- **Login limits**: OpenDisco stops trying to log in to a device that rejected 3 logins in 15
+  minutes, and to any device after 10 rejected logins in 15 minutes, and says how long to wait.
+  The default-login check has a separate limit of 6 rejected logins per device a day, so it
+  can't lock you out of a device. The limits hold across restarts and the command line.
+- **Default-login check**: it now checks only devices at private addresses (10.x, 172.16-31.x,
+  192.168.x), shared addresses (100.64-127.x) and link-local addresses (169.254.x). Devices at
+  public addresses are never checked.
+- **Change login** (airMAX): while the new login is applied, OpenDisco checks progress with the
+  login that works, instead of sending the new password before the device takes it.
+- **Tunnel mode**: Connect to device adds a temporary address on the jump device only in a
+  private or shared network, never in the subnet of the jump device's default gateway, and
+  never on an alias interface the device already uses.
 
 ## 2.1.0 (2026-12-14)
 
