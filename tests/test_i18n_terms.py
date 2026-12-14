@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
@@ -45,6 +46,16 @@ class TestI18nBehavior(unittest.TestCase):
         self.assertEqual(i18n.match("en-US"), "en")
         self.assertEqual(i18n.choose("es"), "es")
         self.assertEqual(i18n.choose("ja"), "ja")
+
+    def test_a_hand_edited_language_setting_is_the_systems(self):
+        # settings.json's "language" as a list or object stopped startup with a TypeError (#103)
+        with mock.patch.object(i18n, "system_languages", return_value=[]):
+            for value in ([], {}, None, 7, "xx", "system"):
+                with self.subTest(value=value):
+                    self.assertEqual(i18n.choose(value), i18n.ENGLISH)
+                    self.assertEqual(i18n.setting_value(value), i18n.SYSTEM)
+        for code in i18n.LANGUAGES:
+            self.assertEqual(i18n.setting_value(code), code)
 
     def test_fill_english_and_japanese_wide_cjk_wrapping(self):
         en_wrapped = i18n.fill("This is a moderately long sentence that should wrap cleanly across lines.", 25)

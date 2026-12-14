@@ -105,6 +105,52 @@ class MoveOldData(unittest.TestCase):
         self.assertTrue((new / "networks.txt").exists())
         self.assertFalse((new / "python" / "bin").exists())
 
+    def test_a_folder_holding_only_finders_or_explorers_files_is_not_in_use(self):
+        # A .DS_Store from opening the new folder in Finder made it count as in use: the earlier
+        # folder was skipped, and marked so for good (#104)
+        self.new.mkdir(parents=True)
+        for name in (".DS_Store", "._settings.json", "Thumbs.db", "desktop.ini", ".localized"):
+            (self.new / name).write_bytes(b"\0")
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual((self.new / "settings.json").read_text(), (self.old / "settings.json").read_text())
+        self.assertEqual((self.marker()["done"], self.marker()["from"]), (True, str(self.old)))
+
+    def test_an_earlier_folder_holding_only_finders_files_is_passed_over(self):
+        newer = self.top / "Michael-Froehlke-not" / "x"  # (any path: earlier_folders is what decides)
+        newer.mkdir(parents=True)
+        (newer / ".DS_Store").write_bytes(b"\0")
+        with mock.patch.object(datafolder, "earlier_folders", return_value=[newer, self.old]):
+            self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual(self.marker()["from"], str(self.old))
+        self.assertTrue((self.new / "known_hosts").exists())
+
+    def test_an_earlier_folder_skipped_by_an_earlier_version_is_brought_over_now(self):
+        self.new.mkdir(parents=True)
+        (self.new / ".DS_Store").write_bytes(b"\0")
+        datafolder._write(self.new / datafolder.MARKER, {"done": True, "from": None})  # what 2.0 and 2.1 wrote
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        (self.new / ".DS_Store").unlink()
+        self.assertSameFiles(self.old, self.new)
+        self.assertEqual((self.marker()["done"], self.marker()["from"]), (True, str(self.old)))
+
+    def test_a_skipped_earlier_folder_never_overwrites_what_is_here_since(self):
+        self.new.mkdir(parents=True)
+        (self.new / "settings.json").write_text("saved since")
+        datafolder._write(self.new / datafolder.MARKER, {"done": True, "from": None})
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual((self.new / "settings.json").read_text(), "saved since")
+        self.assertFalse((self.new / "known_hosts").exists())
+
+    def test_a_first_install_is_not_written_again_each_time(self):
+        shutil.rmtree(self.top / "Nekobyte-Coding")
+        shutil.rmtree(self.top / "Unknown")
+        datafolder.move_old_data(self.new)
+        written = self.marker()["time"]
+        with mock.patch.object(datafolder, "_write") as write:
+            self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        write.assert_not_called()
+        self.assertEqual(self.marker()["time"], written)
+
     def test_windows_folder(self):
         with mock.patch.object(datafolder.sys, "platform", "win32"), \
                 mock.patch.dict(datafolder.os.environ, {"LOCALAPPDATA": str(self.top)}):

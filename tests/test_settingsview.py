@@ -154,6 +154,15 @@ from opendisco import app as appmod
 appmod.OpenDiscoApp._launch_checks = lambda self: None  # nothing on the network
 appmod.OpenDiscoApp._let_shrink = lambda self, label, lines=False: None  # (asks the real backends' widgets)
 terms.agreed = lambda folder: True
+if sys.argv[2].startswith("language="):  # a settings.json someone edited by hand, there before the app opens
+    load = appmod.OpenDiscoApp._load_settings
+
+    def edited(self):
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        self.settings_path.write_text(json.dumps({"language": json.loads(sys.argv[2][len("language="):]),
+                                                  "check_firmware": False}))
+        return load(self)
+    appmod.OpenDiscoApp._load_settings = edited
 app = appmod.main()
 out = {}
 
@@ -188,6 +197,14 @@ def saved():
     except OSError:
         return {}
 
+
+if sys.argv[2].startswith("language="):
+    app.preferences()
+    window = next(w for w in app.windows if w is not app.main_window and not w.closed)  # (its title translated)
+    out["shown"] = of_kind(window.content, "Selection")[0].value
+    out["in memory"] = [app.settings.get("language"), app.settings.get("check_firmware")]
+    print(json.dumps(out))
+    sys.exit(0)
 
 if phone:
     app.preferences()
@@ -261,6 +278,38 @@ after = saved()
 out["save"] = {"closed": window.closed, "new": {k: after[k] for k in after if after[k] != before.get(k)},
                "file": app.networks_path.read_text(encoding="utf-8") == file_before + "\n10.77.0.0/24\n",
                "open": app.close_settings is None and app.networks is None}
+
+# settings.json can't be written (permission denied, a full disk): Save keeps the window open with
+# what was picked, says so, and the settings stay as they were; Save again once it can be written
+from opendisco import util
+write = util.atomic_write_text
+unwritable = {}
+for name, error in (("denied", PermissionError(13, "Permission denied")), ("full", OSError(28, "No space left on device"))):
+    def fail(*args, error=error, **kwargs):
+        raise error
+    util.atomic_write_text = fail
+    before = saved()
+    window = settings_window()
+    choose(window, 0)
+    of_kind(window.content, "Selection")[0].value = "日本語"
+    choose(window, 1)
+    of_kind(window.content, "Switch")[0].value = True
+    press(window, "Save")
+    unwritable[name] = {"closed": window.closed, "saved same": saved() == before,
+                        "in memory": [app.settings.get("language"), app.settings.get("check_firmware")],
+                        "says": [t for t in texts(window.content) if error.strerror in t],
+                        "picked": of_kind(window.content, "Switch")[0].value}
+    util.atomic_write_text = write
+    press(window, "Save")
+    unwritable[name]["again"] = {"closed": window.closed, "saved": [saved().get("language"),
+                                                                    saved().get("check_firmware")]}
+    window = settings_window()  # back as it was for the rest
+    choose(window, 0)
+    of_kind(window.content, "Selection")[0].value = "Español"
+    choose(window, 1)
+    of_kind(window.content, "Switch")[0].value = False
+    press(window, "Save")
+out["unwritable"] = unwritable
 
 # Cancel: nothing changes
 before = saved()
@@ -369,6 +418,16 @@ class TheDesktopWindow(unittest.TestCase):
         self.assertTrue(save["open"])
         self.assertEqual(self.out["reopened"], [[False, True], 5, "10.20.0.0/24"])
 
+    def test_save_when_settings_cannot_be_written_keeps_the_window_and_the_old_settings(self):
+        for name, said in self.out["unwritable"].items():
+            with self.subTest(name):
+                self.assertFalse(said["closed"])
+                self.assertTrue(said["saved same"])
+                self.assertEqual(said["in memory"], ["es", False])  # as they were, not as picked
+                self.assertEqual(len(said["says"]), 1)
+                self.assertIs(said["picked"], True)  # still there, to Save again
+                self.assertEqual(said["again"], {"closed": True, "saved": ["ja", True]})
+
     def test_cancel_changes_nothing(self):
         cancel = self.out["cancel"]
         self.assertTrue(cancel["closed"])
@@ -383,6 +442,20 @@ class TheDesktopWindow(unittest.TestCase):
 
     def test_a_switch_the_list_does_not_know_still_shows(self):
         self.assertEqual(self.out["new switch"][-1], "A new switch")
+
+
+class AHandEditedLanguage(unittest.TestCase):
+    def test_the_app_opens_with_the_systems_language_and_keeps_the_other_settings(self):
+        for value in ([], {}, None, 7, "xx", '"ja"'):
+            with self.subTest(value=value):
+                out = run_child("language=" + (value if isinstance(value, str) and value.startswith('"')
+                                               else json.dumps(value)))
+                if value == '"ja"':
+                    self.assertEqual(out["shown"], "日本語")
+                    self.assertEqual(out["in memory"], ["ja", False])
+                else:
+                    self.assertEqual(out["shown"], "System")
+                    self.assertEqual(out["in memory"], ["system", False])
 
 
 class ThePhonesPage(unittest.TestCase):

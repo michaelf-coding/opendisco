@@ -697,9 +697,13 @@ class OpenDiscoApp(toga.App):
             except OSError:
                 pass
             return {}
+        if i18n.SETTING in settings:  # a hand-edited list or object would stop startup and Settings
+            settings[i18n.SETTING] = i18n.setting_value(settings[i18n.SETTING])
         return settings
 
-    def _save_settings(self):
+    def _save_settings(self) -> OSError | None:
+        """Writes settings.json; the OSError when it couldn't be (most callers carry on: the
+        settings stay as they are while the app is open)."""
         try:
             settings = self.demo.saved_settings(self.settings) if self.demo else self.settings  # never the demo's
             with core.FACTORY_LOGINS_LOCK:
@@ -711,8 +715,9 @@ class OpenDiscoApp(toga.App):
             # Unique temp file beside it, then swapped in: concurrent runs or a full disk can't corrupt it
             payload = json.dumps(snap, indent=1)
             util.atomic_write_text(self.settings_path, payload, encoding="utf-8")
-        except OSError:
-            pass
+        except OSError as e:
+            return e
+        return None
 
     def _private_data(self):
         """macOS and Linux: the data folder (config backups with password hashes and secrets,
@@ -4231,7 +4236,7 @@ class OpenDiscoApp(toga.App):
             language_said.text = self._wrap("\n".join(dict.fromkeys(said)))
 
         language = toga.Selection(items=list(names.values()),
-                                  value=names.get(self.settings.get(i18n.SETTING), names[i18n.SYSTEM]),
+                                  value=names[i18n.setting_value(self.settings.get(i18n.SETTING))],
                                   style=Pack(flex=1))
         language.on_change = language_changed
         languages = [toga.Box(style=Pack(direction=ROW, align_items="center", gap=8), children=[
@@ -4313,7 +4318,7 @@ class OpenDiscoApp(toga.App):
             language_said.text = self._wrap("\n".join(dict.fromkeys(said)))
 
         language = toga.Selection(items=list(names.values()), style=Pack(width=220),
-                                  value=names.get(self.settings.get(i18n.SETTING), names[i18n.SYSTEM]))
+                                  value=names[i18n.setting_value(self.settings.get(i18n.SETTING))])
         language.on_change = language_changed
         parts["language"] = [toga.Box(style=row, children=[toga.Label(_("Language")), language]), language_said]
         looks = {code: _(name) for code, name in mainview.APPEARANCES.items()}
@@ -4338,6 +4343,7 @@ class OpenDiscoApp(toga.App):
                                         placeholder=_("10.20.0.0/24   # a subnet or an address a line"),
                                         style=Pack(flex=1, font_family="monospace", font_size=11))
         sweep_said, networks_said = toga.Label("", style=Pack(flex=1)), toga.Label("", style=Pack(flex=1))
+        save_said = toga.Label("", style=Pack(flex=1))  # beside Cancel and Save: settings.json couldn't be written
         opened = {"sweep": sweep.value, "networks": None}  # the lists as they were, to tell a change
         swept = records.sweep_targets(self.settings.get(records.SWEEP_KEY))
         if swept:
@@ -4428,21 +4434,33 @@ class OpenDiscoApp(toga.App):
                     found.append((settingsview.NETWORKS, networks_said, wrong))
             return found
 
-        def apply() -> bool:
+        def apply() -> str:
             """Every section's changes at once: the changed settings into settings.json, the
-            networks file, the look. False when the networks file couldn't be written."""
+            networks file, the look. "" when saved, else what couldn't be written: "networks"
+            or "settings" (then the settings are as they were before Save)."""
             if self.networks is not None and self.networks.value != opened["networks"]:
                 if not self.on_save_networks():  # first: if it can't be written, nothing else is saved yet
-                    return False
+                    return "networks"
             if sweep.value != opened["sweep"]:
                 changes[records.SWEEP_KEY] = [line.rstrip() for line in sweep.value.strip().splitlines()]
             turns = mainview.APPEARANCE_KEY in changes
             if changes:
+                missing = object()
+                before = {key: self.settings.get(key, missing) for key in changes}
                 self.settings.update(changes)
-                self._save_settings()
+                error = self._save_settings()
+                if error is not None:  # not on disk, so not in use either: they'd be gone after a restart
+                    for key, value in before.items():
+                        if value is missing:
+                            self.settings.pop(key, None)
+                        else:
+                            self.settings[key] = value
+                    save_said.text = self._wrap(tr("Couldn't save {path}: {error}", path=self.settings_path,
+                                                   error=error.strerror or error))
+                    return "settings"
             if turns:
                 self._apply_appearance()
-            return True
+            return ""
 
         def leave():
             close, self.close_settings, self.networks, self.settings_pages = self.close_settings, None, None, []
@@ -4456,9 +4474,13 @@ class OpenDiscoApp(toga.App):
             if wrong:  # stays open on the first list with a mistake, saying what's wrong; nothing is saved yet
                 show(wrong[0][0])
                 return
-            if not apply():  # the networks file couldn't be written: nothing is saved yet
+            save_said.text = ""
+            failed = apply()
+            if failed == "networks":  # the networks file couldn't be written: nothing is saved yet
                 networks_said.text = self._wrap(self.status.text)
                 show(settingsview.NETWORKS)
+                return
+            if failed:  # settings.json couldn't be written: stays open with what was picked, to Save again
                 return
             leave()
 
@@ -4466,8 +4488,8 @@ class OpenDiscoApp(toga.App):
             self.close_settings = self.networks = None
             self.settings_pages = []
 
-        finish = toga.Box(style=Pack(direction=ROW, gap=8), children=[
-            toga.Box(style=Pack(flex=1)), toga.Button(_("Cancel"), on_press=lambda widget, **kwargs: leave()),
+        finish = toga.Box(style=Pack(direction=ROW, gap=8, align_items="center"), children=[
+            save_said, toga.Button(_("Cancel"), on_press=lambda widget, **kwargs: leave()),
             toga.Button(_("Save"), on_press=save)])
         # The list is as wide as its longest name needs in bold ("Credenciales guardadas"), the window with it
         listed = max(180, round(8.5 * max(i18n.width(button.text) for button in buttons.values())) + 40)

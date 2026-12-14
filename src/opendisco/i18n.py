@@ -116,10 +116,16 @@ def system_languages() -> list:
     return [tag for tag in os.environ.get("LANGUAGE", "").split(":") if tag] + ([locale] if locale else [])
 
 
+def setting_value(setting) -> str:
+    """settings.json's "language" as Settings can show it: a language offered here, else SYSTEM
+    (for none, a code this version doesn't have, or a hand-edited list, object or number)."""
+    return setting if isinstance(setting, str) and setting in LANGUAGES else SYSTEM
+
+
 def choose(setting: str | None) -> str:
-    """The language to speak for settings.json's "language": its own, or with "system" (or none)
-    the first of the system's languages offered here, else English."""
-    if setting in LANGUAGES:
+    """The language to speak for settings.json's "language": its own, or with "system" (or none,
+    or anything else) the first of the system's languages offered here, else English."""
+    if isinstance(setting, str) and setting in LANGUAGES:
         return setting
     return next((code for code in map(match, system_languages()) if code), ENGLISH)
 

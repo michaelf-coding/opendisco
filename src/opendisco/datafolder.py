@@ -35,6 +35,9 @@ LEGACY_FOLDERS = {"com.michaelfroehlke.opendisco": ("*.opendisco", "*.ubnt-disco
                   "OpenDisco": ("UBNT Discovery Reloaded", "UBNT Discover"),
                   "opendisco": ("ubnt-discover", "ubnt_discover")}
 NOT_DATA = ("python",)  # the portable Linux version's Python environment, kept in the folder: not data
+# Finder's and Explorer's own files (and macOS's "._" AppleDouble files): a folder holding only
+# these isn't in use. Lower case: Windows' names (Thumbs.db, desktop.ini) vary in case.
+OS_METADATA = (".ds_store", ".localized", "thumbs.db", "ehthumbs.db", "desktop.ini")
 MARKER = ".moved.json"  # {"done": bool, "from": the earlier folder or None, "time": ...}
 STAGING = ".copying-"  # <data folder's name><this>...: a copy being made beside the data folder
 in_use = None  # the earlier folder, when move_old_data couldn't bring it over this time
@@ -61,8 +64,14 @@ def earlier_folders(new: Path) -> list[Path]:
     return [p for p in found if p != new and p.is_dir()]
 
 
+def _is_os_metadata(name: str) -> bool:
+    """A file the system leaves in any folder it shows (Finder, Explorer): not the app's data."""
+    return name.lower() in OS_METADATA or name.startswith("._")
+
+
 def _has_data(folder: Path) -> bool:
-    return folder.is_dir() and any(p.name not in (*NOT_DATA, MARKER) for p in folder.iterdir())
+    return folder.is_dir() and any(p.name not in (*NOT_DATA, MARKER) and not _is_os_metadata(p.name)
+                                   for p in folder.iterdir())
 
 
 def _files(folder: Path) -> dict[str, Path]:
@@ -225,8 +234,15 @@ def move_old_data(new: Path) -> Path:
         new.mkdir(parents=True, exist_ok=True)
         with _move_lock(new):
             state = _read(marker)
-            if state.get("done"):
+            if state.get("done") and (state.get("from") or _has_data(new)):
                 return new
+            if state.get("done"):
+                # Marked done with nothing brought, yet nothing's here: an earlier version took a
+                # folder holding only Finder's or Explorer's files (.DS_Store) as in use and skipped
+                # the earlier folder. With no data here to overwrite, look again.
+                if not any(_has_data(p) for p in earlier_folders(new)):
+                    return new  # (still a first install: the note stands)
+                state = {}
             old = Path(state["from"]) if state.get("from") else None
             if old is None:
                 if _has_data(new):  # in use already, as it's named now: nothing to bring
