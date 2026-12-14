@@ -380,15 +380,24 @@ def _forget_factory_login(d) -> None:
             pass
 
 
+# The default-login check sends logins only to addresses in private networks (RFC 1918), shared
+# address space (RFC 6598, carrier-grade NAT) and link-local: where an operator's own gear sits.
+# A public address is never tried, whatever was scanned.
+PROBE_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                      "100.64.0.0/10", "169.254.0.0/16"))
+
+
 def _probeable_ip(ip: str) -> bool:
     if not isinstance(ip, str) or not ip:
         return False
-    if core._usable_ip(ip):
-        return True
     try:
         addr = ipaddress.IPv4Address(ip)
     except ValueError:
         return False
+    if not any(addr in net for net in PROBE_NETS):
+        return False
+    if core._usable_ip(ip):
+        return True
     return addr.is_link_local and not (ip.endswith(".0") or ip.endswith(".255"))
 
 
