@@ -49,7 +49,17 @@ and known issues.
   whole, for restoring.
 - **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
   airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
-  again after the change, the device puts that config back and restarts.
+  again after the change, the device puts that config back and restarts. If applying fails
+  another way after the timer is set (the device stops taking the login, for example), the
+  timer stays set and the message says so. OpenDisco confirms the timer is gone before it says
+  the change is kept.
+- **Change login** (EdgeOS): a new password gets the same 10-minute timer. If the new password
+  doesn't work, the router goes back to its earlier login and restarts.
+- **Tunnel mode**: if adding a temporary address on the jump device can't be confirmed (the
+  connection drops, or the answer can't be read), OpenDisco removes any address it may have
+  added.
+- **Scan**: when a scan can't start because of its settings (a public network the networks file
+  doesn't list, say), the message says why instead of showing an exit code.
 - **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
   removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts
   the updated terms at the next start.

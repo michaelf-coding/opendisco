@@ -178,6 +178,21 @@ class TemporaryAddresses(unittest.TestCase):
         look = tunnel.tunnel_command(p, "/tmp/x")
         self.assertIn('! ifconfig br0:od 2>/dev/null | grep -q "inet " && ifconfig br0:od', look)
 
+    def test_an_answer_it_cannot_read_takes_any_added_address_off_again(self):
+        dropped = SSHError("No SSH answer from 203.0.113.10 port 2222 (timed out).", "timeout")
+        with mock.patch.object(tunnel.sshrun, "run", side_effect=[dropped, Result(0, "", "")]) as run:
+            with self.assertRaises(SSHError):
+                tunnel.add_alias(self.login(), tunnel.parse_state(STATE), "192.168.50.20", "o1")
+        cleanup = run.call_args_list[1][0][1]
+        self.assertIn("ip addr del 192.168.50.250/24 dev br0", cleanup)
+        self.assertIn("then ifconfig br0:o1 down", cleanup)
+        self.assertNotIn("192.0.2.20", cleanup)  # never its own address
+        with mock.patch.object(tunnel.sshrun, "run", side_effect=[Result(0, "garbled\n", ""),
+                                                                  Result(0, "", "")]) as run:
+            with self.assertRaises(tunnel.TunnelError):
+                tunnel.add_alias(self.login(), tunnel.parse_state(STATE), "192.168.50.20", "o1")
+        self.assertEqual(run.call_count, 2)
+
 
 class CheckScope(unittest.TestCase):
     def test_public_addresses_are_never_tried(self):
