@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from opendisco import credprobe, devicetools, sshcommon, tunnel  # noqa: E402
+from opendisco import core, credprobe, devicetools, records, sshcommon, tunnel  # noqa: E402
 from opendisco.sshcommon import Login, Result, SSHError  # noqa: E402
 
 STATE = ("@@addr\n1: lo    inet 127.0.0.1/8 scope host lo\n5: br0    inet 192.0.2.20/24 brd 192.0.2.255 scope "
@@ -181,3 +181,37 @@ class CheckScope(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PublicNetworks(unittest.TestCase):
+    """A public network is scanned only when the networks file lists it."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.networks = os.path.join(self.dir, "networks.txt")
+        Path(self.networks).write_text("192.168.1.0/24\n", encoding="utf-8")
+
+    def parse(self, *argv):
+        with mock.patch("sys.stderr"):
+            return core.parse_args(["--networks", self.networks, *argv])
+
+    def test_private_and_shared_networks_need_no_listing(self):
+        for target in ("10.0.0.0/24", "172.20.1.0/24", "100.64.5.0/24", "169.254.1.0/24"):
+            self.assertEqual(self.parse(target).targets, [target])
+
+    def test_unlisted_public_networks_are_refused(self):
+        for argv in (["198.51.100.0/24"], ["203.0.113.5"], ["--alias", "198.51.100.0/24"]):
+            with self.assertRaises(SystemExit, msg=argv):
+                self.parse(*argv)
+
+    def test_listed_public_networks_are_scanned(self):
+        Path(self.networks).write_text("198.51.100.0/24\n", encoding="utf-8")
+        self.assertEqual(self.parse("198.51.100.0/25").targets, ["198.51.100.0/25"])
+        with self.assertRaises(SystemExit):
+            self.parse("198.51.101.0/24")  # outside the listed network
+
+    def test_settings_name_the_unlisted_sweep_targets(self):
+        targets = ["10.0.0.0/24", "198.51.100.0/24", "203.0.113.0/24"]
+        self.assertEqual(records.undeclared_public(targets, "203.0.113.0/24 # site B\n"), ["198.51.100.0/24"])
+        self.assertEqual(records.undeclared_public(targets[:1], ""), [])
