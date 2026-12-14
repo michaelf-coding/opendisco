@@ -200,9 +200,9 @@ def _budget(login: Login) -> str:
 
 
 def _target_key(login: Login) -> str:
-    """Who the login is for: its host key alias (the device's MAC when known, else its address and
-    the tunnel's port), hashed so the file lists no addresses."""
-    return hashlib.sha256(f"{login.alias}|{login.ip}".encode("utf-8")).hexdigest()[:20]
+    """Who the login is for: its address and port (not its host key alias, which changes once the
+    device's MAC is known), hashed so the file lists no addresses."""
+    return hashlib.sha256(f"{login.ip}|{getattr(login, 'port', 22)}".encode("utf-8")).hexdigest()[:20]
 
 
 def _limits_path(login: Login) -> Path | None:

@@ -33,6 +33,7 @@ here runs in a worker thread.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -535,6 +536,30 @@ def _md5(path: Path) -> str:
 # Installing
 # ---------------------------------------------------------------------------
 
+REVERT_FILES = "/tmp/opendisco-revert-*"  # what an Apply's revert timer keeps (revert_command)
+
+
+def clear_reverts(login: sshrun.Login, stop=None) -> None:
+    """Stop any revert timer an earlier change left on the device (one the app couldn't reach again
+    to stop), so it can't restore a config or restart the device during this change."""
+    try:
+        sshrun.run(login, f"rm -f {REVERT_FILES}", timeout=30, stop=stop)
+    except sshrun.SSHError as e:
+        if e.kind in ("auth", "key", "cancelled", "limited"):
+            raise  # (the change itself would only be refused the same way)
+
+
+def _clears_reverts(fn):
+    """A device change: clear_reverts first."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        login = auditlog._login_of(args, kwargs)
+        if login is not None:
+            clear_reverts(login, kwargs.get("stop"))
+        return fn(*args, **kwargs)
+    return wrapper
+
+
 def detached(command: str, log: str, run: str = "") -> str:
     """Run a command on the device so it carries on when the SSH session ends (it ignores the
     hang-up), its output and exit code going to a log file there. With run, the log first
@@ -554,6 +579,7 @@ INSTALL_STARTS = (N_("Starting the installation. The device restarts on its own:
 
 
 @auditlog.audited("install firmware")
+@_clears_reverts
 def install_firmware(d, login: sshrun.Login, path: Path, report, stop=None, version: str = "") -> float:
     """Copy the firmware to the device, check it there and start the installer, then wait for
     the device to go down and come back. report(text, percent or None). version: the release's,
@@ -925,15 +951,18 @@ _CANT_TELL = {
 # Once the app has reached it again after applying, the app stops the timer; if the app can't,
 # the timer puts the copy back as the saved config and restarts the device, REVERT_AFTER seconds
 # after the change, so a config that cuts the device off undoes itself.
-REVERT_AFTER = 300
+REVERT_AFTER = 600  # well past the longest wait for the outcome (confirm_within, 300 s) and stopping it
 _REVERT_FROM = {"airos": AIROS_RUNNING, "edgeos": EDGEOS_CONFIG}
+# What the device must be able to do for the timer to restore and restart it on its own
+_REVERT_CAN = {"airos": "true", "edgeos": "sudo -n true >/dev/null 2>&1"}
 _REVERT_TO = {"airos": f"cp {{copy}} {AIROS_CONFIG} && {AIROS_SAVE} && reboot",
               "edgeos": f"sudo -n cp {{copy}} {EDGEOS_CONFIG} && sudo -n /sbin/reboot"}
 REVERT_NOTE = N_("If the app can't reach the device again, it goes back by itself to the config it ran before and "
                  "restarts, {minutes} minutes after the change.")
 REVERT_MISSED = N_("The app couldn't reach it again to keep the change, so it goes back by itself to the config it "
                    "ran before and restarts, {minutes} minutes after the change.")
-REVERT_NONE = N_("It isn't set to go back automatically: the device had no copy of the config it ran.")
+REVERT_NONE = N_("It isn't set to go back automatically: the device couldn't keep a copy of its config, or "
+                 "couldn't restart on its own.")
 
 
 def revert_command(kind: str, run: str, after: float = REVERT_AFTER) -> tuple:
@@ -943,8 +972,10 @@ def revert_command(kind: str, run: str, after: float = REVERT_AFTER) -> tuple:
     source, restore = _REVERT_FROM[kind], _REVERT_TO[kind].format(copy=copy)
     timer = (f"sh -c 'trap \"\" HUP; sleep {int(after)}; if [ -e {mark} ]; then rm -f {mark}; {restore}; fi; "
              f"rm -f {copy}' </dev/null >/dev/null 2>&1 &")
-    return (f"if [ -s {source} ] && (umask 077; cp {source} {copy}) && [ -s {copy} ]; then touch {mark}; {timer} "
-            "echo opendisco-armed; fi", (mark, copy))
+    same = f"{{ cmp -s {source} {copy} 2>/dev/null || [ \"$(md5sum < {source})\" = \"$(md5sum < {copy})\" ]; }}"
+    return (f"if {_REVERT_CAN[kind]} && [ -s {source} ] && (umask 077; cp {source} {copy}) && {same}; then "
+            f"touch {mark}; {timer} echo opendisco-armed; else rm -f {copy}; fi", (mark, copy))
+
 
 
 def _revert_minutes(after: float = REVERT_AFTER) -> int:
@@ -990,6 +1021,7 @@ def _with_revert(e: LostConnection, logins: list, files: tuple | None, stop=None
 
 
 @auditlog.audited("write config")
+@_clears_reverts
 def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=None,
                  new_login: sshrun.Login | None = None, confirm_within: float = 240, check_tools: bool = False) -> str:
     """Write the config and save it to flash; with apply, apply it in place too (rc.softrestart
@@ -1320,6 +1352,7 @@ def boot_lines(text: str) -> list:
 
 
 @auditlog.audited("write config")
+@_clears_reverts
 def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=None,
                  confirm_within: float = 300) -> str:
     """Save an EdgeRouter's config for the next boot, or load, commit and save it now. Staged and
@@ -1898,6 +1931,7 @@ def _uptime(login: sshrun.Login, stop=None) -> float | None:
 
 
 @auditlog.audited("restart")
+@_clears_reverts
 def reboot(login: sshrun.Login, d, report=None, stop=None, within: float = 600) -> float:
     """Restart the device with its family's command (REBOOT) and wait until it's back: it has
     stopped answering, or its uptime started again. report(text). Returns the seconds it took."""
@@ -2564,6 +2598,7 @@ EDGEOS_LOGIN_FAILURES = {
 
 
 @auditlog.audited("change login")
+@_clears_reverts
 def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, report=None, stop=None,
                         confirm_within: float = 240) -> str:
     """Change an EdgeRouter's login (the steps of edgeos_login): the new login or password committed

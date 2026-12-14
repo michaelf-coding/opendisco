@@ -1021,7 +1021,7 @@ async def routed_ssh(app, d):
         argv = sshrun.ssh_command(sshrun.last_hop(login), sshrun.nested_command(login, None), "-tt")
     else:
         argv = sshrun.ssh_command(login, None)
-    app._show_terminal(app.term.open(d.key, "ssh", title, argv, login.passwords))
+    app._show_terminal(app.term.open(d.key, "ssh", title, argv, login.passwords, login))
 
 
 async def routed_ping(app, d):

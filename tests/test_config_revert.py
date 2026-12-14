@@ -68,6 +68,38 @@ class ApplyRevert(unittest.TestCase):
         self.assertIn(f"sudo -n cp /tmp/opendisco-revert-test03.cfg {devicetools.EDGEOS_CONFIG} && sudo -n /sbin/reboot",
                       command)
         self.assertIn(f"sleep {devicetools.REVERT_AFTER};", command)
+        self.assertTrue(command.startswith("if sudo -n true"), "no revert without a restart it can do")
+
+    def test_the_timer_outlasts_the_wait_for_the_outcome(self):
+        self.assertGreaterEqual(devicetools.REVERT_AFTER, 300 + 240)
+
+    def test_a_copy_that_differs_arms_nothing(self):
+        command, _files = devicetools.revert_command("airos", "test04", after=1)
+        command = command.replace("(umask 077; cp", "(umask 077; echo changed >>", 1).replace(
+            f" {devicetools.AIROS_RUNNING} /tmp/opendisco-revert-test04.cfg)", " /tmp/opendisco-revert-test04.cfg)", 1)
+        self.assertNotIn("opendisco-armed", demossh.run(self.login, command).out)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_change_stops_a_timer_left_from_before(self):
+        command, _files = devicetools.revert_command("airos", "test05", after=600)
+        self.assertIn("opendisco-armed", demossh.run(self.login, command).out)
+        devicetools.clear_reverts(self.login)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_every_device_change_clears_first(self):
+        class Cleared(Exception):
+            pass
+
+        changes = [lambda: devicetools.install_firmware(None, self.login, Path("x"), None),
+                   lambda: devicetools.write_config(self.login, "x=1\n", True),
+                   lambda: devicetools.write_edgeos(self.login, "x {\n}\n", True),
+                   lambda: devicetools.reboot(self.login, None),
+                   lambda: devicetools.change_edgeos_login(self.login, self.login, [])]
+        with mock.patch.object(devicetools, "clear_reverts", side_effect=Cleared) as cleared:
+            for n, change in enumerate(changes, 1):
+                with self.assertRaises(Cleared):
+                    change()
+                self.assertEqual(cleared.call_count, n)
 
 
 if __name__ == "__main__":
