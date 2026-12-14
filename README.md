@@ -637,9 +637,11 @@ Right-click a device in the table (or select it and use the **Device** menu):
 - **Recheck credentials** (and **Check for Default Login** during scans) tests Ubiquiti gear
   for factory logins (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt`, `root`/`ui`) over SSH or, when
   SSH is closed, fingerprinted Ubiquiti HTTPS/HTTP login pages, and optionally checks a chosen
-  saved login. Factory logins are never saved to the credential store; whenever a check or
-  device tool logs in with one, the device is flagged `FACTORY-LOGIN` (an error: red dot in the
-  app, red `❗` on the command line) until the factory login is explicitly rejected or replaced
+  saved login. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
+  (100.64-127.x) and link-local addresses, never a public one (see
+  [Intended use and safeguards](#intended-use-and-safeguards)). Factory logins are never saved
+  to the credential store; whenever a check or device tool logs in with one, the device is
+  flagged `FACTORY-LOGIN` (an error: red dot in the app, red `❗` on the command line) until the factory login is explicitly rejected or replaced
   with **Change login…**. The flag is kept by MAC address with the app's settings, so it
   outlives rescans and restarts.
 - **Back up config** (airMAX, airFiber, LTU, GigaBeam, EdgeOS) reads the device's config and
@@ -1363,6 +1365,29 @@ A real UniFi Express on the test network also showed these:
 
 Any field the tool doesn't recognise shows up under "Unknown TLVs" in `-v`. `--raw` captures
 a packet for decoding.
+
+## Intended use and safeguards
+
+OpenDisco is for technicians working on network equipment they administer: finding it,
+diagnosing it, updating it and securing it. These limits are part of the app, not settings, and
+apply to the app, the command line and Tunnel mode alike:
+
+- **Rejected logins.** After a device rejects 3 logins in 15 minutes, OpenDisco doesn't try
+  another login on it until the 15 minutes have passed, and after 10 rejected logins across all
+  devices in 15 minutes it doesn't try any. It says how long to wait. The counts are kept in
+  `login-limits.json` in the app's data folder (devices hashed, no addresses), so restarting the
+  app or running the command line again doesn't reset them. A login that works clears its
+  device's count.
+- **The default-login check** tries only Ubiquiti's published factory logins, a few per device,
+  each at most once per scan; a device is checked once and again only when its address changes
+  or it looks reset. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
+  (100.64-127.x) and link-local (169.254.x) addresses, never a public one. Its own limit is 6
+  rejected logins per device a day, separate from yours, so it can't lock you out of a device.
+- **Changes to a device** (config, login, firmware, reboot) need that device's admin login and a
+  confirmation, one device at a time. The config before a change is kept as a backup.
+- **Tunnel mode** adds temporary addresses on the jump device only in private or shared
+  networks, never in the subnet of its default gateway, and removes them when the connection
+  closes.
 
 ## Limitations
 
