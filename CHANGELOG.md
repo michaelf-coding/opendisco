@@ -6,7 +6,7 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
-## Unreleased
+## 2.1.0 (2026-12-14)
 
 - **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
   for example through a router's port forward. Pick Tunnel as the Mode and press Scan: the Tunnel
@@ -17,8 +17,8 @@ and known issues.
     192.168.1.0/24 through a temporary address that is always removed afterwards, and skipped
     when the device's own traffic uses that subnet.
   - **Connect to device** opens HTTPS (in the browser, through an SSH port forward) or SSH (in
-    the Terminal tab) to any address the device reaches, adding a temporary address there when
-    the device isn't on that subnet. Open Web UI and Open SSH on the devices found go the same
+    the Terminal tab) to any address the device reaches, adding a temporary address there only
+    when the device can't otherwise reach it. Open Web UI and Open SSH on the devices found go the same
     way. Each connection is listed with Open, Copy and Close; closing the window or Disconnect
     ends them all and removes the temporary addresses.
   - The tunnel's password is kept only while the app is open.
