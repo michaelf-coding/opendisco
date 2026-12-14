@@ -70,6 +70,69 @@ def read_addresses(login, stop=None) -> list:
     return parse_addresses(out)
 
 
+class State(list):
+    """The device's IPv4 addresses (core.Iface), with where this SSH connection comes from (as
+    the device sees it) and the networks it routes somewhere (not its default route)."""
+    client: str = ""
+    routes: list = []
+
+
+STATE_COMMAND = ("echo @@addr; ip -o -4 addr show 2>/dev/null || ifconfig 2>/dev/null; echo @@client; "
+                 "echo $SSH_CONNECTION $SSH_CLIENT; echo @@route; ip -4 route show 2>/dev/null || route -n 2>/dev/null")
+
+
+def read_state(login, stop=None) -> State:
+    return parse_state(sshrun.run(login, STATE_COMMAND, timeout=40, stop=stop).out)
+
+
+def parse_state(text: str) -> State:
+    parts = devicetools.sections(text)
+    state = State(parse_addresses("\n".join(parts.get("addr", []))))
+    client = " ".join(parts.get("client", [])).split()
+    state.client = client[0] if client and _IPV4.fullmatch(client[0]) else ""
+    routes = []
+    for line in parts.get("route", []):
+        f = line.split()
+        try:
+            if f and "/" in f[0]:  # ip route: 192.168.1.0/24 via 10.0.0.1 dev eth0
+                routes.append(ipaddress.IPv4Network(f[0], strict=False))
+            elif len(f) >= 3 and _IPV4.fullmatch(f[0]) and _IPV4.fullmatch(f[2]):  # route -n
+                routes.append(ipaddress.IPv4Network(f"{f[0]}/{f[2]}", strict=False))
+            elif f and _IPV4.fullmatch(f[0]):  # ip route: a host route
+                routes.append(ipaddress.IPv4Network(f"{f[0]}/32"))
+        except ValueError:
+            continue
+    state.routes = [r for r in routes if r.prefixlen > 0]
+    return state
+
+
+def in_use(state, net: ipaddress.IPv4Network) -> str:
+    """Why a temporary address in net could cut the device off ("" when it can't): this SSH
+    connection comes from net, or the device routes net elsewhere (a management network behind
+    a router, say). An address there would send those replies out the wrong way."""
+    client = getattr(state, "client", "")
+    if client and ipaddress.IPv4Address(client) in net:
+        return tr("this connection comes from {ip}", ip=client)
+    own = [i.network for i in state]
+    for route in getattr(state, "routes", ()):
+        if route.overlaps(net) and route not in own:
+            return tr("it routes {net} elsewhere", net=str(route))
+    return ""
+
+
+def host_alias(ip: str, port: int) -> str:
+    """The name the tunnel's host key is filed under: its address, and its port when that isn't
+    22 (two port forwards on one public address are two devices)."""
+    return ip if int(port) == 22 else f"{ip}-{int(port)}"
+
+
+def _free_test(iface: str) -> str:
+    """A shell function free <ip>: true when nothing answers at ip (ARP duplicate address
+    detection on iface where the device has arping, else no ping reply)."""
+    return (f"free() {{ if command -v arping >/dev/null 2>&1; then arping -D -q -c 2 -w 3 -I {iface} $1 "
+            f">/dev/null 2>&1; else ! ping -c 1 -W 1 $1 >/dev/null 2>&1; fi; }}")
+
+
 def parse_addresses(text: str) -> list:
     found = core._parse_ip_addr(text) or core._parse_ifconfig(text)
     return [i for i in found if _IFACE.fullmatch(i.name.split("@")[0]) and i.prefix <= 32]
@@ -98,7 +161,8 @@ def plan(ifaces, factory: bool = True) -> Plan:
         count += r[2] - r[1] + 1
     result = Plan(list(ifaces), kept, own=own)
     main = result.main
-    if factory and main is not None and not any(FACTORY_NET.overlaps(n) for n in nets):
+    if (factory and main is not None and not any(FACTORY_NET.overlaps(n) for n in nets)
+            and not in_use(ifaces, FACTORY_NET)):
         result.alias_iface = main.name.split("@")[0]
     return result
 
@@ -141,7 +205,8 @@ def tunnel_command(p: Plan, path: str) -> str:
         candidates = " ".join(ip for ip in FACTORY_CANDIDATES if ip not in p.own)
         parts += [
             "echo @@alias",
-            f"A=; for c in {candidates}; do ping -c 1 -W 1 $c >/dev/null 2>&1 || {{ A=$c; break; }}; done",
+            _free_test(dev),
+            f"A=; for c in {candidates}; do if free $c; then A=$c; break; fi; done",
             f"D=; if [ -n \"$A\" ]; then if ip addr add $A/24 dev {dev} 2>/dev/null; then D=\"ip addr del $A/24 dev "
             f"{dev}\"; elif ifconfig {dev}:{ALIAS_LABEL} $A netmask 255.255.255.0 up 2>/dev/null; then "
             f"D=\"ifconfig {dev}:{ALIAS_LABEL} down\"; fi; fi",
@@ -255,6 +320,7 @@ class Look:
     new: list
     alias: str = ""  # the temporary address used ("" none)
     removed: bool = True  # it was taken off again
+    hidden: int = 0  # bridge-table MACs left out (known_vendors)
 
 
 def scan(res, login, factory: bool = True, local=frozenset(), stop: threading.Event | None = None,
@@ -264,8 +330,11 @@ def scan(res, login, factory: bool = True, local=frozenset(), stop: threading.Ev
     listed under it. The temporary factory-subnet address, when added, is always taken off again
     (by the look itself, and from here after it, whatever happened)."""
     log = log or (lambda message: None)
-    ifaces = read_addresses(login, stop)
+    ifaces = read_state(login, stop)
     p = plan(ifaces, factory)
+    why = in_use(ifaces, FACTORY_NET) if factory else ""
+    if why:
+        log(tr("{ip}: no temporary address in {net}: {reason}.", ip=login.ip, net=str(FACTORY_NET), reason=why))
     if p.alias_iface:
         log(tr("{ip}: looking for factory-reset gear through a temporary address in {net} on its {iface}.",
                ip=login.ip, net=str(FACTORY_NET), iface=p.alias_iface))
@@ -297,8 +366,25 @@ def scan(res, login, factory: bool = True, local=frozenset(), stop: threading.Ev
     finder.services.setdefault(login.port, "ssh")
     if me.name:
         finder.info.setdefault("hostname", me.name)
+    sightings, hidden = known_vendors(sightings)
+    if hidden:
+        log(tr("{ip}: {count} other MAC address(es) in its bridge table (no address, vendor unknown) aren't "
+               "listed: on an access point that's every subscriber's gear.", ip=login.ip, count=hidden))
     seen, new = devicetools.merge_scan(res, finder, sightings, set(local) | set(me.macs))
-    return Look(finder, sightings, seen, new, alias, removed)
+    return Look(finder, sightings, seen, new, alias, removed, hidden)
+
+
+def known_vendors(sightings):
+    """The sightings, minus bridge-table MACs with no address, nothing else seen of them and no
+    vendor this app knows (on an access point, that's every subscriber's router and phone).
+    Returns (kept, how many were left out)."""
+    other = {s.mac for s in sightings if s.how != "bridge" and s.mac}
+    kept = type(sightings)(s for s in sightings
+                           if s.how != "bridge" or s.mac in other or core.vendor_of(s.mac))
+    for attr in ("ports", "text"):
+        if hasattr(sightings, attr):
+            setattr(kept, attr, getattr(sightings, attr))
+    return kept, len(sightings) - len(kept)
 
 
 def _remove_alias(login, p: Plan, log) -> bool:
@@ -349,3 +435,107 @@ def resolve(host: str) -> str:
     if not infos:
         raise ValueError(tr("{host} can't be found (DNS).", host=host))
     return infos[0][4][0]
+
+
+# ---------------------------------------------------------------------------
+# Connect to device: a temporary address on the device for a subnet it isn't on, and whether it
+# reaches the target
+# ---------------------------------------------------------------------------
+
+class TunnelError(Exception):
+    """A connection through the tunnel can't be made, in plain words."""
+
+
+@dataclass
+class Alias:
+    """A temporary address on the tunnel's device, for a subnet it isn't on (assumed a /24)."""
+    iface: str
+    ip: str
+    net: ipaddress.IPv4Network
+    how: str  # "ip" (ip addr) or "ifconfig" (an alias interface, <iface>:<label>)
+    label: str = ""
+
+    def remove_command(self) -> str:
+        if self.how == "ip":
+            return f"ip addr del {self.ip}/24 dev {self.iface} 2>/dev/null; true"
+        return f"ifconfig {self.iface}:{self.label} down 2>/dev/null; true"
+
+
+def on_subnet(ifaces, ip: str) -> bool:
+    """Whether the device has an address in ip's subnet (its own prefix, loopback aside)."""
+    addr = ipaddress.IPv4Address(ip)
+    return any(addr in i.network for i in ifaces if not i.ip.startswith("127.") and i.prefix < 32)
+
+
+def add_alias(login, ifaces, ip: str, label: str, name: str = "") -> Alias:
+    """Give the device a free address in ip's /24, on its main interface, so it reaches ip.
+    TunnelError when it can't."""
+    name = name or login.ip
+    main = Plan(list(ifaces), []).main
+    if main is None:
+        raise TunnelError(tr("Couldn't add a temporary address on {name}: it has no network interface with an "
+                             "address.", name=name))
+    iface = main.name.split("@")[0]
+    if not _IFACE.fullmatch(iface) or not re.fullmatch(r"[a-z0-9]{1,4}", label):
+        raise ValueError("invalid interface or label")
+    net = ipaddress.IPv4Network(f"{ip}/24", strict=False)
+    own = {i.ip for i in ifaces}
+    base = int(net.network_address)
+    candidates = [str(ipaddress.IPv4Address(base + n)) for n in (250, 249, 248, 247, 246)]
+    candidates = [c for c in candidates if c != ip and c not in own]
+    why = in_use(ifaces, net)
+    if why:
+        raise TunnelError(tr("Won't add a temporary address in {net} on {name}: {reason}, so its replies would go "
+                             "the wrong way.", net=str(net), name=name, reason=why))
+    command = (f"{_free_test(iface)}; A=; for c in {' '.join(candidates)}; do if free $c; then A=$c; break; fi; "
+               f"done; if [ -z \"$A\" ]; then echo none; elif ip addr add $A/24 dev {iface} 2>/dev/null; then "
+               f"echo ip $A; elif ifconfig {iface}:{label} $A netmask 255.255.255.0 up 2>/dev/null; then "
+               f"echo ifconfig $A; else echo failed; fi")
+    words = sshrun.run(login, command, timeout=40).out.split()
+    if len(words) >= 2 and words[0] in ("ip", "ifconfig") and words[1] in candidates:
+        return Alias(iface, words[1], net, words[0], label)
+    if words[:1] == ["none"]:
+        raise TunnelError(tr("Couldn't add a temporary address on {name}: every address it tries in {net} "
+                             "answers already.", name=name, net=str(net)))
+    raise TunnelError(tr("Couldn't add a temporary address on {name}: it refused (ip addr add, ifconfig).",
+                         name=name))
+
+
+def remove_alias(login, alias: Alias) -> None:
+    sshrun.run(login, alias.remove_command(), timeout=30)
+
+
+def check_reach(login, ip: str, port: int, name: str = "") -> None:
+    """Whether the device reaches ip's port: TunnelError, in plain words, when it doesn't (no
+    reply, refused). Says nothing when the device can't tell (no nc)."""
+    name = name or login.ip
+    target = str(ipaddress.IPv4Address(ip))
+    command = (f"if command -v nc >/dev/null 2>&1; then if nc -z -w 3 {target} {int(port)} 2>/dev/null; "
+               f"then echo open; elif ping -c 1 -W 2 {target} >/dev/null 2>&1; then echo refused; "
+               f"else echo silent; fi; else echo unknown; fi")
+    said = (sshrun.run(login, command, timeout=30).out.split() or ["unknown"])[-1]
+    if said == "refused":
+        raise TunnelError(tr("{ip} refused port {port}.", ip=ip, port=port))
+    if said == "silent":
+        raise TunnelError(tr("{name} can't reach {ip} (no reply).", name=name, ip=ip))
+
+
+def forwarding_refused(text: str) -> bool:
+    """What ssh prints when the device's SSH server doesn't forward (Dropbear started with -j)."""
+    t = text.lower()
+    return "administratively prohibited" in t or "open failed" in t or "forwarding disabled" in t
+
+
+def local_name(label: str) -> str:
+    """A host name of its own for a device's web UI on this computer (radio-2.localhost), so two
+    web UIs on 127.0.0.1 don't share (and log each other out of) their cookies: when this
+    computer resolves *.localhost to itself; else 127.0.0.1."""
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:40] or "device"
+    name = f"{slug}.localhost"
+    try:
+        infos = socket.getaddrinfo(name, None, socket.AF_INET)
+        if infos and all(info[4][0].startswith("127.") for info in infos):
+            return name
+    except (socket.gaierror, UnicodeError):
+        pass
+    return "127.0.0.1"

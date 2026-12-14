@@ -9,13 +9,20 @@ and known issues.
 ## Unreleased
 
 - **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
-  for example through a router's port forward. Pick Tunnel as the Mode and press Scan: a window
-  asks for the device's address, port, admin username and password, with Test to check the
-  connection first. The device pings its subnets and reads its ARP and bridge tables, so gear
-  that took an address the router doesn't know still shows; it can also look for factory-reset
-  gear in 192.168.1.0/24 through a temporary address that is always removed afterwards. What it
-  finds is listed under it, and Open Web UI, Open SSH and the port searches reach it through the
-  device. On the command line: `--tunnel HOST:PORT --tunnel-user USER`.
+  for example through a router's port forward. Pick Tunnel as the Mode and press Scan: the Tunnel
+  window asks for the device's address, port, admin username and password, with Test to check the
+  connection first. It's an ordinary window, so the main window stays usable beside it.
+  - The device pings its subnets and reads its ARP and bridge tables, so gear that took an
+    address the router doesn't know still shows. It can also look for factory-reset gear in
+    192.168.1.0/24 through a temporary address that is always removed afterwards, and skipped
+    when the device's own traffic uses that subnet.
+  - **Connect to device** opens HTTPS (in the browser, through an SSH port forward) or SSH (in
+    the Terminal tab) to any address the device reaches, adding a temporary address there when
+    the device isn't on that subnet. Open Web UI and Open SSH on the devices found go the same
+    way. Each connection is listed with Open, Copy and Close; closing the window or Disconnect
+    ends them all and removes the temporary addresses.
+  - The tunnel's password is kept only while the app is open.
+  - On the command line: `--tunnel HOST:PORT --tunnel-user USER`.
 
 ## 2.0.1 (2026-12-08)
 

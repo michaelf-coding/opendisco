@@ -53,6 +53,10 @@ link eth0 02:00:00:00:00:02
 """
 
 
+STATE = ("@@addr\n" + IP_ADDR + "@@client\n198.51.100.99 50122 192.0.2.20 22 198.51.100.99 50122 22\n@@route\n"
+         "default via 192.0.2.1 dev br0\n10.0.5.0/30 dev eth0 scope link\n192.0.2.0/24 dev br0 scope link\n")
+
+
 def login():
     return Login("203.0.113.10", 2222, "admin", "secret", "203.0.113.10", Path(tempfile.gettempdir()) / "kh")
 
@@ -90,6 +94,42 @@ class Plans(unittest.TestCase):
 
     def test_odd_interface_names_are_left_out(self):
         self.assertEqual(tunnel.parse_addresses("5: br0;reboot    inet 192.0.2.20/24 scope global x"), [])
+
+
+class Safety(unittest.TestCase):
+    def test_state(self):
+        state = tunnel.parse_state(STATE)
+        self.assertEqual(state.client, "198.51.100.99")
+        self.assertEqual([str(r) for r in state.routes], ["10.0.5.0/30", "192.0.2.0/24"])
+        self.assertEqual(tunnel.in_use(state, tunnel.FACTORY_NET), "")
+
+    def test_no_factory_address_when_the_connection_comes_from_there(self):
+        state = tunnel.parse_state(STATE.replace("198.51.100.99", "192.168.1.50"))
+        self.assertTrue(tunnel.in_use(state, tunnel.FACTORY_NET))
+        self.assertEqual(tunnel.plan(state).alias_iface, "")
+
+    def test_no_factory_address_when_the_device_routes_it_elsewhere(self):
+        state = tunnel.parse_state(STATE + "192.168.1.0/24 via 192.0.2.1 dev br0\n")
+        self.assertEqual(tunnel.plan(state).alias_iface, "")
+        with self.assertRaises(tunnel.TunnelError):
+            tunnel.add_alias(login(), state, "192.168.1.20", "o1")
+
+    def test_route_minus_n_form(self):
+        state = tunnel.parse_state("@@addr\n@@client\n@@route\nKernel IP routing table\n"
+                                   "Destination Gateway Genmask Flags Metric Ref Use Iface\n"
+                                   "192.168.1.0 192.0.2.1 255.255.255.0 UG 0 0 0 br0\n")
+        self.assertEqual([str(r) for r in state.routes], ["192.168.1.0/24"])
+
+    def test_host_key_alias_has_the_port(self):
+        self.assertEqual(tunnel.host_alias("203.0.113.10", 22), "203.0.113.10")
+        self.assertEqual(tunnel.host_alias("203.0.113.10", 2222), "203.0.113.10-2222")
+
+    def test_bridge_macs_of_unknown_vendors_are_left_out(self):
+        found = tunnel.parse(LOOK.replace("== br0", "== br0\n  3\t0a:11:22:33:44:55\tno\t\t  1.00"))
+        kept, hidden = tunnel.known_vendors(found)
+        self.assertEqual(hidden, 1)
+        self.assertIn("24:5a:4c:00:00:33", {s.mac for s in kept})  # Ubiquiti
+        self.assertIn("02:00:00:00:00:aa", {s.mac for s in kept})  # in ARP too
 
 
 class Commands(unittest.TestCase):
@@ -144,6 +184,8 @@ class Scanning(unittest.TestCase):
 
     def fake_run(self, login, command, timeout=60, stop=None, connect_timeout=None):
         self.calls.append(command)
+        if command == tunnel.STATE_COMMAND:
+            return Result(0, STATE, "")
         return Result(0, IP_ADDR, "")
 
     def test_lists_what_it_found_under_the_device(self):

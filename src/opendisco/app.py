@@ -277,6 +277,8 @@ class OpenDiscoApp(toga.App):
         self.caps["updates"] = self.caps["platform"] != "ios"  # OpenDisco updates itself
         self.caps["tunnel"] = not self.caps["mobile"]  # Tunnel mode: the desktops' ssh and scp (devicegui)
         self.tunnel_logins = {}  # a tunnel's device key -> its login, while the app is open (never saved)
+        self.tunnel_keys = set()  # the tunnels' devices: what's behind one is never reached directly
+        self.tunnel_window = None  # tunnelgui.TunnelWindow
         offered = dict(self.caps)
         if self.caps["platform"] == "windows":  # listed before Npcap is installed: starting one offers it
             offered.update(listen=True, vlans=self.caps["aliases"])
@@ -2130,6 +2132,8 @@ class OpenDiscoApp(toga.App):
             except SystemExit as e:
                 await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
                 return
+            # A scan of this network: the last tunnel's logins are no longer used for what it lists
+            self.tunnel_logins.clear()
             # The demo ends first (nothing after parse_args can call the scan off): while it's open,
             # known_hosts, the checked set and the saved logins are its own, not the real ones.
             if self.demo is not None:
@@ -2823,7 +2827,12 @@ class OpenDiscoApp(toga.App):
                     self.hinted.add(d.key)
                     asyncio.create_task(self._hint_then_open(d, hint))
                     return
-        if name == "web":
+        if name == "web" and d.key in (self.tunnel_logins or {}) and len(d.ips) > 1:
+            # a tunnel's own device: its web UI through its own SSH (its public address is the router's)
+            from opendisco import tunnelgui
+            asyncio.create_task(tunnelgui.open_from_list(self, "HTTPS", d, 443, self.tunnel_logins[d.key],
+                                                         ip=tunnelgui.lan_ip(d)))
+        elif name == "web":
             url = core.web_url(d, fallback=True)
             webbrowser.open(url)
             self.status.text = tr("Opened {url}", url=url)
@@ -4922,6 +4931,11 @@ class OpenDiscoApp(toga.App):
             self.cancel_ssh_login()
         if self.cancel_port_warning:
             self.cancel_port_warning()
+        try:  # the Tunnel window's connections, and the temporary addresses on its device
+            from opendisco import tunnelgui
+            tunnelgui.shutdown(self)
+        except Exception:
+            pass
         if self.term:
             self.term.close_all()  # ends ssh and ping
         if self.kept is not None:

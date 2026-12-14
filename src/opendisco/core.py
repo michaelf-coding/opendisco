@@ -6573,7 +6573,7 @@ def tunnel_cli(opts, log):
     password comes from OPENDISCO_TUNNEL_PASSWORD or is asked for; it's never printed."""
     import getpass
     from pathlib import Path
-    from opendisco import sshcommon, sshrun, terminal, tunnel
+    from opendisco import sshcommon, sshrun, tunnel
     host, port = tunnel.parse_target(opts.tunnel)
     try:
         ip = tunnel.resolve(host)
@@ -6590,7 +6590,7 @@ def tunnel_cli(opts, log):
         except (EOFError, KeyboardInterrupt):
             return 130
     known_hosts = Path(vulns.CACHE_DIR or vulns.default_data_dir()) / "known_hosts"  # the app's own
-    login = sshcommon.Login(ip, port, opts.tunnel_user, password, terminal.host_key_alias(None, ip), known_hosts)
+    login = sshcommon.Login(ip, port, opts.tunnel_user, password, tunnel.host_alias(ip, port), known_hosts)
     ok, said = tunnel.test(login)
     if not ok:
         log(f"error: {said}")
