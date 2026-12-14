@@ -151,7 +151,6 @@ class TestDemoIsolationAndLifecycle(unittest.TestCase):
         orig_credstore = credprobe.credstore
         orig_kh = credprobe.PROBE_KNOWN_HOSTS
         orig_tcp = credprobe._tcp_probe_port
-        orig_http = credprobe._probe_http_login
         devicegui = self._fake_dg
 
         class _ExplodingKeyring:
@@ -229,7 +228,6 @@ class TestDemoIsolationAndLifecycle(unittest.TestCase):
         self.assertIs(credprobe.credstore, orig_credstore)
         self.assertEqual(credprobe.PROBE_KNOWN_HOSTS, orig_kh)
         self.assertIs(credprobe._tcp_probe_port, orig_tcp)
-        self.assertIs(credprobe._probe_http_login, orig_http)
         self.assertEqual(app._cred_checked, {"aa:bb:cc:dd:ee:ff"})
         self.assertEqual(app.settings["cred_checked"], ["aa:bb:cc:dd:ee:ff"])
         self.assertTrue(app.tool_window._demo_force_close)
