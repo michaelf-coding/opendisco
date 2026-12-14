@@ -1781,5 +1781,10 @@
  "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "スキャン中はジャンプデバイスに 192.168.1.0/24 の一時アドレスを追加し、後で削除します。デバイス自身の通信がそのサブネットを使う場合は行いません。",
  "The tunnel is disconnected: pick Tunnel as the Mode and press Scan to open it again.": "トンネルは切断されています。もう一度開くには、モードで「トンネル」を選び、「スキャン」を押してください。",
  "{name} can't check {ip}'s port {port} (no usable nc), and {ip} doesn't answer ping: trying anyway.": "{name} は {ip} のポート {port} を確認できません（使える nc がありません）。{ip} は ping にも応答しません。このまま試します。",
- "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} は {ip} のポート {port} を確認できません（使える nc がありません）。このまま試します。"
+ "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} は {ip} のポート {port} を確認できません（使える nc がありません）。このまま試します。",
+ "{minutes} minute(s)": "{minutes}分",
+ "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device}は直近{window}で{count}回ログインを拒否しました。保護のため、{wait}の間このデバイスへのログインは試行しません。",
+ "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "直近{window}でデバイスが{count}回ログインを拒否しました。保護のため、{wait}の間ログインは試行しません。",
+ "its default gateway {ip} is there": "デフォルトゲートウェイ{ip}がそこにあります",
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。"
 }

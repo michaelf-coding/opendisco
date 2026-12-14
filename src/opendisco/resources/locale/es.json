@@ -1781,5 +1781,10 @@
  "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "Una dirección temporal en 192.168.1.0/24 en el dispositivo de salto mientras escanea, que se quita después; se omite cuando su propio tráfico usa esa subred.",
  "The tunnel is disconnected: pick Tunnel as the Mode and press Scan to open it again.": "El túnel está desconectado: elige Túnel como Modo y pulsa Escanear para abrirlo de nuevo.",
  "{name} can't check {ip}'s port {port} (no usable nc), and {ip} doesn't answer ping: trying anyway.": "{name} no puede comprobar el puerto {port} de {ip} (no hay un nc utilizable) y {ip} no responde al ping: se intentará de todos modos.",
- "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} no puede comprobar el puerto {port} de {ip} (no hay un nc utilizable): se intentará de todos modos."
+ "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} no puede comprobar el puerto {port} de {ip} (no hay un nc utilizable): se intentará de todos modos.",
+ "{minutes} minute(s)": "{minutes} minuto(s)",
+ "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device} rechazó {count} inicios de sesión en los últimos {window}. Para protegerlo, la app no intentará otro inicio de sesión en él durante {wait}.",
+ "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "Los dispositivos rechazaron {count} inicios de sesión en los últimos {window}. Para protegerlos, la app no intentará otro inicio de sesión durante {wait}.",
+ "its default gateway {ip} is there": "su puerta de enlace predeterminada {ip} está ahí",
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "No se añadirá una dirección temporal en {net} en {name}: solo las redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) la reciben."
 }

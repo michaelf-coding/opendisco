@@ -1781,5 +1781,10 @@
  "A temporary address in 192.168.1.0/24 on the jump device while it scans, removed afterwards; skipped when its own traffic uses that subnet.": "Um endereço temporário em 192.168.1.0/24 no dispositivo de salto enquanto ele escaneia, removido depois; não é usado quando o próprio tráfego dele usa essa sub-rede.",
  "The tunnel is disconnected: pick Tunnel as the Mode and press Scan to open it again.": "O túnel está desconectado: escolha Túnel como Modo e pressione Escanear para abri-lo de novo.",
  "{name} can't check {ip}'s port {port} (no usable nc), and {ip} doesn't answer ping: trying anyway.": "{name} não consegue verificar a porta {port} de {ip} (nenhum nc utilizável) e {ip} não responde ao ping: tentando mesmo assim.",
- "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} não consegue verificar a porta {port} de {ip} (nenhum nc utilizável): tentando mesmo assim."
+ "{name} can't check {ip}'s port {port} (no usable nc): trying anyway.": "{name} não consegue verificar a porta {port} de {ip} (nenhum nc utilizável): tentando mesmo assim.",
+ "{minutes} minute(s)": "{minutes} minuto(s)",
+ "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device} recusou {count} logins nos últimos {window}. Para protegê-lo, o app não tentará outro login nele por {wait}.",
+ "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "Os dispositivos recusaram {count} logins nos últimos {window}. Para protegê-los, o app não tentará outro login por {wait}.",
+ "its default gateway {ip} is there": "seu gateway padrão {ip} está lá",
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "Não será adicionado um endereço temporário em {net} em {name}: só redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) recebem um."
 }
