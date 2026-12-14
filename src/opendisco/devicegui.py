@@ -2582,7 +2582,7 @@ async def _tunnel_scan(app, login, factory: bool):
         look = await _work(work)
     except sshrun.SSHError as e:
         error = (_("Stopped.") if e.kind == "cancelled" else str(e))
-    except (devicetools.ToolError, ValueError) as e:
+    except (devicetools.ToolError, tunnel.TunnelError, ValueError) as e:
         error = str(e)
     except Exception as e:  # a bug, not the device: say so rather than fail silently
         app._append_log(traceback.format_exc())

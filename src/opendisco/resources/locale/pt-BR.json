@@ -1786,5 +1786,6 @@
  "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device} recusou {count} logins nos últimos {window}. Para protegê-lo, o app não tentará outro login nele por {wait}.",
  "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "Os dispositivos recusaram {count} logins nos últimos {window}. Para protegê-los, o app não tentará outro login por {wait}.",
  "its default gateway {ip} is there": "seu gateway padrão {ip} está lá",
- "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "Não será adicionado um endereço temporário em {net} em {name}: só redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) recebem um."
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "Não será adicionado um endereço temporário em {net} em {name}: só redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) recebem um.",
+ "{name} doesn't identify as Ubiquiti gear, so Tunnel mode won't use it: it works only through Ubiquiti devices (airMAX, airFiber, LTU, UniFi, EdgeMAX, UISP).": "{name} não se identifica como um equipamento Ubiquiti, então o modo Túnel não o usará: ele só funciona por meio de dispositivos Ubiquiti (airMAX, airFiber, LTU, UniFi, EdgeMAX, UISP)."
 }

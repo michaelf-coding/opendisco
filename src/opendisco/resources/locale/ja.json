@@ -1786,5 +1786,6 @@
  "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device}は直近{window}で{count}回ログインを拒否しました。保護のため、{wait}の間このデバイスへのログインは試行しません。",
  "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "直近{window}でデバイスが{count}回ログインを拒否しました。保護のため、{wait}の間ログインは試行しません。",
  "its default gateway {ip} is there": "デフォルトゲートウェイ{ip}がそこにあります",
- "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。"
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。",
+ "{name} doesn't identify as Ubiquiti gear, so Tunnel mode won't use it: it works only through Ubiquiti devices (airMAX, airFiber, LTU, UniFi, EdgeMAX, UISP).": "{name}はUbiquiti機器として識別されないため、トンネルモードでは使用しません。トンネルモードはUbiquitiデバイス（airMAX、airFiber、LTU、UniFi、EdgeMAX、UISP）経由でのみ動作します。"
 }

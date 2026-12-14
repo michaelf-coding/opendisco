@@ -185,8 +185,20 @@ class Scanning(unittest.TestCase):
     def fake_run(self, login, command, timeout=60, stop=None, connect_timeout=None):
         self.calls.append(command)
         if command == tunnel.STATE_COMMAND:
-            return Result(0, STATE, "")
+            return Result(0, STATE + "@@ubnt\nubiquiti\n", "")
         return Result(0, IP_ADDR, "")
+
+    def test_only_through_ubiquiti_gear(self):
+        self.assertFalse(tunnel.parse_state(STATE).ubiquiti)
+        self.assertTrue(tunnel.parse_state(STATE + "@@ubnt\nubiquiti\n").ubiquiti)
+        self.assertIn("/etc/board.info", tunnel.STATE_COMMAND)
+        res = core.empty_scan_result()
+        with mock.patch.object(tunnel.sshrun, "run", return_value=Result(0, STATE + "@@ubnt\n", "")) as run, \
+                mock.patch.object(devicetools, "_read_written") as look:
+            with self.assertRaises(tunnel.TunnelError):
+                tunnel.scan(res, login(), factory=True)
+        look.assert_not_called()  # nothing run on it, no temporary address
+        self.assertEqual(run.call_count, 1)
 
     def test_lists_what_it_found_under_the_device(self):
         res = core.empty_scan_result()

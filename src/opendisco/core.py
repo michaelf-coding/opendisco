@@ -6606,7 +6606,7 @@ def tunnel_cli(opts, log):
         STOP.set()
         log("Stopped.")
         return 130
-    except sshrun.SSHError as e:
+    except (sshrun.SSHError, tunnel.TunnelError) as e:
         log(f"error: {e}")
         return 1
     res.elapsed = time.monotonic() - started

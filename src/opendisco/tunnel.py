@@ -77,6 +77,7 @@ class State(list):
     client: str = ""
     routes: list = []
     gateways: list = []
+    ubiquiti: bool = False  # it identifies as Ubiquiti gear (UBIQUITI_TEST)
 
 
 # The only networks a temporary address goes in: private (RFC 1918) and shared address space
@@ -86,12 +87,27 @@ ALIAS_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/
                                                       "100.64.0.0/10"))
 
 
+# What marks a device as Ubiquiti gear, as its own shell sees it: airOS, airFiber, LTU and UniFi
+# devices' /etc/board.info and /proc/ubnthal, EdgeOS's /opt/vyatta, UniFi OS's ubnt-device-info,
+# airOS's mca-status and ubntbox, or a system name that says Ubiquiti.
+UBIQUITI_TEST = ("{ test -e /etc/board.info || test -d /proc/ubnthal || test -d /opt/vyatta "
+                 "|| command -v ubnt-device-info || command -v mca-status || command -v ubntbox "
+                 "|| grep -qsi ubiquiti /etc/os-release /etc/openwrt_release /proc/device-tree/model; } "
+                 ">/dev/null 2>&1 && echo ubiquiti")
 STATE_COMMAND = ("echo @@addr; ip -o -4 addr show 2>/dev/null || ifconfig 2>/dev/null; echo @@client; "
-                 "echo $SSH_CONNECTION $SSH_CLIENT; echo @@route; ip -4 route show 2>/dev/null || route -n 2>/dev/null")
+                 "echo $SSH_CONNECTION $SSH_CLIENT; echo @@route; ip -4 route show 2>/dev/null || route -n 2>/dev/null; "
+                 f"echo @@ubnt; {UBIQUITI_TEST}")
 
 
 def read_state(login, stop=None) -> State:
     return parse_state(sshrun.run(login, STATE_COMMAND, timeout=40, stop=stop).out)
+
+
+def require_ubiquiti(state, name: str) -> None:
+    """Tunnel mode reaches a site only through Ubiquiti gear: TunnelError for any other device."""
+    if not getattr(state, "ubiquiti", False):
+        raise TunnelError(tr("{name} doesn't identify as Ubiquiti gear, so Tunnel mode won't use it: it works only "
+                             "through Ubiquiti devices (airMAX, airFiber, LTU, UniFi, EdgeMAX, UISP).", name=name))
 
 
 def parse_state(text: str) -> State:
@@ -117,6 +133,7 @@ def parse_state(text: str) -> State:
             continue
     state.routes = [r for r in routes if r.prefixlen > 0]
     state.gateways = [g for g in gateways if g != "0.0.0.0"]
+    state.ubiquiti = any(line.strip() == "ubiquiti" for line in parts.get("ubnt", []))
     return state
 
 
@@ -363,6 +380,7 @@ def scan(res, login, factory: bool = True, local=frozenset(), stop: threading.Ev
     (by the look itself, and from here after it, whatever happened)."""
     log = log or (lambda message: None)
     ifaces = read_state(login, stop)
+    require_ubiquiti(ifaces, login.ip)
     p = plan(ifaces, factory)
     why = in_use(ifaces, FACTORY_NET) if factory else ""
     if why:
