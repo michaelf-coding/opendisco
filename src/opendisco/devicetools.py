@@ -724,7 +724,7 @@ def _install_edgeos(d, login: sshrun.Login, target: str, version: str, report, s
         try:
             out = sshrun.run(login, f"cat {EDGEOS_UPDATE_LOG} 2>/dev/null; echo opendisco-read", timeout=30).out
         except sshrun.SSHError as e:
-            if e.kind in ("auth", "key"):
+            if e.kind in ("auth", "key", "limited"):
                 raise
             out = ""  # it carries on by itself: ask again
         if f"opendisco-run={run}" in out and "opendisco-exit=" in out:
@@ -945,7 +945,7 @@ def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=
             running = _fetch(login, AIROS_RUNNING, stop)
             stored = _fetch(login, AIROS_CONFIG, stop) if _lines(running) == _lines(text) else ""
         except sshrun.SSHError as e:
-            if e.kind in ("auth", "key", "cancelled"):
+            if e.kind in ("auth", "key", "cancelled", "limited"):
                 raise
             raise LostConnection(f"{untouched} ({e})", "not done") from None
         # Both: a config saved to flash but not applied (Save) is what the next reboot runs.
@@ -961,7 +961,7 @@ def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=
     # Detached: applying can restart SSH itself, which would end a command run in the session.
     code, said, sent, dropped = _run_staged(
         login, f"mv -f {STAGED_CONFIG} {AIROS_CONFIG} && " + (AIROS_APPLY if apply and not runs_it else AIROS_SAVE),
-        STAGED_CONFIG, what, apply, [new_login, login] if new_login else [login], confirm_within, stop, say)
+        STAGED_CONFIG, what, apply, [login, new_login] if new_login else [login], confirm_within, stop, say)
     if code:
         if apply:
             raise ToolError(tr("Applying failed: {said}", said=said[-300:]) if said else _("Applying failed."))
@@ -997,7 +997,7 @@ def _stage(login: sshrun.Login, files: list, what: str, untouched: str, stop=Non
                 sshrun.run(login, "rm -f " + " ".join(p for _t, p in files), stop=stop)
                 raise ToolError(_(_DAMAGED[what]))
     except sshrun.SSHError as e:
-        if e.kind in ("auth", "key", "cancelled"):
+        if e.kind in ("auth", "key", "cancelled", "limited"):
             raise
         raise LostConnection(f"{untouched} ({e})", "not done") from None
     finally:
@@ -1017,7 +1017,7 @@ def _run_staged(login: sshrun.Login, command: str, staged: str, what: str, apply
     try:
         sshrun.run(login, detached(command, log, run), timeout=60, stop=stop)
     except sshrun.SSHError as e:
-        if e.kind in ("auth", "key"):
+        if e.kind in ("auth", "key", "limited"):
             raise
         sent = False  # it may or may not have got there
         say(tr("Connection lost while starting it ({error}). Reconnecting to find out what the device did…", error=e))
@@ -1076,18 +1076,26 @@ def _confirm(logins, run: str, within: float, stop, say, staged: str = STAGED_CO
     it said, whether a reconnect was needed): "done", "not started" (the log doesn't name the
     run, or names it but the config was never moved into place), or "unknown"."""
     start, dropped, first = time.monotonic(), False, True
+    # The login that worked last is asked first, and the other only once it's rejected: asking with
+    # a login the device doesn't take yet (a new password before it's applied) on every poll would
+    # send it a wrong password every few seconds, which devices and the app's limits count.
+    order = list(logins)
     while time.monotonic() - start < within:
         time.sleep(1 if first else 3)
         first = False
         out = None
-        for attempt in logins:
+        for attempt in list(order):
             try:
                 out = sshrun.run(attempt, f"cat {log} 2>/dev/null; test -e {staged} && echo "
                                           "opendisco-staged", timeout=30, stop=stop).out
+                order.remove(attempt)
+                order.insert(0, attempt)
                 break
             except sshrun.SSHError as e:
-                if e.kind in ("key", "cancelled") or (e.kind == "auth" and len(logins) == 1):
+                if e.kind in ("key", "cancelled", "limited") or (e.kind == "auth" and len(logins) == 1):
                     raise
+                if e.kind != "auth":
+                    break  # (no answer: the next login wouldn't get one either)
         if out is None:
             dropped = True
             say(tr("Reconnecting to find out what the device did… {seconds:.0f}s", seconds=time.monotonic() - start))
@@ -1246,7 +1254,7 @@ def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=
     try:
         rdir = _make_remote_tempdir(login, "opendisco-cfg", stop)
     except sshrun.SSHError as e:
-        if e.kind in ("auth", "key", "cancelled"):
+        if e.kind in ("auth", "key", "cancelled", "limited"):
             raise
         raise LostConnection(f"{untouched} ({e})", "not done") from None
     script, staged = f"{rdir}/config.sh", f"{rdir}/config.boot"
@@ -1801,7 +1809,7 @@ def reboot(login: sshrun.Login, d, report=None, stop=None, within: float = 600) 
     try:
         sshrun.run(login, detached(command, REBOOT_LOG), timeout=30, stop=stop)
     except sshrun.SSHError as e:
-        if e.kind in ("auth", "key", "cancelled"):
+        if e.kind in ("auth", "key", "cancelled", "limited"):
             raise  # otherwise the connection dropping as it goes down
     start, down = time.monotonic(), False
     while time.monotonic() - start < within:
@@ -2477,7 +2485,7 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
             script = f"{rdir}/login.sh"
             sshrun.run(acting, f"(umask 077; : >{shlex.quote(script)})", stop=stop)  # new, and the login's alone
         except sshrun.SSHError as e:
-            if e.kind in ("auth", "key", "cancelled"):
+            if e.kind in ("auth", "key", "cancelled", "limited"):
                 raise
             raise LostConnection(f"{untouched} ({e})", "not done") from None
         try:

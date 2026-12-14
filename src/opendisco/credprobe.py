@@ -582,9 +582,13 @@ def _run_ssh(login, command: str, timeout: float = SSH_CMD_TIMEOUT,
 def _make_login(ip: str, port: int, user: str, password: str,
                 alias: str, known_hosts: Path, via: tuple = ()):
     ctor = getattr(sshrun, "Login", sshcommon.Login) if sshrun is not None else sshcommon.Login
-    if via:
-        return ctor(ip, port, user, password, alias, known_hosts, via=via)
-    return ctor(ip, port, user, password, alias, known_hosts)
+    login = (ctor(ip, port, user, password, alias, known_hosts, via=via) if via
+             else ctor(ip, port, user, password, alias, known_hosts))
+    try:
+        login.probe = True  # the check's own login budget (sshcommon.LIMITS), apart from the user's
+    except AttributeError:
+        pass
+    return login
 
 
 def _is_ssh_error(exc: Exception) -> bool:
@@ -1442,6 +1446,13 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                         kind = getattr(exc, "kind", "other")
                         if kind == "cancelled":
                             return ProbeResult("cancelled")
+                        if kind == "limited":  # refused before anything was sent (sshcommon.LIMITS)
+                            sent.discard((user, password))
+                            if _is_factory_pair(user, password):
+                                _give_back(ledger, lkey, 1)
+                            if log:
+                                log(f"  {ip}: {exc}")
+                            return ProbeResult("skipped_limited")
                         if kind == "auth":
                             auth_rejected.add((user, password))
                             if log:
@@ -1518,6 +1529,14 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
             # Only factory pairs over the web fallback: the user's own saved logins go over SSH
             # alone, never over plain HTTP or unverified HTTPS. A pair already sent is not resent.
             http_pairs = [c for c in candidates if _is_factory_pair(*c) and c not in sent]
+            # The same login-failure limit as SSH (sshcommon.LIMITS, the check's budget)
+            limit_login = sshcommon.Login(ip, 22, "", "", alias, kh_path, probe=True)
+            try:
+                sshcommon.check_login_allowed(limit_login)
+            except sshcommon.SSHError as e:
+                if log:
+                    log(f"  {ip}: {e}")
+                http_pairs = []
             taken = _take_factory(ledger, lkey, len(http_pairs)) if http_pairs else 0
             http_pairs = http_pairs[:taken]
             http_res = None
@@ -1529,6 +1548,8 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                 )
                 if http_res is not None:  # None: no fingerprinted web login, nothing was sent
                     sent.update(http_pairs)
+                    for _pair in http_rejected:
+                        sshcommon.note_login_failed(limit_login)
                 else:
                     _give_back(ledger, lkey, len(http_pairs))
             if http_res is not None:

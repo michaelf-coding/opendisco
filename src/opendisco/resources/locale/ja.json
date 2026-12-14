@@ -1717,5 +1717,10 @@
  "Login failed.": "ログインに失敗しました。",
  "Login failed: the device didn't take the password.": "ログインに失敗しました: デバイスがパスワードを受け付けませんでした。",
  "empty: use an SSH key": "空欄: SSHキーを使用",
- "Login failed: {reason}": "ログインに失敗しました: {reason}"
+ "Login failed: {reason}": "ログインに失敗しました: {reason}",
+ "{minutes} minute(s)": "{minutes}分",
+ "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device}は直近{window}で{count}回ログインを拒否しました。保護のため、{wait}の間このデバイスへのログインは試行しません。",
+ "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "直近{window}でデバイスが{count}回ログインを拒否しました。保護のため、{wait}の間ログインは試行しません。",
+ "its default gateway {ip} is there": "デフォルトゲートウェイ{ip}がそこにあります",
+ "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。"
 }
