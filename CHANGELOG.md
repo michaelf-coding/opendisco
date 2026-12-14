@@ -6,6 +6,39 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## 2.0.2 (2026-12-14)
+
+Safeguards that keep OpenDisco a tool for administering your own equipment, the same as in 2.1.0.
+
+- **Login limits**: OpenDisco stops trying to log in to a device that rejected 3 logins in 15
+  minutes, and to any device after 10 rejected logins in 15 minutes, and says how long to wait.
+  This includes reconnecting a Terminal session. The default-login check has a separate limit of
+  6 rejected logins per device a day, so it can't lock you out of a device. The limits hold
+  across restarts and the command line.
+- **Default-login check**: it sends one login per device, Ubiquiti's factory login, over SSH
+  only, and only to devices at private (10.x, 172.16-31.x, 192.168.x), shared (100.64-127.x) and
+  link-local (169.254.x) addresses. The web-UI fallback and the other factory logins are
+  removed. A saved login is tried only on a device rechecked from its own menu, never across a
+  scan or Recheck all.
+- **Public networks**: a scan, a sweep subnet or a temporary-address network at a public address
+  needs that network listed in the networks file (Settings > Networks) as one of yours. Private,
+  shared and link-local networks need no listing.
+- **Activity log**: OpenDisco keeps `activity.log` in its data folder: rejected logins, logins
+  refused by a limit, working logins (once per device every 10 minutes) and every change it
+  makes to a device (config, login, firmware, restart, Locate), never a password. The Full
+  Export includes it.
+- **Full Export**: config backups in it have their passwords, password hashes, Wi-Fi and RADIUS
+  keys and SNMP communities replaced by `REMOVED`. Export > Config backups still saves them
+  whole, for restoring.
+- **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
+  airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
+  again after the change, the device puts that config back and restarts.
+- **Change login** (airMAX): while the new login is applied, OpenDisco checks progress with the
+  login that works, instead of sending the new password before the device takes it.
+- **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
+  removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts
+  the updated terms at the next start.
+
 ## 2.0.1 (2026-12-08)
 
 - **Security fixes**:
