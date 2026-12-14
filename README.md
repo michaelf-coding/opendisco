@@ -201,8 +201,8 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
 **Upgrading:** saved data (Settings and the networks file, hidden devices, device notes,
 config backups, remembered logins and SSH host keys) is retained with the new install and
 picked up the first time the new version opens. The Windows installer removes the earlier
-install; from 1.8.4 the Windows app keeps its data in
-`%LOCALAPPDATA%\Michael-Froehlke\OpenDisco` (1.4.1 to 1.8.3 used
+install; from 2.0.0 the Windows app keeps its data in
+`%LOCALAPPDATA%\Michael-Froehlke\OpenDisco` (1.4.1 to 1.8.x used
 `%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco`, earlier versions `%LOCALAPPDATA%\Unknown\OpenDisco`).
 The first time a new version opens, it copies the earlier folder, checks the copy file by file
 and only then uses it; if that can't finish, it keeps using the earlier folder and tries again
