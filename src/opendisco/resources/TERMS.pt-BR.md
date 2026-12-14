@@ -13,6 +13,7 @@ Este resumo é apenas uma visão geral em linguagem simples. Não substitui os T
 - Suas ferramentas de dispositivo foram testadas apenas em dispositivos simulados, ainda não em equipamentos reais.
 - michaelf-coding, Michael Froehlke e os colaboradores do projeto não são responsáveis por qualquer equipamento inutilizado ou danificado, interrupção de serviço, perda de receita, subida em torre ou outra perda, na máxima extensão permitida por lei, e o Usuário concorda em não os responsabilizar por isso.
 - O Usuário utilizará o OpenDisco de forma lícita, nunca de forma maliciosa, e somente em redes e dispositivos que sejam de propriedade do Usuário ou que o Usuário esteja expressamente autorizado a escanear e administrar.
+- O OpenDisco limita os logins rejeitados e mantém um registro local de atividade dos logins que tenta e das alterações que faz. O Usuário não removerá, desativará nem contornará suas salvaguardas para usá-lo em qualquer coisa que não esteja autorizado a gerenciar.
 - Se alguém apresentar uma reclamação contra essas pessoas em razão do uso do OpenDisco pelo Usuário, o Usuário arcará com ela.
 - Quem não concordar não deve utilizar o OpenDisco.
 
@@ -127,6 +128,7 @@ O Usuário declara, garante e concorda que o Usuário:
 - não utilizará o OpenDisco para cometer, auxiliar ou incentivar qualquer crime, fraude, assédio ou vigilância de outras pessoas, nem qualquer violação de direitos de quem quer que seja;
 - cumprirá todas as leis e regulamentos aplicáveis ao uso do OpenDisco pelo Usuário, incluindo as leis sobre uso indevido de computadores (como o Computer Fraud and Abuse Act dos Estados Unidos, a seção 502 do Código Penal da Califórnia e o Computer Misuse Act 1990 do Reino Unido), as leis de telecomunicações e de interceptação, as normas sobre o espectro de radiofrequências e as leis de privacidade e de proteção de dados;
 - não está localizado em, não reside habitualmente em nem é nacional de um país ou região sujeitos a sanções abrangentes dos Estados Unidos, da União Europeia ou do Reino Unido, não consta de nenhuma lista governamental de partes proibidas ou restritas, e não utilizará, exportará nem fornecerá o OpenDisco em violação das leis de controle de exportação ou de sanções;
+- não removerá, desativará, alterará nem contornará as salvaguardas do OpenDisco (como seus limites de logins rejeitados, seu registro de atividade, as redes às quais suas verificações se limitam e suas solicitações de confirmação), no OpenDisco ou em uma cópia compilada a partir de seu código-fonte, para usá-lo em redes ou equipamentos que o Usuário não esteja autorizado a gerenciar, nem para fazer qualquer outra coisa que esta seção proíba;
 - cumprirá as políticas de uso aceitável e os demais termos de qualquer operador de rede, prestador de serviços, empregador ou cliente aplicáveis à atividade do Usuário.
 
 Cada uma dessas promessas é feita a cada Parte Protegida. As Partes Protegidas não monitoram nem controlam a forma como o OpenDisco é utilizado e não são responsáveis por nenhum uso dele.
