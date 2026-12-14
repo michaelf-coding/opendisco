@@ -1385,11 +1385,25 @@ apply to the app, the command line and Tunnel mode alike:
   recheck from its own menu. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
   (100.64-127.x) and link-local (169.254.x) addresses, never a public one. Its own limit is 6
   rejected logins per device a day, separate from yours, so it can't lock you out of a device.
+- **Public networks** are scanned, swept or given a temporary address only when the networks
+  file (Settings > Networks) lists them as yours. Private, shared and link-local networks need
+  no listing.
 - **Changes to a device** (config, login, firmware, reboot) need that device's admin login and a
-  confirmation, one device at a time. The config before a change is kept as a backup.
-- **Tunnel mode** adds temporary addresses on the jump device only in private or shared
-  networks, never in the subnet of its default gateway, and removes them when the connection
-  closes.
+  confirmation, one device at a time. The config before a change is kept as a backup. Before a
+  config is applied, the device keeps a copy of the config it runs and a 5-minute timer: if
+  OpenDisco can't reach it again after the change, the device puts that config back and
+  restarts.
+- **The activity log** (`activity.log` in the data folder) records rejected and refused logins,
+  working logins and every change made to a device, without passwords. The Full Export
+  includes it.
+- **The Full Export** leaves the secrets out of its config backups (passwords and their hashes,
+  Wi-Fi and RADIUS keys, SNMP communities). Export > Config backups saves them whole.
+- **Tunnel mode** works only through a Ubiquiti jump device. It adds temporary addresses on the
+  jump device only in private or shared networks, never in the subnet of its default gateway,
+  and removes them when the connection closes. The command line asks for the Tunnel password at
+  a terminal; it isn't read from the environment.
+- **The Terms of Use** (section 7) prohibit removing or bypassing these safeguards to use
+  OpenDisco on networks or equipment you aren't authorized to manage.
 
 ## Limitations
 

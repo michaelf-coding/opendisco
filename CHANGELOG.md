@@ -31,7 +31,28 @@ and known issues.
   login that works, instead of sending the new password before the device takes it.
 - **Tunnel mode**: Connect to device adds a temporary address on the jump device only in a
   private or shared network, never in the subnet of the jump device's default gateway, and
-  never on an alias interface the device already uses.
+  never on an alias interface the device already uses. Tunnel mode works only through a
+  Ubiquiti jump device. The command line's Tunnel password is typed at a terminal only; the
+  `OPENDISCO_TUNNEL_PASSWORD` environment variable is no longer read.
+- **Default-login check**: it sends one login per device, Ubiquiti's factory login, over SSH
+  only. The web-UI fallback and the other factory logins are removed. A saved login is tried
+  only on a device rechecked from its own menu, never across a scan or Recheck all.
+- **Public networks**: a scan, a sweep subnet or a temporary-address network at a public address
+  needs that network listed in the networks file (Settings > Networks) as one of yours. Private,
+  shared and link-local networks need no listing.
+- **Activity log**: OpenDisco keeps `activity.log` in its data folder: rejected logins, logins
+  refused by a limit, working logins (once per device every 10 minutes) and every change it
+  makes to a device (config, login, firmware, restart, Locate), never a password. The Full
+  Export includes it.
+- **Full Export**: config backups in it have their passwords, password hashes, Wi-Fi and RADIUS
+  keys and SNMP communities replaced by `REMOVED`. Export > Config backups still saves them
+  whole, for restoring.
+- **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
+  airFiber, LTU) or boots (EdgeOS) and a 5-minute timer. If OpenDisco can't reach the device
+  again after the change, the device puts that config back and restarts.
+- **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
+  removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts
+  the updated terms at the next start.
 
 ## 2.1.0 (2026-12-14)
 
