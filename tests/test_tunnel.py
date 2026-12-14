@@ -270,6 +270,18 @@ class CommandLine(unittest.TestCase):
             with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 core.parse_args(argv)
 
+    def test_tunnel_password_only_from_a_terminal(self):
+        opts = core.parse_args(["--tunnel", "203.0.113.10:2222", "--tunnel-user", "admin"])
+        logged = []
+        with mock.patch.dict(os.environ, {"OPENDISCO_TUNNEL_PASSWORD": "secret"}), \
+                mock.patch.object(core.sys.stdin, "isatty", return_value=False), \
+                mock.patch("opendisco.sshrun.available", return_value=True), \
+                mock.patch("getpass.getpass") as asked, mock.patch.object(tunnel, "test") as tried:
+            self.assertEqual(core.tunnel_cli(opts, logged.append), 2)
+        asked.assert_not_called()
+        tried.assert_not_called()
+        self.assertIn("terminal", logged[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

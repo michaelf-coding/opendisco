@@ -1,40 +1,30 @@
-"""Optional post-scan credential audit for authorized Ubiquiti devices.
+"""The default-login check: flags Ubiquiti gear that still takes its factory login, so
+technicians can secure it, on networks the operator administers.
 
-This is internal defensive diagnostic tooling for networks the operator
-administers. It identifies Ubiquiti gear that still accepts factory-default
-credentials so technicians can secure it, and optionally verifies user-selected
-saved logins.
-
-Hard limits:
-- Only runs when explicitly enabled by the operator (never in passive --listen
-  or --demo mode).
-- Only devices identified as Ubiquiti are considered.
-- Bounded per-device attempts: up to MAX_ATTEMPTS (4) family-appropriate factory
-  pairs plus up to MAX_EXTRA_LOGINS (2) user-selected saved logins, stopping
-  immediately on the first success. Each pair reaches a device at most once per
-  check, and a hard cap of MAX_FACTORY_PER_DEVICE (5) factory logins per device
-  MAC holds over a whole scan (all addresses, protocols and rounds).
-- Factory logins are NEVER saved to the OS credential store; non-factory saved
-  credentials are only stored through the OS credential store (credstore) and
-  never written to known_hosts.
-- Pure-stdlib non-redirecting HTTPS/HTTP verification runs only when SSH is not
-  open/reachable (or no SSH backend is available) and only after a strict
-  Ubiquiti platform fingerprint matches.
+Hard limits (constants here and in sshcommon.LIMITS, not settings):
+- Runs only when the operator turns it on (never in passive --listen or --demo mode).
+- Only devices identified as Ubiquiti, and only at private (RFC 1918), shared (RFC 6598) and
+  link-local addresses (PROBE_NETS): never a public address.
+- One factory login per device: ubnt/ubnt (MAX_ATTEMPTS, MAX_FACTORY_PER_DEVICE), over SSH
+  only, sent at most once per device MAC over a whole scan (every address and round). A device
+  is checked once, and again only when its address changes or it looks reset.
+- A saved login is sent only to a device the user picked (its own Recheck credentials), at
+  most MAX_EXTRA_LOGINS of them, never to every device a scan finds.
+- Rejected logins count against the check's own budget in sshcommon.LIMITS (per device, kept
+  across restarts), apart from the user's.
+- Factory logins are never saved to the OS credential store; other logins only through the
+  credential store (credstore), never in known_hosts.
 """
 
 from __future__ import annotations
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-import http.client
 import ipaddress
-import json
 from pathlib import Path
 import re
-import secrets
 import threading
 import time
-import urllib.parse
 
 from opendisco import core, sshcommon, terms, vulns
 
@@ -88,23 +78,17 @@ _FACTORY_SET = frozenset(FACTORY_PAIRS)
 if devicetools is not None:
     assert all(pair in devicetools.FACTORY_LOGINS for pair in FACTORY_PAIRS)
 
-MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 1  # factory logins tried on a device in one check
 MAX_EXTRA_LOGINS = 2
 # Hard cap on logins the user didn't enter (factory pairs) sent to one device, by its MAC, over a
-# whole scan: every address, SSH and the web fallback, every alias/VLAN round and the final
-# phase. The ledger lives on the scan's opts (opts.cred_ledger), so each scan or Recheck starts
+# whole scan: every address, every alias/VLAN round and the final phase. The ledger lives on the scan's opts (opts.cred_ledger), so each scan or Recheck starts
 # a fresh one; the checked set keeps a device from being tried again in later scans.
-MAX_FACTORY_PER_DEVICE = 5
+MAX_FACTORY_PER_DEVICE = 1
 _LEDGER_LOCK = threading.Lock()
 INTER_ATTEMPT_DELAY = 0.35
-HTTP_TIMEOUT = 5.0
-HTTP_READ_LIMIT = 65536
 SSH_CMD_TIMEOUT = 8.0
 SSH_CONNECT_TIMEOUT = 5.0
 
-_GATEWAY_MODEL_RE = re.compile(r"^(?:USG|UXG|UGW|UDM|UCG|UDR|UNVR|UCK|UX)")
-_FORM_USER_RE = re.compile(r"""name\s*=\s*["']username["']""", re.IGNORECASE)
-_FORM_PASS_RE = re.compile(r"""name\s*=\s*["']password["']""", re.IGNORECASE)
 
 # Host keys the probe learns are filed here, apart from the app's own known_hosts (the user
 # asked to keep them apart, #52): a background scan never pins a key into the file the user's
@@ -293,30 +277,9 @@ _is_ubnt = is_ubiquiti
 
 
 def factory_pairs_for(d) -> list[tuple[str, str]]:
-    """Return ordered Ubiquiti factory credential pairs appropriate for device d's family."""
-    fam = ""
-    kind = ""
-    if devicetools is not None:
-        try:
-            fam = devicetools.family(d)
-        except Exception:
-            fam = ""
-        try:
-            kind = devicetools._kind(d)
-        except Exception:
-            kind = ""
-    codes = [
-        c.strip().upper()
-        for c in (getattr(d, "model_code", ""), getattr(d, "fw_platform", ""))
-        if isinstance(c, str) and c.strip()
-    ]
-    if fam == "unifi-os" or getattr(d, "console", False) or any(_GATEWAY_MODEL_RE.match(c) for c in codes):
-        return [("ubnt", "ubnt"), ("ui", "ui"), ("root", "ubnt"), ("root", "ui")]
-    if fam == "unifi":
-        return [("ubnt", "ubnt"), ("ui", "ui")]
-    if kind in ("airos", "edgeos", "isp", "edgeswitch"):
-        return [("ubnt", "ubnt")]
-    return [("ubnt", "ubnt"), ("ui", "ui")]
+    """The factory login the check sends to d: one, Ubiquiti's ubnt/ubnt, whatever its family.
+    (FACTORY_PAIRS stays the set a login that worked is recognised as factory by.)"""
+    return [("ubnt", "ubnt")]
 
 
 def _host_key_alias(mac: str | None, ip: str) -> str:
@@ -476,60 +439,6 @@ def _find_ssh_port(d, ip: str, opts=None, stop: threading.Event | None = None, v
     return None
 
 
-def _find_web_port(d, ip: str, opts=None, stop: threading.Event | None = None) -> tuple[int, bool] | None:
-    """Return (port, use_tls) for d's web UI on ip, or None if no web service is found."""
-    services = getattr(d, "services", None) or {}
-    said_https = d.said_port("https") if hasattr(d, "said_port") else None
-    said_http = d.said_port("http") if hasattr(d, "said_port") else None
-
-    https_ports = sorted((p for p, k in services.items() if k == "https"), key=lambda p: p != said_https)
-    if https_ports:
-        return https_ports[0], True
-    http_ports = sorted((p for p, k in services.items() if k == "http"), key=lambda p: p != said_http)
-    if http_ports:
-        return http_ports[0], False
-
-    if isinstance(said_https, int) and 0 < said_https < 65536 and services.get(said_https) in (None, "https"):
-        return said_https, True
-
-    primary_ip = getattr(d, "ip", "") or ((getattr(d, "ips", None) or [""])[0])
-    needs_probe = (getattr(d, "ports", None) is None) or (ip != primary_ip)
-
-    if needs_probe:
-        # Prefer HTTPS (443 + configured ports) before falling back to plain HTTP (which often only redirects).
-        https_candidates: list[int] = []
-        for p in (443, *(getattr(opts, "https_ports", ()) or ())):
-            if isinstance(p, int) and 0 < p < 65536 and p not in https_candidates:
-                https_candidates.append(p)
-        for port in https_candidates:
-            if stop and stop.is_set():
-                return None
-            try:
-                kind, _detail = _tcp_probe_port(ip, port, timeout=1.5)
-            except Exception:
-                kind = None
-            if kind == "https":
-                return port, True
-            if kind == "http":
-                return port, False
-
-    if isinstance(said_http, int) and 0 < said_http < 65536 and services.get(said_http) in (None, "http"):
-        return said_http, False
-
-    if needs_probe:
-        if stop and stop.is_set():
-            return None
-        try:
-            kind, _detail = _tcp_probe_port(ip, 80, timeout=1.5)
-        except Exception:
-            kind = None
-        if kind == "https":
-            return 80, True
-        if kind == "http":
-            return 80, False
-    return None
-
-
 def _build_candidates(d, factory: bool, extra_logins: list,
                       existing_factory: tuple[str, str] | None,
                       include_extras: bool) -> tuple[list[tuple[str, str]], set[tuple[str, str]]]:
@@ -606,654 +515,6 @@ def _is_ssh_error(exc: Exception) -> bool:
     backend_err = getattr(sshrun, "SSHError", None)
     return isinstance(backend_err, type) and issubclass(backend_err, BaseException) and isinstance(exc, backend_err)
 
-
-# ---------------------------------------------------------------------------
-# Pure-stdlib, non-redirecting, strictly-fingerprinted HTTPS/HTTP verification
-# ---------------------------------------------------------------------------
-
-def _valid_http_ip(ip: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    return not (addr.is_unspecified or addr.is_multicast)
-
-
-def _valid_cookie_val(val: str) -> bool:
-    v = (val or "").strip().strip('"')
-    return bool(v) and v.lower() not in ("deleted", "none", "null", "false")
-
-
-def _extract_cookies(headers: list[tuple[str, str]]) -> dict[str, str]:
-    cookies: dict[str, str] = {}
-    for k, v in headers:
-        if k.lower() != "set-cookie":
-            continue
-        first = v.split(";", 1)[0].strip()
-        if "=" in first:
-            name, val = first.split("=", 1)
-            name = name.strip()
-            if name:
-                cookies[name] = val.strip()
-    return cookies
-
-
-def _merge_cookies(base: dict[str, str], updates: dict[str, str]) -> dict[str, str]:
-    merged = {k: v for k, v in (base or {}).items() if _valid_cookie_val(v)}
-    for k, v in (updates or {}).items():
-        if _valid_cookie_val(v):
-            merged[k] = v
-        else:
-            merged.pop(k, None)
-    return merged
-
-
-def _cookie_header(cookies: dict[str, str]) -> str:
-    return "; ".join(f"{k}={v}" for k, v in cookies.items() if _valid_cookie_val(v))
-
-
-def _header_value(headers: list[tuple[str, str]], name: str) -> str:
-    target = name.lower()
-    for k, v in headers:
-        if k.lower() == target:
-            return v
-    return ""
-
-
-def _parse_json_dict(body: bytes) -> dict | None:
-    try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _is_login_redirect(location: str) -> bool:
-    if not location:
-        return False
-    parsed = urllib.parse.urlparse(location)
-    path = (parsed.path or "").lower()
-    query = (parsed.query or "").lower()
-    if any(tok in path for tok in ("/login", "login.cgi", "login.html", "signin")):
-        return True
-    if any(tok in query for tok in ("error=", "failed=", "invalid=", "auth=")):
-        return True
-    return False
-
-
-def _same_host_https_redirect(ip: str, location: str) -> int | None:
-    """Return target HTTPS port iff location is an explicit same-IP https:// redirect (SSRF-safe)."""
-    if not location:
-        return None
-    try:
-        parsed = urllib.parse.urlparse(location)
-        raw_port = parsed.port
-    except ValueError:
-        return None
-    if parsed.scheme.lower() != "https":
-        return None
-    host = parsed.hostname
-    if host not in (None, "", ip):
-        return None
-    port = 443 if raw_port is None else raw_port
-    if not (1 <= port <= 65535):
-        return None
-    return port
-
-
-def _encode_multipart(fields: dict[str, str]) -> tuple[str, bytes]:
-    """Build an RFC 7578 multipart/form-data payload (used by Ubiquiti airOS 5/6 /login.cgi)."""
-    boundary = f"----OpenDiscoForm{secrets.token_hex(12)}"
-    chunks: list[bytes] = []
-    for name, value in fields.items():
-        chunks.append(f"--{boundary}\r\n".encode("ascii"))
-        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("ascii"))
-        chunks.append(value.encode("utf-8"))
-        chunks.append(b"\r\n")
-    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
-    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
-
-
-def _is_airos_status_json(data: dict) -> bool:
-    return (
-        any(k in data for k in ("host", "interfaces", "wireless"))
-        and not data.get("error")
-        and data.get("authenticated") is not False
-        and data.get("success") is not False
-    )
-
-
-def _is_edgeos_sysinfo_json(data: dict) -> bool:
-    return data.get("success") is True and not data.get("error")
-
-
-def _endpoint_is_public(ctx: dict, ip: str, port: int, use_tls: bool, path: str, validator) -> bool:
-    """Return True if path returns an authenticated-looking JSON response WITHOUT credentials."""
-    cache = ctx.setdefault("_public_endpoints", {})
-    if path in cache:
-        return bool(cache[path])
-    try:
-        u_status, _uh, u_body = _http_request(ip, port, use_tls, "GET", path, {"Accept": "application/json"})
-    except (OSError, http.client.HTTPException):
-        return False
-    u_data = _parse_json_dict(u_body) if u_status == 200 else None
-    is_public = bool(u_data is not None and validator(u_data))
-    cache[path] = is_public
-    return is_public
-
-
-def _http_request(ip: str, port: int, use_tls: bool, method: str, path: str,
-                  headers: dict[str, str] | None = None, body: bytes | None = None,
-                  timeout: float = HTTP_TIMEOUT) -> tuple[int, list[tuple[str, str]], bytes]:
-    """Execute one raw stdlib HTTP/HTTPS request with zero redirect following and bounded read."""
-    req_headers = {"Connection": "close", "User-Agent": "OpenDisco"}
-    if headers:
-        req_headers.update(headers)
-    if use_tls:
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
-            ip, port, timeout=timeout, context=core._insecure_ctx()
-        )
-    else:
-        conn = http.client.HTTPConnection(ip, port, timeout=timeout)
-    try:
-        conn.request(method, path, body=body, headers=req_headers)
-        resp = conn.getresponse()
-        raw_headers = list(resp.getheaders())
-        data = resp.read(HTTP_READ_LIMIT)
-        return resp.status, raw_headers, data
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-
-def _detect_http_profile(d, ip: str, port: int, use_tls: bool,
-                         stop: threading.Event | None, recheck: bool) -> tuple[str, dict] | None:
-    """Strictly fingerprint a Ubiquiti web interface before any credential is sent.
-
-    Returns (profile_name, context_dict) or None if no Ubiquiti profile matches.
-    Raises OSError / http.client.HTTPException on transport failures.
-    """
-    if stop and stop.is_set():
-        return ("cancelled", {})
-
-    # 1. UniFi OS Console (/api/system JSON fingerprint)
-    sys_status, sys_hdrs, sys_body = _http_request(ip, port, use_tls, "GET", "/api/system")
-    sys_ct = _header_value(sys_hdrs, "content-type").lower()
-    sys_data = _parse_json_dict(sys_body) if "json" in sys_ct or sys_body.lstrip().startswith(b"{") else None
-    if sys_status == 200 and sys_data is not None and any(
-        k in sys_data for k in ("hardware", "ucoreVersion", "isSetup")
-    ):
-        if sys_data.get("isSetup") is False and not recheck:
-            return None
-        csrf = _header_value(sys_hdrs, "x-csrf-token")
-        cookies = _merge_cookies({}, _extract_cookies(sys_hdrs))
-        if not csrf:
-            if stop and stop.is_set():
-                return ("cancelled", {})
-            try:
-                _st, r_hdrs, _rb = _http_request(ip, port, use_tls, "GET", "/")
-                csrf = _header_value(r_hdrs, "x-csrf-token") or csrf
-                cookies = _merge_cookies(cookies, _extract_cookies(r_hdrs))
-            except (OSError, http.client.HTTPException):
-                pass
-        return ("unifi-os", {"csrf": csrf, "cookies": cookies})
-
-    if stop and stop.is_set():
-        return ("cancelled", {})
-
-    # Fetch root page once for HTTP->HTTPS same-host check, EdgeOS, airOS 8, and console CSRF inspection
-    root_status, root_hdrs, root_body = _http_request(ip, port, use_tls, "GET", "/")
-    if not use_tls and root_status in (301, 302, 307, 308):
-        target_https = _same_host_https_redirect(ip, _header_value(root_hdrs, "location"))
-        if target_https is not None:
-            return ("https_redirect", {"port": target_https})
-
-    root_cookies = _merge_cookies({}, _extract_cookies(root_hdrs))
-    root_csrf_token = _header_value(root_hdrs, "x-csrf-token")
-    root_csrf_id = _header_value(root_hdrs, "x-csrf-id")
-    root_html = root_body.decode("latin-1", errors="replace")
-
-    # UniFi OS fallback if device was already confirmed as a console and root returned CSRF token
-    if getattr(d, "console", False) and (root_csrf_token or (sys_status in (401, 403) and sys_data is not None)):
-        return ("unifi-os", {"csrf": root_csrf_token, "cookies": root_cookies})
-
-    # 2. EdgeOS Web UI (PHPSESSID or beaker.session.id + EdgeOS login form)
-    if (
-        root_status == 200
-        and (
-            _valid_cookie_val(root_cookies.get("PHPSESSID", ""))
-            or _valid_cookie_val(root_cookies.get("beaker.session.id", ""))
-        )
-        and "edgeos" in root_html.lower()
-        and _FORM_USER_RE.search(root_html)
-        and _FORM_PASS_RE.search(root_html)
-    ):
-        return ("edgeos", {"cookies": root_cookies})
-
-    if stop and stop.is_set():
-        return ("cancelled", {})
-
-    # 3. airOS 8 / Wave / UISP / LTU / airFiber (/api/auth)
-    airos8_cookie = any(
-        k.startswith("AIROS_") and k != "AIROS_SESSIONID" and _valid_cookie_val(v)
-        for k, v in root_cookies.items()
-    )
-    auth_status, auth_hdrs, auth_body = _http_request(ip, port, use_tls, "GET", "/api/auth")
-    auth_cookies = _merge_cookies({}, _extract_cookies(auth_hdrs))
-    auth_ct = _header_value(auth_hdrs, "content-type").lower()
-    auth_csrf = _header_value(auth_hdrs, "x-csrf-id") or root_csrf_id
-    auth_has_airos8_cookie = any(
-        k.startswith("AIROS_") and k != "AIROS_SESSIONID" and _valid_cookie_val(v)
-        for k, v in auth_cookies.items()
-    )
-    auth_server = (_header_value(auth_hdrs, "server") + " " + _header_value(root_hdrs, "server")).lower()
-    auth_html = auth_body.decode("latin-1", errors="replace")
-    auth_is_login_html = bool("html" in auth_ct and _FORM_PASS_RE.search(auth_html))
-    auth_marker = (
-        airos8_cookie
-        or auth_has_airos8_cookie
-        or bool(auth_csrf)
-        or "json" in auth_ct
-        or any(tok in auth_server for tok in ("ubnt", "airos", "uisp", "wave"))
-    )
-    strong_root_airos8 = airos8_cookie or bool(root_csrf_id)
-    if (strong_root_airos8 and auth_status in (200, 400, 401, 403, 404, 405)) or (
-        auth_status in (200, 400, 401, 403, 405)
-        and auth_marker
-        and not auth_is_login_html
-        and not (auth_status == 200 and "html" in auth_ct and not (airos8_cookie or auth_csrf))
-    ):
-        merged = _merge_cookies(root_cookies, auth_cookies)
-        return ("airos8", {"csrf": auth_csrf, "cookies": merged})
-
-    if stop and stop.is_set():
-        return ("cancelled", {})
-
-    # 4. Legacy airOS 5/6 (/login.cgi with AIROS_SESSIONID + login form, multipart by default)
-    login_status, login_hdrs, login_body = _http_request(ip, port, use_tls, "GET", "/login.cgi")
-    login_cookies = _merge_cookies({}, _extract_cookies(login_hdrs))
-    login_html = login_body.decode("latin-1", errors="replace")
-    if (
-        login_status == 200
-        and (
-            _valid_cookie_val(login_cookies.get("AIROS_SESSIONID", ""))
-            or _valid_cookie_val(root_cookies.get("AIROS_SESSIONID", ""))
-        )
-        and _FORM_USER_RE.search(login_html)
-        and _FORM_PASS_RE.search(login_html)
-    ):
-        merged = _merge_cookies(root_cookies, login_cookies)
-        form_match = re.search(r"<form\b[^>]*>", login_html, re.I)
-        if form_match and "enctype" in form_match.group(0).lower():
-            use_multipart = "multipart/form-data" in form_match.group(0).lower()
-        else:
-            lower_html = login_html.lower()
-            use_multipart = ("multipart/form-data" in lower_html) or (
-                "application/x-www-form-urlencoded" not in lower_html
-            )
-        return ("airos5", {"cookies": merged, "multipart": use_multipart})
-
-    return None
-
-
-def _try_http_unifi_os(ip: str, port: int, use_tls: bool, user: str, password: str,
-                       ctx: dict) -> str:
-    """Attempt one UniFi OS /api/auth/login check. Returns 'hit' | 'auth' | 'error'."""
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    csrf = ctx.get("csrf") or ""
-    if csrf:
-        headers["X-CSRF-Token"] = csrf
-    cookies = dict(ctx.get("cookies") or {})
-    if cookies:
-        headers["Cookie"] = _cookie_header(cookies)
-    payload = json.dumps({"username": user, "password": password, "remember": False}).encode("utf-8")
-    status, resp_hdrs, resp_body = _http_request(ip, port, use_tls, "POST", "/api/auth/login", headers, payload)
-    resp_cookies = _extract_cookies(resp_hdrs)
-    if any(_valid_cookie_val(v) for v in resp_cookies.values()):
-        ctx["cookies"] = _merge_cookies(cookies, resp_cookies)
-    new_csrf = _header_value(resp_hdrs, "x-csrf-token") or csrf
-    if new_csrf:
-        ctx["csrf"] = new_csrf
-    ct = _header_value(resp_hdrs, "content-type").lower()
-    data = _parse_json_dict(resp_body) if "json" in ct else None
-
-    if status == 200 and data is not None:
-        code_val = str(data.get("code") or "").upper()
-        has_error = bool(
-            data.get("error")
-            or data.get("success") is False
-            or data.get("authenticated") is False
-            or any(tok in code_val for tok in ("AUTH", "UNAUTH", "FORBID", "INVALID", "FAIL", "ERROR"))
-        )
-        tok = resp_cookies.get("TOKEN", "")
-        has_valid_token = _valid_cookie_val(tok)
-        has_unique_id = isinstance(data.get("unique_id"), str) and bool(data["unique_id"].strip())
-        has_roles = isinstance(data.get("roles"), list) and len(data["roles"]) > 0
-        has_user_claim = data.get("username") == user and (
-            has_valid_token
-            or any(k in data for k in ("id", "isOwner", "isSuperAdmin", "permissions", "ssoId", "full_name"))
-        )
-        if not has_error and (has_unique_id or has_roles or has_valid_token or has_user_claim):
-            # Best-effort logout to avoid lingering sessions
-            logout_cookies = _merge_cookies(cookies, resp_cookies)
-            logout_hdrs: dict[str, str] = {}
-            if logout_cookies:
-                logout_hdrs["Cookie"] = _cookie_header(logout_cookies)
-            if new_csrf:
-                logout_hdrs["X-CSRF-Token"] = new_csrf
-            try:
-                _http_request(ip, port, use_tls, "POST", "/api/auth/logout", logout_hdrs, b"")
-            except (OSError, http.client.HTTPException):
-                pass
-            return "hit"
-        return "error"
-
-    if status == 401 and (data is not None or "json" in ct):
-        return "auth"
-    if status == 403 and (data is not None or "json" in ct):
-        if data is None:
-            return "error"
-        detail = " ".join(
-            str(data.get(k) or "") for k in ("code", "message", "error")
-        ).upper()
-        if any(tok in detail for tok in ("CSRF", "LIMIT", "LOCK", "RATE", "TOO_MANY", "TOO MANY", "THROTTLE", "FORBIDDEN")):
-            return "error"
-        if any(tok in detail for tok in ("INVALID", "CREDENTIAL", "PASSWORD", "UNAUTHORIZED", "AUTHENTICATION_FAILED")):
-            return "auth"
-        return "error"
-    return "error"
-
-
-def _try_http_airos8(ip: str, port: int, use_tls: bool, user: str, password: str,
-                     ctx: dict) -> str:
-    """Attempt one airOS 8 / Wave / UISP /api/auth check + authenticated /status.cgi verification."""
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    csrf = ctx.get("csrf") or ""
-    if csrf:
-        headers["X-CSRF-ID"] = csrf
-    cookies = dict(ctx.get("cookies") or {})
-    if cookies:
-        headers["Cookie"] = _cookie_header(cookies)
-    payload = json.dumps({"username": user, "password": password}).encode("utf-8")
-    status, resp_hdrs, resp_body = _http_request(ip, port, use_tls, "POST", "/api/auth", headers, payload)
-    resp_cookies = _extract_cookies(resp_hdrs)
-    verify_cookies = _merge_cookies(cookies, resp_cookies)
-    if any(_valid_cookie_val(v) for v in resp_cookies.values()):
-        ctx["cookies"] = verify_cookies
-    auth_token = _header_value(resp_hdrs, "x-auth-token").strip()
-    new_csrf = _header_value(resp_hdrs, "x-csrf-id") or csrf
-    if new_csrf:
-        ctx["csrf"] = new_csrf
-    resp_ct = _header_value(resp_hdrs, "content-type").lower()
-    resp_text = resp_body.decode("latin-1", errors="replace")
-    resp_json = _parse_json_dict(resp_body)
-
-    if status == 401:
-        return "auth"
-    if status == 403:
-        return "error"
-
-    if status == 200:
-        if "html" in resp_ct or _FORM_PASS_RE.search(resp_text):
-            return "auth"
-        if resp_json is not None and (
-            resp_json.get("error")
-            or resp_json.get("success") is False
-            or resp_json.get("authenticated") is False
-        ):
-            return "auth"
-
-        has_airos_cookie = any(
-            k.startswith("AIROS_") and _valid_cookie_val(v)
-            for k, v in verify_cookies.items()
-        )
-        if not (auth_token or has_airos_cookie):
-            return "error"
-
-        v_hdrs: dict[str, str] = {"Accept": "application/json"}
-        if verify_cookies:
-            v_hdrs["Cookie"] = _cookie_header(verify_cookies)
-        if auth_token:
-            v_hdrs["X-Auth-Token"] = auth_token
-        if new_csrf:
-            v_hdrs["X-CSRF-ID"] = new_csrf
-
-        status_paths = ("/api/status", "/status.cgi") if auth_token else ("/status.cgi", "/api/status")
-        auth_reject_count = 0
-        saw_non_auth_err = False
-        for spath in status_paths:
-            v_status, _vh, v_body = _http_request(ip, port, use_tls, "GET", spath, v_hdrs)
-            if v_status in (404, 405):
-                continue
-            v_data = _parse_json_dict(v_body) if v_status == 200 else None
-            if v_data is not None and _is_airos_status_json(v_data):
-                # Defeat unauthenticated-endpoint false positives: confirm spath requires auth.
-                if _endpoint_is_public(ctx, ip, port, use_tls, spath, _is_airos_status_json):
-                    return "error"
-                try:
-                    if spath == "/api/status":
-                        _http_request(ip, port, use_tls, "DELETE", "/api/auth", v_hdrs)
-                    else:
-                        _http_request(ip, port, use_tls, "POST", "/logout.cgi", v_hdrs, b"")
-                except (OSError, http.client.HTTPException):
-                    pass
-                return "hit"
-            if v_status in (302, 303, 401, 403) or (
-                v_status == 200 and _FORM_PASS_RE.search(v_body.decode("latin-1", errors="replace"))
-            ):
-                auth_reject_count += 1
-                continue
-            saw_non_auth_err = True
-        if auth_token:
-            if auth_reject_count == len(status_paths) and not saw_non_auth_err:
-                return "auth"
-            return "error"
-        if auth_reject_count > 0 and not saw_non_auth_err:
-            return "auth"
-        return "error"
-
-    return "error"
-
-
-def _try_http_airos5(ip: str, port: int, use_tls: bool, user: str, password: str,
-                     ctx: dict) -> str:
-    """Attempt one legacy airOS 5/6 /login.cgi check (multipart by default) + /status.cgi verification."""
-    cookies = dict(ctx.get("cookies") or {})
-    fields = {"username": user, "password": password, "uri": "/status.cgi"}
-    if ctx.get("multipart", True):
-        ctype, body = _encode_multipart(fields)
-    else:
-        ctype = "application/x-www-form-urlencoded"
-        body = urllib.parse.urlencode(fields).encode("ascii")
-    headers = {"Content-Type": ctype}
-    if cookies:
-        headers["Cookie"] = _cookie_header(cookies)
-    status, resp_hdrs, resp_body = _http_request(ip, port, use_tls, "POST", "/login.cgi", headers, body)
-    resp_cookies = _extract_cookies(resp_hdrs)
-    merged_cookies = _merge_cookies(cookies, resp_cookies)
-    if _valid_cookie_val(resp_cookies.get("AIROS_SESSIONID", "")):
-        ctx["cookies"] = merged_cookies
-
-    if status in (401, 403):
-        return "auth"
-    if status in (302, 303) and _is_login_redirect(_header_value(resp_hdrs, "location")):
-        return "auth"
-    if status == 200:
-        html = resp_body.decode("latin-1", errors="replace")
-        if _FORM_PASS_RE.search(html):
-            return "auth"
-    if status in (200, 302, 303):
-        v_hdrs = {"Cookie": _cookie_header(merged_cookies)} if merged_cookies else {}
-        v_status, _vh, v_body = _http_request(ip, port, use_tls, "GET", "/status.cgi", v_hdrs)
-        v_data = _parse_json_dict(v_body) if v_status == 200 else None
-        if v_data is not None and _is_airos_status_json(v_data):
-            if _endpoint_is_public(ctx, ip, port, use_tls, "/status.cgi", _is_airos_status_json):
-                return "error"
-            try:
-                _http_request(ip, port, use_tls, "GET", "/logout.cgi", v_hdrs)
-            except (OSError, http.client.HTTPException):
-                pass
-            return "hit"
-        if v_status in (302, 303, 401, 403) or (
-            v_status == 200 and _FORM_PASS_RE.search(v_body.decode("latin-1", errors="replace"))
-        ):
-            return "auth"
-    return "error"
-
-
-def _try_http_edgeos(ip: str, port: int, use_tls: bool, user: str, password: str,
-                     ctx: dict) -> str:
-    """Attempt one EdgeOS web UI POST / check + /api/edge/get.json?data=sys_info verification."""
-    cookies = dict(ctx.get("cookies") or {})
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    if cookies:
-        headers["Cookie"] = _cookie_header(cookies)
-    body = urllib.parse.urlencode({"username": user, "password": password}).encode("ascii")
-    status, resp_hdrs, resp_body = _http_request(ip, port, use_tls, "POST", "/", headers, body)
-    resp_cookies = _extract_cookies(resp_hdrs)
-    merged_cookies = _merge_cookies(cookies, resp_cookies)
-    if any(_valid_cookie_val(v) for v in resp_cookies.values()):
-        ctx["cookies"] = merged_cookies
-
-    if status in (401, 403):
-        return "auth"
-    if status in (302, 303) and _is_login_redirect(_header_value(resp_hdrs, "location")):
-        return "auth"
-    if status == 200:
-        html = resp_body.decode("latin-1", errors="replace")
-        if _FORM_PASS_RE.search(html):
-            return "auth"
-    if status in (302, 303):
-        v_hdrs = {"Accept": "application/json"}
-        if merged_cookies:
-            v_hdrs["Cookie"] = _cookie_header(merged_cookies)
-        sysinfo_path = "/api/edge/get.json?data=sys_info"
-        v_status, _vh, v_body = _http_request(ip, port, use_tls, "GET", sysinfo_path, v_hdrs)
-        v_data = _parse_json_dict(v_body) if v_status == 200 else None
-        if v_data is not None and _is_edgeos_sysinfo_json(v_data):
-            if _endpoint_is_public(ctx, ip, port, use_tls, sysinfo_path, _is_edgeos_sysinfo_json):
-                return "error"
-            try:
-                _http_request(ip, port, use_tls, "GET", "/logout", v_hdrs)
-            except (OSError, http.client.HTTPException):
-                pass
-            return "hit"
-        if (
-            v_status in (302, 303, 401, 403)
-            or (v_data is not None and v_data.get("success") is False)
-            or (v_status == 200 and _FORM_PASS_RE.search(v_body.decode("latin-1", errors="replace")))
-        ):
-            return "auth"
-    return "error"
-
-
-_HTTP_PROFILE_HANDLERS = {
-    "unifi-os": _try_http_unifi_os,
-    "airos8": _try_http_airos8,
-    "airos5": _try_http_airos5,
-    "edgeos": _try_http_edgeos,
-}
-
-
-def _probe_http_login(d, ip: str, candidates: list[tuple[str, str]],
-                      port: int | None = None, use_tls: bool | None = None,
-                      opts=None, log=None, stop: threading.Event | None = None,
-                      recheck: bool = False,
-                      auth_rejected: set[tuple[str, str]] | None = None) -> ProbeResult | None:
-    """Defensive pure-stdlib non-redirecting HTTPS/HTTP probe for fingerprinted Ubiquiti web UIs.
-
-    Module-level so demo.Demo can patch it cleanly. Returns:
-    - ProbeResult('hit' | 'rejected' | 'unreachable' | 'error' | 'cancelled') if a Ubiquiti
-      web profile was matched and probed;
-    - None if no web port was found or no Ubiquiti web UI fingerprint matched (zero POSTs sent).
-    """
-    if stop and stop.is_set():
-        return ProbeResult("cancelled")
-    if not _valid_http_ip(ip) or not candidates:
-        return None
-
-    if port is None or use_tls is None:
-        web = _find_web_port(d, ip, opts, stop)
-        if not web:
-            return None
-        port, use_tls = web
-    proto = "https" if use_tls else "http"
-
-    try:
-        detected = _detect_http_profile(d, ip, port, use_tls, stop, recheck)
-        if detected is not None and detected[0] == "https_redirect" and not use_tls:
-            port = int(detected[1]["port"])
-            use_tls = True
-            proto = "https"
-            detected = _detect_http_profile(d, ip, port, use_tls, stop, recheck)
-    except (OSError, http.client.HTTPException, ValueError) as exc:
-        if log:
-            log(f"  {ip}:{port}: {proto} probe failed ({type(exc).__name__})")
-        return ProbeResult("unreachable", port=port, proto=proto)
-
-    if detected is None:
-        return None
-    profile, ctx = detected
-    if profile == "cancelled":
-        return ProbeResult("cancelled")
-    if profile not in _HTTP_PROFILE_HANDLERS:
-        return None
-
-    # UniFi OS Web UI (/api/auth/login) does not accept Linux SSH root accounts.
-    http_candidates = [c for c in candidates if c[0] != "root"] if profile == "unifi-os" else list(candidates)
-    if not http_candidates:
-        return None
-
-    handler = _HTTP_PROFILE_HANDLERS[profile]
-    rejected_local: set[tuple[str, str]] = auth_rejected if auth_rejected is not None else set()
-    had_err = False
-    had_transport = False
-
-    for i, (user, password) in enumerate(http_candidates):
-        if stop and stop.is_set():
-            return ProbeResult("cancelled")
-        if log:
-            log(f"  {ip}:{port} ({proto}/{profile}): trying {user} (attempt {i + 1}/{len(http_candidates)})")
-        try:
-            outcome = handler(ip, port, use_tls, user, password, ctx)
-        except (OSError, http.client.HTTPException) as exc:
-            had_transport = True
-            if log:
-                log(f"  {ip}:{port}: {proto} attempt with {user} failed ({type(exc).__name__})")
-            break
-        except Exception as exc:
-            had_err = True
-            if log:
-                log(f"  {ip}:{port}: {proto} attempt with {user} failed ({type(exc).__name__})")
-            break
-
-        if outcome == "hit":
-            is_fact = _is_factory_pair(user, password)
-            return ProbeResult("hit", user=user, password=password, port=port, proto=proto, is_factory=is_fact)
-        if outcome == "auth":
-            rejected_local.add((user, password))
-        else:
-            had_err = True
-            break
-
-        if i + 1 < len(http_candidates):
-            if _wait_between(stop):
-                return ProbeResult("cancelled")
-
-    if had_transport:
-        return ProbeResult("unreachable", port=port, proto=proto)
-    if had_err:
-        return ProbeResult("error", port=port, proto=proto)
-    if rejected_local:
-        return ProbeResult("rejected", port=port, proto=proto)
-    return ProbeResult("error", port=port, proto=proto)
-
-
-# ---------------------------------------------------------------------------
-# Per-device and concurrent inventory probing
-# ---------------------------------------------------------------------------
 
 def _record_hit(d, ip: str, port: int, proto: str, user: str, password: str,
                 mac: str, alias: str, kh_path: Path, via: tuple, save: bool,
@@ -1367,7 +628,7 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
     - Never saves factory logins to the OS credential store.
     - Preserves factory checks even when a device already has a saved login in credstore.
     - Works with Deep checks OFF (targeted TCP port check without mutating d.ports).
-    - Supports multi-IP fallback, MAC-less Ubiquiti devices, and HTTPS-only Ubiquiti gear.
+    - Supports multi-IP fallback and MAC-less Ubiquiti devices (SSH only).
     """
     if stop and stop.is_set():
         return ProbeResult("cancelled")
@@ -1409,8 +670,6 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
         last_ip = ip
         alias = _host_key_alias(mac or None, ip)
 
-        ssh_answered_definitively = False
-        ssh_key_or_other_err = False
         ssh_port: int | None = None
 
         if ssh_ok:
@@ -1480,7 +739,6 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                         else:
                             # key / algorithms / forwarding / other: never clear FACTORY-LOGIN
                             ip_other_err = True
-                            ssh_key_or_other_err = True
                             if any(p not in auth_rejected for p in factory_set):
                                 ip_factory_aborted = True
                             if log:
@@ -1488,7 +746,6 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                             break
                     else:
                         ip_other_err = True
-                        ssh_key_or_other_err = True
                         if any(p not in auth_rejected for p in factory_set):
                             ip_factory_aborted = True
                         if log:
@@ -1504,7 +761,6 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                             existing_factory, auth_rejected, log=log,
                         )
                     ip_other_err = True
-                    ssh_key_or_other_err = True
                     if any(p not in auth_rejected for p in factory_set):
                         ip_factory_aborted = True
                     if log:
@@ -1516,7 +772,6 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                         return ProbeResult("cancelled")
 
             if not ip_transport_err and not ip_other_err:
-                ssh_answered_definitively = True
                 factory_aborted = False
                 had_transport_err = False
                 had_other_err = False
@@ -1528,67 +783,6 @@ def _probe_device(d, factory: bool, extra_logins: list, save: bool,
                 had_other_err = True
             if ip_factory_aborted:
                 factory_aborted = True
-
-        # Fallback to strictly-fingerprinted stdlib HTTPS/HTTP probe only when SSH did not
-        # answer definitively and was not blocked by a host-key / algorithm error.
-        if not ssh_answered_definitively and not ssh_key_or_other_err and not via_tuple:
-            if stop and stop.is_set():
-                return ProbeResult("cancelled")
-            http_rejected: set[tuple[str, str]] = set()
-            # Only factory pairs over the web fallback: the user's own saved logins go over SSH
-            # alone, never over plain HTTP or unverified HTTPS. A pair already sent is not resent.
-            http_pairs = [c for c in candidates if _is_factory_pair(*c) and c not in sent]
-            # The same login-failure limit as SSH (sshcommon.LIMITS, the check's budget)
-            limit_login = sshcommon.Login(ip, 22, "", "", alias, kh_path, probe=True)
-            try:
-                sshcommon.check_login_allowed(limit_login)
-            except sshcommon.SSHError as e:
-                if log:
-                    log(f"  {ip}: {e}")
-                http_pairs = []
-            taken = _take_factory(ledger, lkey, len(http_pairs)) if http_pairs else 0
-            http_pairs = http_pairs[:taken]
-            http_res = None
-            if http_pairs:
-                http_res = _probe_http_login(
-                    d, ip, http_pairs,
-                    opts=opts, log=log, stop=stop, recheck=recheck,
-                    auth_rejected=http_rejected,
-                )
-                if http_res is not None:  # None: no fingerprinted web login, nothing was sent
-                    sent.update(http_pairs)
-                    for _pair in http_rejected:
-                        sshcommon.note_login_failed(limit_login)
-                else:
-                    _give_back(ledger, lkey, len(http_pairs))
-            if http_res is not None:
-                any_port_found = True
-                if http_res.status == "cancelled":
-                    return ProbeResult("cancelled")
-                if http_res.status == "hit":
-                    if not had_transport_err and not had_other_err:
-                        auth_rejected.update(http_rejected)
-                    return _record_hit(
-                        d, ip, http_res.port, http_res.proto, http_res.user, http_res.password,
-                        mac, alias, kh_path, via_tuple, save,
-                        existing_factory, auth_rejected, log=log,
-                    )
-                if http_res.status == "rejected":
-                    if not had_transport_err and not had_other_err:
-                        if http_rejected:
-                            auth_rejected.update(http_rejected)
-                        elif not auth_rejected:
-                            auth_rejected.update(http_pairs)
-                        factory_aborted = False
-                        break
-                elif http_res.status == "unreachable":
-                    had_transport_err = True
-                    if any(p not in auth_rejected for p in factory_set):
-                        factory_aborted = True
-                else:
-                    had_other_err = True
-                    if any(p not in auth_rejected for p in factory_set):
-                        factory_aborted = True
 
     if stop and stop.is_set():
         return ProbeResult("cancelled")
@@ -1668,6 +862,10 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
     """
     factory = bool(getattr(opts, "check_default_login", False))
     extras = list(getattr(opts, "selected_logins", None) or [])
+    # A saved login goes only to a device the user picked by hand (its own Recheck credentials),
+    # never to every device a scan or Recheck all finds.
+    if not (getattr(opts, "hand_picked", False) and targets is not None and len(targets) == 1):
+        extras = []
     save = bool(getattr(opts, "save_device_credentials", True))
     known_hosts = None  # the probe keeps its own known_hosts (PROBE_KNOWN_HOSTS), never the app's
     probe_saved = getattr(opts, "probe_saved_logins", None)
@@ -1686,8 +884,10 @@ def probe_inventory(inv, opts, log=None, stop: threading.Event | None = None,
     if not factory and not extras:
         return 0
 
-    if not ssh_backend_available() and log:
-        log("SSH backend unavailable; will use HTTPS/HTTP verification for supported Ubiquiti devices.")
+    if not ssh_backend_available():
+        if log:
+            log("Default-login check: no SSH client available, so nothing was checked.")
+        return 0
 
     checked = checked if checked is not None else set()
     # MAC -> {"ip": address when last checked, "attempts": logins sent to it so far}: kept with

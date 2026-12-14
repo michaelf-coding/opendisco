@@ -1,15 +1,13 @@
 """Comprehensive headless test suite for src/opendisco/credprobe.py (#53-#60).
 
 Exercises Ubiquiti factory-login detection end-to-end:
-- All 4 factory pairs & device-family ordering
+- One factory login per device (ubnt/ubnt), every factory pair still recognised
 - Ubiquiti identification (primary/secondary OUIs, console, ubnt_packets, via, non-Ubiquiti)
 - SSH error / exit-code / auth state machine & FACTORY-LOGIN preservation/clearing invariants
-- Deep checks OFF targeted TCP banner probing & web port discovery
+- Deep checks OFF targeted TCP banner probing
 - checked-set poisoning prevention & bypass conditions
 - Existing saved login still probing factory defaults
 - Credential & host-key hygiene (never saving factory logins, 0o700 dir, host_key_alias)
-- All 4 Ubiquiti HTTPS/HTTP profiles over real local TLS/HTTP ThreadingTCPServer
-  including true positives AND false-positive traps + SSRF redirect checks
 - Multi-IP ordering/fallback, MAC-less devices, routed via_map, unhashable Device targets
 - Parallel probe_inventory(), cooperative stop without CancelledError logs, multi-round stats
 - Isolated subprocess imports without credstore / sshrun / asyncssh (iOS / bare Linux)
@@ -17,13 +15,8 @@ Exercises Ubiquiti factory-login detection end-to-end:
 
 from __future__ import annotations
 
-import datetime
-from http.server import BaseHTTPRequestHandler
-import json
 import os
 from pathlib import Path
-import socketserver
-import ssl
 import stat
 import subprocess
 import sys
@@ -33,85 +26,10 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
-import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from opendisco import core, credprobe, devicetools, sshcommon  # noqa: E402
-
-
-def _make_self_signed_cert(folder: Path) -> tuple[Path, Path]:
-    """Generate a temporary self-signed TLS cert/key for 127.0.0.1."""
-    cert_path = folder / "server.crt"
-    key_path = folder / "server.key"
-    try:
-        from cryptography import x509
-        from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import rsa
-        from cryptography.x509.oid import NameOID
-        import ipaddress
-
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-        now = datetime.datetime.now(datetime.timezone.utc)
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(subject)
-            .issuer_name(issuer)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(
-                x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]),
-                critical=False,
-            )
-            .sign(key, hashes.SHA256())
-        )
-        key_path.write_bytes(
-            key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.TraditionalOpenSSL,
-                serialization.NoEncryption(),
-            )
-        )
-        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        return cert_path, key_path
-    except Exception:
-        subprocess.run(
-            [
-                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                "-keyout", str(key_path), "-out", str(cert_path),
-                "-days", "1", "-subj", "/CN=127.0.0.1",
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return cert_path, key_path
-
-
-class _ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-
-
-def _start_mock_server(handler_cls, tls_files: tuple[Path, Path] | None = None):
-    srv = _ThreadedHTTPServer(("127.0.0.1", 0), handler_cls)
-    if tls_files is not None:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(certfile=str(tls_files[0]), keyfile=str(tls_files[1]))
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-    port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-    t.start()
-    return srv, port, t
-
-
-def _stop_mock_server(srv, t):
-    srv.shutdown()
-    srv.server_close()
-    t.join(timeout=2.0)
 
 
 def _ubnt_device(ip="192.168.1.50", mac="24:a4:3c:11:22:33", ssh_port=22, **kwargs):
@@ -221,46 +139,25 @@ class TestVendorAndFactoryPairs(CredProbeBaseTest):
             d_non.info.update(info)
             self.assertFalse(credprobe.is_ubiquiti(d_non), f"Should reject {mac}/{info}")
 
-    def test_factory_pairs_family_ordering_and_gateway_fw_platform(self):
-        # All 4 factory pairs are registered in FACTORY_PAIRS & devicetools & core
+    def test_one_factory_login_per_device_whatever_its_family(self):
+        # Every factory pair is still recognised as factory wherever it came from
         expected_all = [("ubnt", "ubnt"), ("ui", "ui"), ("root", "ubnt"), ("root", "ui")]
         self.assertEqual(credprobe.FACTORY_PAIRS, expected_all)
         self.assertEqual(frozenset(expected_all), core.FACTORY_LOGIN_PAIRS)
         self.assertEqual(set(expected_all), devicetools.FACTORY_LOGINS)
+        self.assertEqual((credprobe.MAX_ATTEMPTS, credprobe.MAX_FACTORY_PER_DEVICE), (1, 1))
 
-        # UniFi OS console gets all 4
         d_cons = core.Device(key="24:a4:3c:00:00:10", mac="24:a4:3c:00:00:10", ips=["10.0.0.10"])
         d_cons.console = True
-        self.assertEqual(credprobe.factory_pairs_for(d_cons), expected_all)
-
-        # Gateway where model_code is human-readable but fw_platform is UDMPRO
         d_gw = core.Device(key="24:a4:3c:00:00:11", mac="24:a4:3c:00:00:11", ips=["10.0.0.11"])
-        d_gw.info["model"] = "UniFi Dream Machine Pro"
         d_gw.info["platform"] = "UDMPRO"
-        self.assertEqual(credprobe.factory_pairs_for(d_gw), expected_all)
-
-        # Gateway via model_code USG / UCG
-        for code in ("USG", "UCG-Ultra", "UXG-Pro", "UNVR"):
-            d_g = core.Device(key="24:a4:3c:00:00:12", mac="24:a4:3c:00:00:12", ips=["10.0.0.12"])
-            d_g.info["model"] = code
-            self.assertEqual(credprobe.factory_pairs_for(d_g), expected_all)
-
-        # UniFi AP / Switch gets ubnt/ubnt + ui/ui
         d_ap = core.Device(key="24:a4:3c:00:00:13", mac="24:a4:3c:00:00:13", ips=["10.0.0.13"])
         d_ap.info["platform"] = "U7PG2"
         d_ap.info["firmware"] = "BZ.qca956x.6.6.77"
-        self.assertEqual(credprobe.factory_pairs_for(d_ap), [("ubnt", "ubnt"), ("ui", "ui")])
-
-        # airMAX / EdgeOS / EdgeSwitch gets only ubnt/ubnt
         d_airmax = core.Device(key="24:a4:3c:00:00:14", mac="24:a4:3c:00:00:14", ips=["10.0.0.14"])
         d_airmax.info["firmware"] = "WA.ar934x.v8.7.11"
-        self.assertEqual(credprobe.factory_pairs_for(d_airmax), [("ubnt", "ubnt")])
-
-        d_edge = core.Device(key="24:a4:3c:00:00:15", mac="24:a4:3c:00:00:15", ips=["10.0.0.15"])
-        d_edge.info["platform"] = "EdgeRouter-X"
-        d_edge.info["firmware"] = "EdgeRouter.ER-e50.v2.0.9"
-        self.assertEqual(credprobe.factory_pairs_for(d_edge), [("ubnt", "ubnt")])
-
+        for d in (d_cons, d_gw, d_ap, d_airmax):
+            self.assertEqual(credprobe.factory_pairs_for(d), [("ubnt", "ubnt")])
 
 class TestSSHStateMachineAndHygiene(CredProbeBaseTest):
     def test_non_auth_errors_and_exit_255_never_clear_factory_warning(self):
@@ -291,7 +188,6 @@ class TestSSHStateMachineAndHygiene(CredProbeBaseTest):
                 fake_ssh = _FakeSSH(handler)
                 with (
                     mock.patch.object(credprobe, "sshrun", fake_ssh),
-                    mock.patch.object(credprobe, "_probe_http_login", return_value=None),
                 ):
                     res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
 
@@ -325,7 +221,6 @@ class TestSSHStateMachineAndHygiene(CredProbeBaseTest):
 
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler_timeout)),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
         ):
             res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
         self.assertEqual(res.status, "unreachable")
@@ -511,7 +406,6 @@ class TestDeepChecksOffMultiIPAndMacless(CredProbeBaseTest):
         # Non-SSH banner on 22 -> skipped_no_port, d.ports stays None
         with (
             mock.patch.object(credprobe, "_tcp_probe_port", return_value=("http", "nginx")),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
             mock.patch.object(credprobe, "sshrun", _FakeSSH(lambda *a: sshcommon.Result(0, "", ""))),
         ):
             res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
@@ -527,24 +421,6 @@ class TestDeepChecksOffMultiIPAndMacless(CredProbeBaseTest):
         self.assertTrue(res2)
         self.assertEqual(res2.port, 22)
         self.assertIsNone(d.ports)
-
-    def test_find_web_port_prefers_https_over_said_http(self):
-        d = core.Device(key="24:a4:3c:80:00:02", mac="24:a4:3c:80:00:02", ips=["192.168.1.61"])
-        d.info["web_port"] = 80
-        d.ports = None
-
-        probed = []
-
-        def fake_probe(ip, port, timeout=1.5):
-            probed.append(port)
-            if port == 443:
-                return ("https", "TLS")
-            return ("http", "HTTP")
-
-        with mock.patch.object(credprobe, "_tcp_probe_port", side_effect=fake_probe):
-            res = credprobe._find_web_port(d, "192.168.1.61")
-        self.assertEqual(res, (443, True))
-        self.assertEqual(probed[0], 443)
 
     def test_multi_ip_ordering_and_fallback(self):
         d = core.Device(key="24:a4:3c:80:00:03", mac="24:a4:3c:80:00:03", ips=["192.168.172.1"])
@@ -572,7 +448,6 @@ class TestDeepChecksOffMultiIPAndMacless(CredProbeBaseTest):
 
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
         ):
             res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
         self.assertTrue(res)
@@ -602,447 +477,6 @@ class TestDeepChecksOffMultiIPAndMacless(CredProbeBaseTest):
             res2 = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
         self.assertEqual(res2.status, "rejected")
         self.assertIsNone(d.factory_login)
-
-
-class TestHTTPSProfilesAndTraps(CredProbeBaseTest):
-    @classmethod
-    def setUpClass(cls):
-        cls._cert_dir = tempfile.TemporaryDirectory()
-        cls.tls_files = _make_self_signed_cert(Path(cls._cert_dir.name))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._cert_dir.cleanup()
-
-    def _run_https_probe(self, handler_cls, use_tls=True, recheck=False, device=None, candidates=None):
-        srv, port, thread = _start_mock_server(handler_cls, self.tls_files if use_tls else None)
-        try:
-            d = device or core.Device(key="24:a4:3c:90:00:01", mac="24:a4:3c:90:00:01", ips=["127.0.0.1"])
-            proto = "https" if use_tls else "http"
-            d.ports = [port]
-            d.services = {port: proto}
-            cands = candidates if candidates is not None else [("ubnt", "ubnt")]
-            return credprobe._probe_http_login(d, "127.0.0.1", cands, port=port, use_tls=use_tls, recheck=recheck)
-        finally:
-            _stop_mock_server(srv, thread)
-
-    def test_unifi_os_true_positive_logout_and_false_positive_traps(self):
-        logout_seen = []
-
-        class UniFiGood(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/system":
-                    body = json.dumps({"hardware": {"shortname": "UDMPRO"}, "isSetup": True}).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-CSRF-Token", "csrf-123")
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length)
-                if self.path == "/api/auth/logout":
-                    logout_seen.append(self.headers.get("Cookie", ""))
-                    self.send_response(200)
-                    self.end_headers()
-                    return
-                if self.path == "/api/auth/login":
-                    data = json.loads(raw.decode())
-                    if data["username"] == "ubnt" and data["password"] == "ubnt":
-                        body = json.dumps({"unique_id": "u-1", "username": "ubnt", "roles": ["admin"]}).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("Set-Cookie", "TOKEN=jwt-secret-token; Path=/; HttpOnly")
-                        self.end_headers()
-                        self.wfile.write(body)
-                        return
-                    body = json.dumps({"code": "AUTHENTICATION_FAILED_INVALID_CREDENTIALS"}).encode()
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(body)
-
-        res = self._run_https_probe(UniFiGood, candidates=[("ui", "ui"), ("ubnt", "ubnt")])
-        self.assertIsNotNone(res)
-        self.assertEqual(res.status, "hit")
-        self.assertEqual((res.user, res.password), ("ubnt", "ubnt"))
-        self.assertTrue(logout_seen)
-
-        # Trap 1: 200 JSON with error / empty roles / deleted cookie MUST NOT be a hit
-        for trap_body, trap_cookie in [
-            ({"username": "ubnt", "error": "invalid credentials"}, ""),
-            ({"username": "ubnt", "code": "AUTHENTICATION_FAILED"}, ""),
-            ({"username": "ubnt", "success": False}, ""),
-            ({"username": "ubnt", "roles": []}, "TOKEN=deleted; Max-Age=0"),
-            ({"username": "ubnt", "roles": []}, "TOKEN=; Max-Age=0"),
-        ]:
-            class UniFiTrap(BaseHTTPRequestHandler):
-                def log_message(self, *args):
-                    pass
-
-                def do_GET(self):
-                    if self.path == "/api/system":
-                        body = json.dumps({"ucoreVersion": "4.0", "isSetup": True}).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(body)
-                        return
-                    self.send_response(200)
-                    self.end_headers()
-
-                def do_POST(self):
-                    self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    if trap_cookie:
-                        self.send_header("Set-Cookie", trap_cookie)
-                    self.end_headers()
-                    self.wfile.write(json.dumps(trap_body).encode())
-
-            res_trap = self._run_https_probe(UniFiTrap)
-            self.assertIsNotNone(res_trap)
-            self.assertNotEqual(res_trap.status, "hit", f"Trap triggered false positive: {trap_body} / {trap_cookie}")
-
-    def test_airos8_true_positive_and_public_status_trap(self):
-        class AirOS8Good(BaseHTTPRequestHandler):
-            authed_tokens = set()
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/auth":
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-CSRF-ID", "csrf8")
-                    self.end_headers()
-                    self.wfile.write(b"{}")
-                    return
-                if self.path == "/status.cgi":
-                    if self.headers.get("X-Auth-Token") in self.authed_tokens:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"host": {"hostname": "LBE-5AC"}}).encode())
-                        return
-                    self.send_response(401)
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.send_header("Set-Cookie", "AIROS_DEADBE=sess0; Path=/")
-                self.end_headers()
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                if self.path == "/api/auth":
-                    body = json.loads(raw.decode())
-                    if body == {"username": "ubnt", "password": "ubnt"}:
-                        tok = "tok-valid-1"
-                        self.authed_tokens.add(tok)
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("X-Auth-Token", tok)
-                        self.end_headers()
-                        self.wfile.write(b'{"ok": true}')
-                        return
-                    self.send_response(401)
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.end_headers()
-
-        res = self._run_https_probe(AirOS8Good)
-        self.assertEqual(res.status, "hit")
-
-        # Trap: unauthenticated /status.cgi returns host JSON without credentials -> MUST NOT be hit!
-        class AirOS8PublicStatusTrap(AirOS8Good):
-            def do_GET(self):
-                if self.path == "/status.cgi":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"host": {"hostname": "public-status"}}).encode())
-                    return
-                super().do_GET()
-
-        res_pub = self._run_https_probe(AirOS8PublicStatusTrap)
-        self.assertEqual(res_pub.status, "error")
-
-        # Trap: 200 HTML login page on POST /api/auth -> rejected, not hit
-        class AirOS8HtmlLoginTrap(AirOS8Good):
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(b'<form><input name="username"><input name="password"></form>')
-
-        res_html = self._run_https_probe(AirOS8HtmlLoginTrap)
-        self.assertEqual(res_html.status, "rejected")
-
-    def test_airos6_multipart_and_urlencoded_plus_traps(self):
-        seen_ctypes = []
-
-        class AirOS6Multipart(BaseHTTPRequestHandler):
-            authed = set()
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/login.cgi":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Set-Cookie", "AIROS_SESSIONID=s6mp; Path=/")
-                    self.end_headers()
-                    self.wfile.write(
-                        b'<form enctype="multipart/form-data"><input name="username"><input name="password"></form>'
-                    )
-                    return
-                if self.path == "/status.cgi":
-                    if "AIROS_SESSIONID=s6mp" in self.headers.get("Cookie", "") and "s6mp" in self.authed:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"host": {"hostname": "NSM5"}}).encode())
-                        return
-                    self.send_response(302)
-                    self.send_header("Location", "/login.cgi")
-                    self.end_headers()
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                ct = self.headers.get("Content-Type", "")
-                seen_ctypes.append(ct)
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8", "replace")
-                if ct.startswith("multipart/form-data; boundary=") and 'name="username"' in body and "\r\nubnt\r\n" in body:
-                    self.authed.add("s6mp")
-                    self.send_response(302)
-                    self.send_header("Location", "/status.cgi")
-                    self.end_headers()
-                    return
-                self.send_response(302)
-                self.send_header("Location", "/login.cgi")
-                self.end_headers()
-
-        res_mp = self._run_https_probe(AirOS6Multipart)
-        self.assertEqual(res_mp.status, "hit")
-        self.assertTrue(any(c.startswith("multipart/form-data; boundary=") for c in seen_ctypes))
-
-        # Explicit urlencoded form
-        seen_url = []
-
-        class AirOS6UrlEncoded(BaseHTTPRequestHandler):
-            authed = set()
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/login.cgi":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Set-Cookie", "AIROS_SESSIONID=s6url; Path=/")
-                    self.end_headers()
-                    self.wfile.write(
-                        b'<form enctype="application/x-www-form-urlencoded"><input name="username"><input name="password"></form>'
-                    )
-                    return
-                if self.path == "/status.cgi" and "s6url" in self.authed and "AIROS_SESSIONID=s6url" in self.headers.get("Cookie", ""):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"interfaces": []}).encode())
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                seen_url.append(self.headers.get("Content-Type", ""))
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
-                qs = urllib.parse.parse_qs(body)
-                if qs.get("username") == ["ubnt"] and qs.get("password") == ["ubnt"]:
-                    self.authed.add("s6url")
-                    self.send_response(302)
-                    self.send_header("Location", "/status.cgi")
-                    self.end_headers()
-                    return
-                self.send_response(302)
-                self.send_header("Location", "/login.cgi")
-                self.end_headers()
-
-        res_url = self._run_https_probe(AirOS6UrlEncoded)
-        self.assertEqual(res_url.status, "hit")
-        self.assertEqual(seen_url, ["application/x-www-form-urlencoded"])
-
-        # Trap: 302 redirect back to /login.cgi MUST be rejected, not hit
-        class AirOS6LoginRedirectTrap(AirOS6Multipart):
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                self.send_response(302)
-                self.send_header("Location", "/login.cgi?error=1")
-                self.end_headers()
-
-        res_redir = self._run_https_probe(AirOS6LoginRedirectTrap)
-        self.assertEqual(res_redir.status, "rejected")
-
-    def test_edgeos_true_positive_and_traps(self):
-        class EdgeOSGood(BaseHTTPRequestHandler):
-            authed = set()
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Set-Cookie", "PHPSESSID=edge123; Path=/")
-                    self.end_headers()
-                    self.wfile.write(b'<title>EdgeOS</title><form><input name="username"><input name="password"></form>')
-                    return
-                if self.path == "/api/edge/get.json?data=sys_info":
-                    if "PHPSESSID=edge123" in self.headers.get("Cookie", "") and "edge123" in self.authed:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"success": True, "GET": {"sys_info": {}}}).encode())
-                        return
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
-                qs = urllib.parse.parse_qs(body)
-                if qs.get("username") == ["ubnt"] and qs.get("password") == ["ubnt"]:
-                    self.authed.add("edge123")
-                    self.send_response(302)
-                    self.send_header("Location", "/")
-                    self.end_headers()
-                    return
-                self.send_response(302)
-                self.send_header("Location", "/login")
-                self.end_headers()
-
-        res = self._run_https_probe(EdgeOSGood)
-        self.assertEqual(res.status, "hit")
-
-        # Trap 1: 302 redirect to /login -> rejected
-        res_bad = self._run_https_probe(EdgeOSGood, candidates=[("ubnt", "wrong")])
-        self.assertEqual(res_bad.status, "rejected")
-
-        # Trap 2: Public unauthenticated /api/edge/get.json -> error (NOT hit)
-        class EdgeOSPublicTrap(EdgeOSGood):
-            def do_GET(self):
-                if self.path == "/api/edge/get.json?data=sys_info":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"success": True}).encode())
-                    return
-                super().do_GET()
-
-        res_pub = self._run_https_probe(EdgeOSPublicTrap)
-        self.assertEqual(res_pub.status, "error")
-
-    def test_generic_server_receives_zero_posts(self):
-        posts = []
-
-        class GenericServer(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(b"<html><body>Welcome to Apache</body></html>")
-
-            def do_POST(self):
-                posts.append(self.path)
-                self.send_response(200)
-                self.end_headers()
-
-        res = self._run_https_probe(GenericServer)
-        self.assertIsNone(res)
-        self.assertEqual(posts, [])
-
-    def test_same_ip_http_to_https_upgrade_and_cross_host_ssrf_rejection(self):
-        # Verify helper directly for SSRF traps
-        self.assertEqual(credprobe._same_host_https_redirect("127.0.0.1", "https://127.0.0.1:8443/"), 8443)
-        self.assertIsNone(credprobe._same_host_https_redirect("127.0.0.1", "https://evil.example/"))
-        self.assertIsNone(credprobe._same_host_https_redirect("127.0.0.1", "https://169.254.169.254/latest"))
-        self.assertIsNone(credprobe._same_host_https_redirect("127.0.0.1", "http://127.0.0.1:8443/"))
-
-        # End-to-end: HTTP server redirects same-IP to our live TLS UniFi OS server
-        class UniFiTarget(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/system":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"ucoreVersion": "4.1", "isSetup": True}).encode())
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                if self.path == "/api/auth/login":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"unique_id": "u-9", "roles": ["owner"]}).encode())
-                    return
-                self.send_response(200)
-                self.end_headers()
-
-        tls_srv, tls_port, tls_t = _start_mock_server(UniFiTarget, self.tls_files)
-        try:
-            class SameHostRedirector(BaseHTTPRequestHandler):
-                def log_message(self, *args):
-                    pass
-
-                def do_GET(self):
-                    self.send_response(301)
-                    self.send_header("Location", f"https://127.0.0.1:{tls_port}/")
-                    self.end_headers()
-
-            res = self._run_https_probe(SameHostRedirector, use_tls=False)
-            self.assertIsNotNone(res)
-            self.assertEqual(res.status, "hit")
-            self.assertEqual(res.proto, "https")
-            self.assertEqual(res.port, tls_port)
-
-            class CrossHostRedirector(BaseHTTPRequestHandler):
-                def log_message(self, *args):
-                    pass
-
-                def do_GET(self):
-                    self.send_response(302)
-                    self.send_header("Location", f"https://127.0.0.2:{tls_port}/")
-                    self.end_headers()
-
-            res_ssrf = self._run_https_probe(CrossHostRedirector, use_tls=False)
-            self.assertIsNone(res_ssrf)
-        finally:
-            _stop_mock_server(tls_srv, tls_t)
 
 
 class TestInventoryConcurrencyCheckedAndTargets(CredProbeBaseTest):
@@ -1089,7 +523,6 @@ class TestInventoryConcurrencyCheckedAndTargets(CredProbeBaseTest):
 
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
         ):
             credprobe.probe_inventory(inv, self._make_opts(), checked=checked)
 
@@ -1169,8 +602,12 @@ class TestInventoryConcurrencyCheckedAndTargets(CredProbeBaseTest):
             mock.patch.object(credprobe, "sshrun", _FakeSSH(lambda *a: sshcommon.Result(0, "", ""))),
             mock.patch.object(credprobe, "credstore", store),
         ):
+            # A saved login goes to no device a scan finds, only to one picked by hand
+            self.assertEqual(credprobe.probe_inventory(inv2, opts2, stats=dict(stats)), 0)
+            opts2.hand_picked = True
             hits2 = credprobe.probe_inventory(
-                inv2, opts2, on_saved=lambda m, u, p: saved_cb.append((m, u, p)), stats=stats
+                inv2, opts2, on_saved=lambda m, u, p: saved_cb.append((m, u, p)), stats=stats,
+                targets={"24:a4:3c:c1:00:99"},
             )
         self.assertEqual(hits2, 1)
         self.assertEqual(stats, {"probed": 13, "hits": 13, "saved": 1})
@@ -1229,271 +666,6 @@ class TestIsolatedSubprocessImport(unittest.TestCase):
 
 
 class TestWave4CredprobeRegressions(CredProbeBaseTest):
-    @classmethod
-    def setUpClass(cls):
-        cls._cert_dir = tempfile.TemporaryDirectory()
-        cls.tls_files = _make_self_signed_cert(Path(cls._cert_dir.name))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._cert_dir.cleanup()
-
-    def test_f1_ssh_timeout_http_fallback_preserves_root_factory_and_skips_root_on_unifi_os(self):
-        posted_users = []
-
-        class UniFiRejectAll(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/system":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-CSRF-Token", "tok-1")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"hardware": {"shortname": "UDMPRO"}, "isSetup": True}).encode())
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                data = json.loads(raw.decode())
-                posted_users.append(data.get("username"))
-                self.send_response(401)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"code": "AUTHENTICATION_FAILED_INVALID_CREDENTIALS"}).encode())
-
-        srv, port, thread = _start_mock_server(UniFiRejectAll, self.tls_files)
-        try:
-            mac = "24:a4:3c:f1:00:01"
-            d = core.Device(key=mac, mac=mac, ips=["127.0.0.1"])
-            d.console = True
-            d.ports = [22, port]
-            d.services = {22: "ssh", port: "https"}
-            with core.FACTORY_LOGINS_LOCK:
-                core.FACTORY_LOGINS_FOUND[mac] = ["root", "ubnt"]
-
-            fake_ssh = _FakeSSH(lambda *a: (_ for _ in ()).throw(sshcommon.SSHError("timed out", "timeout")))
-            with (
-                mock.patch.object(credprobe, "sshrun", fake_ssh),
-                mock.patch.object(credprobe, "_probeable_ip", return_value=True),
-            ):
-                res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
-            self.assertEqual(res.status, "unreachable")
-            self.assertEqual(core.device_factory_login(d), ("root", "ubnt"))
-            self.assertNotIn("root", posted_users)
-        finally:
-            _stop_mock_server(srv, thread)
-
-    def test_f2_unifi_and_airos8_403_csrf_and_lockout_preserve_factory_login(self):
-        for payload in (
-            {"code": "CSRF_INVALID", "message": "Invalid CSRF token"},
-            {"code": "AUTHENTICATION_FAILED_LIMIT_REACHED", "message": "Too many attempts"},
-        ):
-            with self.subTest(payload=payload):
-                class UniFi403(BaseHTTPRequestHandler):
-                    def log_message(self, *args):
-                        pass
-
-                    def do_GET(self):
-                        if self.path == "/api/system":
-                            self.send_response(200)
-                            self.send_header("Content-Type", "application/json")
-                            self.end_headers()
-                            self.wfile.write(json.dumps({"ucoreVersion": "4.0", "isSetup": True}).encode())
-                            return
-                        self.send_response(404)
-                        self.end_headers()
-
-                    def do_POST(self):
-                        self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                        self.send_response(403)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps(payload).encode())
-
-                srv, port, thread = _start_mock_server(UniFi403, self.tls_files)
-                try:
-                    mac = "24:a4:3c:f2:00:01"
-                    d = core.Device(key=mac, mac=mac, ips=["127.0.0.1"])
-                    d.ports = [port]
-                    d.services = {port: "https"}
-                    with core.FACTORY_LOGINS_LOCK:
-                        core.FACTORY_LOGINS_FOUND[mac] = ["ubnt", "ubnt"]
-                    with (
-                        mock.patch.object(credprobe, "ssh_backend_available", return_value=False),
-                        mock.patch.object(credprobe, "_probeable_ip", return_value=True),
-                    ):
-                        res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
-                    self.assertEqual(res.status, "error")
-                    self.assertEqual(core.device_factory_login(d), ("ubnt", "ubnt"))
-                finally:
-                    _stop_mock_server(srv, thread)
-
-        # airOS 8 403 -> error, preserves FACTORY-LOGIN
-        class AirOS8_403(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/auth":
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-CSRF-ID", "csrf-8")
-                    self.end_headers()
-                    self.wfile.write(b"{}")
-                    return
-                self.send_response(200)
-                self.send_header("Set-Cookie", "AIROS_ABC123=s0; Path=/")
-                self.end_headers()
-
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                self.send_response(403)
-                self.end_headers()
-
-        srv, port, thread = _start_mock_server(AirOS8_403, self.tls_files)
-        try:
-            mac = "24:a4:3c:f2:00:02"
-            d = core.Device(key=mac, mac=mac, ips=["127.0.0.1"])
-            d.ports = [port]
-            d.services = {port: "https"}
-            with core.FACTORY_LOGINS_LOCK:
-                core.FACTORY_LOGINS_FOUND[mac] = ["ubnt", "ubnt"]
-            with (
-                mock.patch.object(credprobe, "ssh_backend_available", return_value=False),
-                mock.patch.object(credprobe, "_probeable_ip", return_value=True),
-            ):
-                res = credprobe.probe_device(d, True, [], False, known_hosts=self.kh_path)
-            self.assertEqual(res.status, "error")
-            self.assertEqual(core.device_factory_login(d), ("ubnt", "ubnt"))
-        finally:
-            _stop_mock_server(srv, thread)
-
-    def test_f3_wave_status_cgi_redirect_uses_api_status(self):
-        class WaveSPA(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/auth":
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-CSRF-ID", "w-csrf")
-                    self.end_headers()
-                    self.wfile.write(b"{}")
-                    return
-                if self.path == "/status.cgi":
-                    self.send_response(302)
-                    self.send_header("Location", "/")
-                    self.end_headers()
-                    return
-                if self.path == "/api/status":
-                    if self.headers.get("X-Auth-Token") == "wave-tok":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"host": {"hostname": "Wave-AP"}}).encode())
-                        return
-                    self.send_response(401)
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.end_headers()
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                body = json.loads(raw.decode())
-                if self.path == "/api/auth" and body == {"username": "ubnt", "password": "ubnt"}:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-Auth-Token", "wave-tok")
-                    self.end_headers()
-                    self.wfile.write(b'{"ok": true}')
-                    return
-                self.send_response(401)
-                self.end_headers()
-
-            def do_DELETE(self):
-                self.send_response(200)
-                self.end_headers()
-
-        srv, port, thread = _start_mock_server(WaveSPA, self.tls_files)
-        try:
-            d = core.Device(key="24:a4:3c:f3:00:01", mac="24:a4:3c:f3:00:01", ips=["127.0.0.1"])
-            d.ports = [port]
-            d.services = {port: "https"}
-            res = credprobe._probe_http_login(d, "127.0.0.1", [("ubnt", "ubnt")], port=port, use_tls=True)
-            self.assertIsNotNone(res)
-            self.assertEqual(res.status, "hit")
-        finally:
-            _stop_mock_server(srv, thread)
-
-    def test_f4_https_saved_login_hit_never_stores_web_port_as_ssh_port(self):
-        class UniFiSaved(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/system":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"ucoreVersion": "4.0", "isSetup": True}).encode())
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                if self.path == "/api/auth/login":
-                    data = json.loads(raw.decode())
-                    if data.get("username") == "netops" and data.get("password") == "Str0ng!":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"unique_id": "u-1", "roles": ["admin"]}).encode())
-                        return
-                self.send_response(401)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(b'{"code":"INVALID_CREDENTIALS"}')
-
-        srv, port, thread = _start_mock_server(UniFiSaved, self.tls_files)
-        try:
-            mac = "24:a4:3c:f4:00:01"
-            d = core.Device(key=mac, mac=mac, ips=["127.0.0.1"])
-            d.ports = [port]
-            d.services = {port: "https"}
-            inv = core.Inventory()
-            inv.devices[d.key] = d
-            store = _FakeCredStore(save_result=True)
-            saved_cb = []
-            opts = SimpleNamespace(
-                check_default_login=False,
-                selected_logins=[("netops", "Str0ng!")],
-                save_device_credentials=True,
-                known_hosts=self.kh_path,
-                probe_saved_logins={},
-                ssh_ports=[22],
-                https_ports=[port],
-            )
-            with (
-                mock.patch.object(credprobe, "ssh_backend_available", return_value=False),
-                mock.patch.object(credprobe, "credstore", store),
-                mock.patch.object(credprobe, "_probeable_ip", return_value=True),
-            ):
-                hits = credprobe.probe_inventory(inv, opts, on_saved=lambda m, u, p: saved_cb.append((m, u, p)))
-            # The user's own saved logins are never sent over the web fallback: SSH only.
-            self.assertEqual(hits, 0)
-            self.assertEqual(opts.probe_saved_logins, {})
-            self.assertEqual(saved_cb, [])
-            self.assertEqual(store.saved_calls, [])
-        finally:
-            _stop_mock_server(srv, thread)
-
     def test_f5_multi_ip_secondary_probed_when_deep_checks_on_empty_ports(self):
         d = core.Device(key="24:a4:3c:f5:00:01", mac="24:a4:3c:f5:00:01", ips=["169.254.1.20", "10.0.5.42"])
         d.ports = []
@@ -1515,216 +687,6 @@ class TestWave4CredprobeRegressions(CredProbeBaseTest):
         self.assertEqual(res.status, "hit")
         self.assertIn(("10.0.5.42", 22), tcp_calls)
 
-    def test_f6_malformed_redirect_ports_rejected_cleanly(self):
-        for bad_loc in (
-            "https://127.0.0.1:99999/",
-            "https://127.0.0.1:abc/",
-            "https://127.0.0.1:-1/",
-            "https://127.0.0.1:0/",
-        ):
-            self.assertIsNone(credprobe._same_host_https_redirect("127.0.0.1", bad_loc), bad_loc)
-
-        class BadRedirectServer(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                self.send_response(301)
-                self.send_header("Location", "https://127.0.0.1:99999/")
-                self.end_headers()
-
-        srv, port, thread = _start_mock_server(BadRedirectServer, None)
-        try:
-            d = core.Device(key="24:a4:3c:f6:00:01", mac="24:a4:3c:f6:00:01", ips=["127.0.0.1"])
-            d.ports = [port]
-            d.services = {port: "http"}
-            res = credprobe._probe_http_login(d, "127.0.0.1", [("ubnt", "ubnt")], port=port, use_tls=False)
-            self.assertIsNone(res)
-        finally:
-            _stop_mock_server(srv, thread)
-
-    def test_f7_csrf_and_cookie_rotation_persisted_across_attempts(self):
-        # 1. airOS 8 rotates X-CSRF-ID + AIROS_* cookie on attempt 1 (401)
-        class AirOS8Rotating(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/api/auth":
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-CSRF-ID", "csrf-v1")
-                    self.end_headers()
-                    self.wfile.write(b"{}")
-                    return
-                if self.path == "/api/status":
-                    if self.headers.get("X-Auth-Token") == "rot-tok":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"host": {"hostname": "Rot-AC"}}).encode())
-                        return
-                    self.send_response(401)
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.send_header("Set-Cookie", "AIROS_ROT=c1; Path=/")
-                self.end_headers()
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                body = json.loads(raw.decode())
-                if body == {"username": "ubnt", "password": "ubnt"}:
-                    self.send_response(401)
-                    self.send_header("X-CSRF-ID", "csrf-v2")
-                    self.send_header("Set-Cookie", "AIROS_ROT=c2; Path=/")
-                    self.end_headers()
-                    return
-                if (
-                    body == {"username": "ui", "password": "ui"}
-                    and self.headers.get("X-CSRF-ID") == "csrf-v2"
-                    and "AIROS_ROT=c2" in self.headers.get("Cookie", "")
-                ):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-Auth-Token", "rot-tok")
-                    self.end_headers()
-                    self.wfile.write(b'{"ok": true}')
-                    return
-                self.send_response(403)
-                self.end_headers()
-
-            def do_DELETE(self):
-                self.send_response(200)
-                self.end_headers()
-
-        srv, port, thread = _start_mock_server(AirOS8Rotating, self.tls_files)
-        try:
-            d = core.Device(key="24:a4:3c:f7:00:01", mac="24:a4:3c:f7:00:01", ips=["127.0.0.1"])
-            res = credprobe._probe_http_login(
-                d, "127.0.0.1", [("ubnt", "ubnt"), ("ui", "ui")], port=port, use_tls=True
-            )
-            self.assertIsNotNone(res)
-            self.assertEqual(res.status, "hit")
-            self.assertEqual((res.user, res.password), ("ui", "ui"))
-        finally:
-            _stop_mock_server(srv, thread)
-
-        # 2. EdgeOS rotates PHPSESSID on attempt 1 (200 login form)
-        class EdgeOSRotating(BaseHTTPRequestHandler):
-            authed = set()
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Set-Cookie", "PHPSESSID=sess1; Path=/")
-                    self.end_headers()
-                    self.wfile.write(b'<title>EdgeOS</title><form><input name="username"><input name="password"></form>')
-                    return
-                if self.path == "/api/edge/get.json?data=sys_info":
-                    if "PHPSESSID=sess2" in self.headers.get("Cookie", "") and "sess2" in self.authed:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps({"success": True}).encode())
-                        return
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                qs = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode())
-                if qs.get("username") == ["ubnt"]:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Set-Cookie", "PHPSESSID=sess2; Path=/")
-                    self.end_headers()
-                    self.wfile.write(b'<form><input name="username"><input name="password"></form>')
-                    return
-                if qs.get("username") == ["admin"] and "PHPSESSID=sess2" in self.headers.get("Cookie", ""):
-                    self.authed.add("sess2")
-                    self.send_response(302)
-                    self.send_header("Location", "/")
-                    self.end_headers()
-                    return
-                self.send_response(403)
-                self.end_headers()
-
-        srv2, port2, thread2 = _start_mock_server(EdgeOSRotating, self.tls_files)
-        try:
-            d2 = core.Device(key="24:a4:3c:f7:00:02", mac="24:a4:3c:f7:00:02", ips=["127.0.0.1"])
-            res2 = credprobe._probe_http_login(
-                d2, "127.0.0.1", [("ubnt", "ubnt"), ("admin", "good")], port=port2, use_tls=True
-            )
-            self.assertIsNotNone(res2)
-            self.assertEqual(res2.status, "hit")
-            self.assertEqual((res2.user, res2.password), ("admin", "good"))
-        finally:
-            _stop_mock_server(srv2, thread2)
-
-    def test_f8_airos6_multipart_not_shadowed_by_inline_js_urlencoded(self):
-        seen_ct = []
-
-        class AirOS6WithJS(BaseHTTPRequestHandler):
-            authed = set()
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                if self.path == "/login.cgi":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Set-Cookie", "AIROS_SESSIONID=jsmp; Path=/")
-                    self.end_headers()
-                    self.wfile.write(
-                        b'<script>var ajaxCT = "application/x-www-form-urlencoded";</script>'
-                        b'<form enctype="multipart/form-data"><input name="username"><input name="password"></form>'
-                    )
-                    return
-                if (
-                    self.path == "/status.cgi"
-                    and "jsmp" in self.authed
-                    and "AIROS_SESSIONID=jsmp" in self.headers.get("Cookie", "")
-                ):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"host": {"hostname": "NS5M"}}).encode())
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def do_POST(self):
-                ct = self.headers.get("Content-Type", "")
-                seen_ct.append(ct)
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                if ct.startswith("multipart/form-data; boundary="):
-                    self.authed.add("jsmp")
-                    self.send_response(302)
-                    self.send_header("Location", "/status.cgi")
-                    self.end_headers()
-                    return
-                self.send_response(302)
-                self.send_header("Location", "/login.cgi")
-                self.end_headers()
-
-        srv, port, thread = _start_mock_server(AirOS6WithJS, self.tls_files)
-        try:
-            d = core.Device(key="24:a4:3c:f8:00:01", mac="24:a4:3c:f8:00:01", ips=["127.0.0.1"])
-            res = credprobe._probe_http_login(d, "127.0.0.1", [("ubnt", "ubnt")], port=port, use_tls=True)
-            self.assertIsNotNone(res)
-            self.assertEqual(res.status, "hit")
-            self.assertTrue(any(c.startswith("multipart/form-data;") for c in seen_ct))
-        finally:
-            _stop_mock_server(srv, thread)
-
     def test_f9_cli_alias_round_marks_probed_ubiquiti_keys_when_checked_is_none(self):
         import ipaddress
 
@@ -1745,7 +707,6 @@ class TestWave4CredprobeRegressions(CredProbeBaseTest):
         fake_ssh = _FakeSSH(lambda *a: (_ for _ in ()).throw(sshcommon.SSHError("denied", "auth")))
         with (
             mock.patch.object(credprobe, "sshrun", fake_ssh),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
         ):
             core._probe_alias_round(
                 inv, [ipaddress.IPv4Network("10.99.0.0/24")], {}, opts, lambda m: None,
@@ -1764,10 +725,10 @@ class TestWave4CredprobeRegressions(CredProbeBaseTest):
         with contextlib.redirect_stdout(buf):
             with self.assertRaises(SystemExit):
                 core.parse_args(["--help"])
-        help_text = buf.getvalue()
-        self.assertIn("ui/ui", help_text)
-        self.assertIn("root/ubnt", help_text)
-        self.assertIn("HTTPS/HTTP", help_text)
+        help_text = " ".join(buf.getvalue().split())
+        self.assertIn("ubnt/ubnt", help_text)
+        self.assertIn("one attempt per device", help_text)
+        self.assertNotIn("HTTPS/HTTP", help_text)
         self.assertIn("never saved", help_text)
 
 
@@ -1797,7 +758,6 @@ class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
 
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", side_effect=http),
             mock.patch.object(credprobe, "has_saved_login", return_value=False),
         ):
             res = credprobe.probe_device(d, True, [("admin", "S4vedPass!")], False,
@@ -1823,7 +783,6 @@ class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
                                probe_saved_logins={}, ssh_ports=[22], https_ports=[443])
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
         ):
             credprobe.probe_inventory(inv, opts, checked=checked)
         self.assertIn("24:a4:3c:a2:00:02", checked)
@@ -1841,7 +800,6 @@ class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
 
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
             mock.patch.object(credprobe, "PROBE_KNOWN_HOSTS", probe_kh),
         ):
             credprobe.probe_device(d, True, [], False, opts=SimpleNamespace(known_hosts=app_kh))
@@ -1867,7 +825,6 @@ class TestOneAttemptPerPairPerDevice(CredProbeBaseTest):
                                probe_saved_logins={}, ssh_ports=[22], https_ports=[443])
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", side_effect=http),
         ):
             for _round in range(4):  # alias/VLAN rounds, the final phase, a Recheck on the same opts
                 credprobe.probe_inventory(inv, opts, targets={"24:a4:3c:a2:00:04"})
@@ -1894,7 +851,6 @@ class TestCheckedDevicesRemembered(CredProbeBaseTest):
 
         with (
             mock.patch.object(credprobe, "sshrun", _FakeSSH(handler)),
-            mock.patch.object(credprobe, "_probe_http_login", return_value=None),
         ):
             credprobe.probe_inventory(inv, opts, checked=checked)
         return sent

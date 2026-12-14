@@ -635,10 +635,10 @@ Right-click a device in the table (or select it and use the **Device** menu):
   is kept as a backup.
 - **Change login…** (airMAX, EdgeOS) sets a new username and password. It won't set a factory
   password (`ubnt` or `ui`).
-- **Recheck credentials** (and **Check for Default Login** during scans) tests Ubiquiti gear
-  for factory logins (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt`, `root`/`ui`) over SSH or, when
-  SSH is closed, fingerprinted Ubiquiti HTTPS/HTTP login pages, and optionally checks a chosen
-  saved login. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
+- **Recheck credentials** (and **Check for Default Login** during scans) checks whether Ubiquiti
+  gear still takes the factory login `ubnt`/`ubnt`: one attempt per device, over SSH only. A
+  chosen saved login is checked too, but only on a device you recheck from its own menu, never
+  on every device a scan finds. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
   (100.64-127.x) and link-local addresses, never a public one (see
   [Intended use and safeguards](#intended-use-and-safeguards)). Factory logins are never saved
   to the credential store; whenever a check or device tool logs in with one, the device is
@@ -869,7 +869,7 @@ Every problem found is listed below the table. `-v` shows every field each devic
 | `opendisco.py 10.20.0.0/24` | Also unicast-probes a routed subnet (another VLAN, a site over VPN) |
 | `opendisco.py --deep` | Adds TCP port checks (22, 80, 443, 8080, 8443, the standard ports given, and the ports each device reports, naming what answers) and the UniFi OS console API (`/api/system`, installed apps) |
 | `opendisco.py --deep --ssh-port 2222 --https-port 8443` | The same, flagging any device whose SSH or web UI isn't on the standard port |
-| `opendisco.py --check-default-login` | After discovery (and while temporary aliases/VLANs are active), checks Ubiquiti gear for factory logins over SSH or fingerprinted HTTPS/HTTP and flags matches as `FACTORY-LOGIN` (can't be combined with `--listen` or `--demo`) |
+| `opendisco.py --check-default-login` | After discovery (and while temporary aliases/VLANs are active), checks whether Ubiquiti gear at private, shared or link-local addresses still takes the factory login `ubnt`/`ubnt` (one attempt per device, over SSH) and flags it `FACTORY-LOGIN` (can't be combined with `--listen` or `--demo`) |
 | `opendisco.py --listen -t 60` | Sends nothing. Picks up adoption announcements and other hosts' discovery probes |
 | `opendisco.py --watch` | Live monitor that prints NEW, LOST, BACK, REBOOT, IP and CHANGED events |
 | `opendisco.py --raw` | Decodes and hex-dumps every UBNT packet as it arrives |
@@ -1379,9 +1379,10 @@ apply to the app, the command line and Tunnel mode alike:
   `login-limits.json` in the app's data folder (devices hashed, no addresses), so restarting the
   app or running the command line again doesn't reset them. A login that works clears its
   device's count.
-- **The default-login check** tries only Ubiquiti's published factory logins, a few per device,
-  each at most once per scan; a device is checked once and again only when its address changes
-  or it looks reset. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
+- **The default-login check** tries one login per device, Ubiquiti's factory login
+  `ubnt`/`ubnt`, over SSH only, at most once per scan; a device is checked once and again only
+  when its address changes or it looks reset. A saved login is tried only on a device you
+  recheck from its own menu. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
   (100.64-127.x) and link-local (169.254.x) addresses, never a public one. Its own limit is 6
   rejected logins per device a day, separate from yours, so it can't lock you out of a device.
 - **Changes to a device** (config, login, firmware, reboot) need that device's admin login and a
@@ -1490,7 +1491,7 @@ Linux one inside containers, so nothing big ends up in iCloud. Finished installe
 | `src/opendisco/phone.py`, `phone_android.py`, `phone_ios.py` | The phone screens, shared by Android and iPhone/iPad, and each one's native parts |
 | `src/opendisco/terminal.py` | The Terminal tab: SSH and ping sessions |
 | `src/opendisco/devicetools.py`, `devicegui.py`, `phonetools.py` | The device tools over SSH (firmware, config backups and uploads, Reboot, Locate, login, Scan from device) and their windows on desktops and phones |
-| `src/opendisco/credprobe.py` | Optional Ubiquiti default-login and saved-login verification over SSH and fingerprinted HTTPS/HTTP |
+| `src/opendisco/credprobe.py` | The optional default-login check: whether Ubiquiti gear still takes its factory login, over SSH |
 | `src/opendisco/sshrun.py`, `phonessh.py`, `sshcommon.py`, `credstore.py`, `savedlogins.py` | SSH for the device tools (the computer's `ssh` and `scp`; asyncssh on phones and on a Linux system without them; what both share: the login, result and error), remembered logins in the system's credential store, and Settings' saved logins |
 | `src/opendisco/demo.py`, `demossh.py` | The Demo network's made-up tower, in-memory SSH/shell simulator and state isolation |
 | `src/opendisco/vulns.py` | The CVE check and its updates from the NVD and Ubiquiti's advisories |

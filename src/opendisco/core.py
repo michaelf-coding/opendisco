@@ -5515,7 +5515,7 @@ examples:
                                 says, live, and whether its config survived
   %(prog)s --tunnel 203.0.113.10:2222 --tunnel-user admin
                                scan a remote site's network from the device a port forward
-                                reaches over SSH (password: asked, or OPENDISCO_TUNNEL_PASSWORD)
+                                reaches over SSH (the password is asked for at the terminal)
 
 VIA column:  ubnt = answered UBNT discovery (broadcast/unicast)   mcast = answered the
 multicast probe   announce = sent an unsolicited announcement   sniff = heard in traffic on
@@ -5547,11 +5547,11 @@ def parse_args(argv=None):
     g.add_argument("--ports", action="store_true", help=f"check TCP {', '.join(map(str, CHECK_PORTS))}")
     g.add_argument("--deep", action="store_true", help="--ports plus the UniFi OS console API")
     g.add_argument("--check-default-login", action="store_true",
-                   help="after discovery, defensively test Ubiquiti factory logins (ubnt/ubnt, ui/ui, "
-                        "root/ubnt, root/ui by device family) over SSH with an HTTPS/HTTP web UI fallback for those, "
-                        "plus up to two selected saved logins over SSH only, each login at most once per "
-                        "device, stopping on first success. "
-                        "Factory logins are flagged FACTORY-LOGIN and are never saved to the credential store.")
+                   help="after discovery, check whether Ubiquiti devices at private, shared (100.64/10) or "
+                        "link-local addresses still take the factory login ubnt/ubnt: one attempt per device, "
+                        "over SSH only, never at a public address. "
+                        "Devices that do are flagged FACTORY-LOGIN; factory logins are never saved to the "
+                        "credential store.")
     # Two flags rather than argparse.BooleanOptionalAction, which needs Python 3.9 (the command
     # line still runs on 3.8).
     g.add_argument("--save-device-credentials", dest="save_device_credentials", action="store_true",
@@ -5651,7 +5651,7 @@ def parse_args(argv=None):
     t.add_argument("--tunnel", metavar="HOST[:PORT]",
                    help="log in to this device over SSH (port 22 unless given, e.g. a router's port forward) and "
                         "scan its network from it: it pings its subnets and reads its ARP, bridge and LLDP tables. "
-                        "The password is asked for, or read from the OPENDISCO_TUNNEL_PASSWORD environment variable")
+                        "The password is asked for at the terminal")
     t.add_argument("--tunnel-user", metavar="USER", help="the username to log in to the tunnel's device with")
     t.add_argument("--tunnel-factory", dest="tunnel_factory", action="store_true", default=True,
                    help=argparse.SUPPRESS)
@@ -6570,7 +6570,8 @@ def main(argv=None) -> int:
 
 def tunnel_cli(opts, log):
     """--tunnel: log in to the remote device, then scan its network from it (tunnel.py). The
-    password comes from OPENDISCO_TUNNEL_PASSWORD or is asked for; it's never printed."""
+    password is asked for at the terminal, never taken from the environment or a pipe, and never
+    printed."""
     import getpass
     from pathlib import Path
     from opendisco import sshcommon, sshrun, tunnel
@@ -6583,12 +6584,13 @@ def tunnel_cli(opts, log):
     if not sshrun.available():
         log("error: --tunnel needs ssh and scp")
         return 2
-    password = os.environ.get("OPENDISCO_TUNNEL_PASSWORD")
-    if password is None:
-        try:
-            password = getpass.getpass(f"Password for {opts.tunnel_user}@{host} port {port}: ")
-        except (EOFError, KeyboardInterrupt):
-            return 130
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):  # typed by a person, one login at a time
+        log("error: --tunnel asks for the password at a terminal; run it in one")
+        return 2
+    try:
+        password = getpass.getpass(f"Password for {opts.tunnel_user}@{host} port {port}: ")
+    except (EOFError, KeyboardInterrupt):
+        return 130
     known_hosts = Path(vulns.CACHE_DIR or vulns.default_data_dir()) / "known_hosts"  # the app's own
     login = sshcommon.Login(ip, port, opts.tunnel_user, password, tunnel.host_alias(ip, port), known_hosts)
     ok, said = tunnel.test(login)
