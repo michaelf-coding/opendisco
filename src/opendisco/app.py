@@ -47,6 +47,8 @@ MODES = [
     (N_("Direct to a device"),
      N_("Wired straight into one radio: find its IP and VLAN from what it says, then probe it."),
      ["--direct"], "vlans"),
+    (N_("Tunnel"), N_("Scan a remote site's network from one device there, reached over SSH (a router's port "
+                      "forward, say). Scan asks for its address and login."), ["--tunnel"], "tunnel"),  # tunnel.py
     (N_("Demo network"), N_("Made-up WISP gear, for trying the app without any."), ["--demo"], None),  # demo.py
 ]
 COLUMNS = list(core.EXPORT_COLUMNS)
@@ -81,7 +83,7 @@ SETTINGS = {"check_app_updates": N_("Check for OpenDisco updates when opening"),
 # passwords are in the credential store).
 SAVED_SETTINGS = ("hidden", "ssh_user", "skip_port_warning", "device_logins", "factory_logins",
                   "save_device_credentials", "cred_checked", "cred_attempts", "check_default_login", *SETTINGS, "update",
-                  "update_source", "update_prereleases", "deep_checks", records.SWEEP_KEY, records.SITE_KEY,
+                  "update_source", "update_prereleases", "deep_checks", "tunnel", records.SWEEP_KEY, records.SITE_KEY,
                   records.SORT_KEY, SUBNETS_KEY, i18n.SETTING, savedlogins.KEY, savedlogins.DEFAULT_KEY)
 # The desktop main window's own: light or dark, the columns switched off, and the panes' sizes
 SAVED_SETTINGS += (mainview.APPEARANCE_KEY, mainview.COLUMNS_KEY, mainview.LAYOUT_KEY)
@@ -273,6 +275,8 @@ class OpenDiscoApp(toga.App):
             phone.native(self).fix_text_scrolling()
         self.caps["vlans"] = self.caps["aliases"] and self.caps["listen"]
         self.caps["updates"] = self.caps["platform"] != "ios"  # OpenDisco updates itself
+        self.caps["tunnel"] = not self.caps["mobile"]  # Tunnel mode: the desktops' ssh and scp (devicegui)
+        self.tunnel_logins = {}  # a tunnel's device key -> its login, while the app is open (never saved)
         offered = dict(self.caps)
         if self.caps["platform"] == "windows":  # listed before Npcap is installed: starting one offers it
             offered.update(listen=True, vlans=self.caps["aliases"])
@@ -1261,6 +1265,8 @@ class OpenDiscoApp(toga.App):
     def _mode_option_rows(self, mode) -> tuple[list, list]:
         """Desktops: (scan_row_widgets, cred_row_widgets) for the picked mode."""
         name, _description, flags, needs = mode
+        if "--tunnel" in flags:  # its window asks what it needs
+            return [], []
         if "--demo" in flags:  # the demo network is the same whatever is switched on: on_mode greys these
             return ([self.aliases, self.discovered] if self.caps["aliases"] else []) + [self.deep], \
                 [self.check_default_login, self.use_credentials, self.saved_login_selection]
@@ -2100,6 +2106,14 @@ class OpenDiscoApp(toga.App):
             return
         if "--demo" in self._selected_mode()[2]:
             await self._show_demo()
+            return
+        if "--tunnel" in self._selected_mode()[2]:
+            if self.demo is not None and self.demo.busy():
+                self.status.text = tr("The demo network's {task} is still running: scan once it has finished.",
+                                      task=self.demo.busy())
+                return
+            from opendisco import devicegui
+            await devicegui.tunnel_flow(self)
             return
         if self.demo is not None:  # a real scan ends the demo
             busy = self.demo.busy()

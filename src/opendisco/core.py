@@ -5513,6 +5513,9 @@ examples:
   %(prog)s --sniff -a          ... and probe what it heard through temporary addresses
   %(prog)s --direct -i en7     wired straight into a radio: find its IP and VLAN from what it
                                 says, live, and whether its config survived
+  %(prog)s --tunnel 203.0.113.10:2222 --tunnel-user admin
+                               scan a remote site's network from the device a port forward
+                                reaches over SSH (password: asked, or OPENDISCO_TUNNEL_PASSWORD)
 
 VIA column:  ubnt = answered UBNT discovery (broadcast/unicast)   mcast = answered the
 multicast probe   announce = sent an unsolicited announcement   sniff = heard in traffic on
@@ -5644,6 +5647,17 @@ def parse_args(argv=None):
                         "finds gear on subnets this computer isn't on. With -a, also probes what it heard")
     v.add_argument("--pcap", metavar="PREFIX",
                    help="save what --sniff/--vlans/--direct capture as PREFIX-<interface>.pcap (for Wireshark)")
+    t = p.add_argument_group("tunnel (a remote site, through one device there reached over SSH)")
+    t.add_argument("--tunnel", metavar="HOST[:PORT]",
+                   help="log in to this device over SSH (port 22 unless given, e.g. a router's port forward) and "
+                        "scan its network from it: it pings its subnets and reads its ARP, bridge and LLDP tables. "
+                        "The password is asked for, or read from the OPENDISCO_TUNNEL_PASSWORD environment variable")
+    t.add_argument("--tunnel-user", metavar="USER", help="the username to log in to the tunnel's device with")
+    t.add_argument("--tunnel-factory", dest="tunnel_factory", action="store_true", default=True,
+                   help=argparse.SUPPRESS)
+    t.add_argument("--no-tunnel-factory", dest="tunnel_factory", action="store_false",
+                   help="don't look for factory-reset gear in 192.168.1.0/24 through a temporary address on the "
+                        "tunnel's device (it's removed afterwards)")
     v.add_argument("--direct", action="store_true",
                    help="plugged straight into one device (a radio, say): listen to what it says to find "
                         "its IP and VLAN, show it live, then probe it. Use -i to pick the interface")
@@ -5687,6 +5701,22 @@ def parse_args(argv=None):
     if opts.demo and (opts.targets or opts.listen or opts.watch or opts.alias_mode or opts.sniff
                       or opts.cleanup_aliases or opts.list_interfaces or opts.check_default_login):
         p.error("--demo lists made-up devices: it can't be combined with scanning options or targets")
+    if opts.tunnel is not None:
+        if (opts.targets or opts.listen or opts.watch or opts.alias_mode or opts.sniff or opts.demo or opts.all_ports
+                or opts.check_default_login or opts.cleanup_aliases or opts.list_interfaces):
+            p.error("--tunnel scans from the remote device: it can't be combined with targets or other scanning "
+                    "options")
+        if not opts.tunnel_user:
+            p.error("--tunnel needs --tunnel-user")
+        from opendisco import sshcommon, tunnel
+        try:
+            tunnel.parse_target(opts.tunnel)
+        except ValueError:
+            p.error("--tunnel takes HOST or HOST:PORT, e.g. 203.0.113.10:2222")
+        if not sshcommon.valid_user(opts.tunnel_user):
+            p.error("--tunnel-user can't have spaces, quotes or line breaks")
+    elif opts.tunnel_user:
+        p.error("--tunnel-user goes with --tunnel")
     if opts.timeout is None:
         opts.timeout = 30.0 if opts.listen else 6.0
     opts.rate = max(10, opts.rate)
@@ -6484,6 +6514,10 @@ def main(argv=None) -> int:
     if opts.demo:  # made up, with its own latency, firmware and notes
         from opendisco import demo
         res = demo.cli_scan(opts, log)
+    elif opts.tunnel is not None:
+        res = tunnel_cli(opts, log)
+        if not isinstance(res, ScanResult):
+            return res
     else:
         res = run_scan(opts, log, progress)
         if not isinstance(res, ScanResult):
@@ -6533,6 +6567,52 @@ def main(argv=None) -> int:
     return 0 if devs else 1
 
 
+
+def tunnel_cli(opts, log):
+    """--tunnel: log in to the remote device, then scan its network from it (tunnel.py). The
+    password comes from OPENDISCO_TUNNEL_PASSWORD or is asked for; it's never printed."""
+    import getpass
+    from pathlib import Path
+    from opendisco import sshcommon, sshrun, terminal, tunnel
+    host, port = tunnel.parse_target(opts.tunnel)
+    try:
+        ip = tunnel.resolve(host)
+    except ValueError as e:
+        log(f"error: {e}")
+        return 2
+    if not sshrun.available():
+        log("error: --tunnel needs ssh and scp")
+        return 2
+    password = os.environ.get("OPENDISCO_TUNNEL_PASSWORD")
+    if password is None:
+        try:
+            password = getpass.getpass(f"Password for {opts.tunnel_user}@{host} port {port}: ")
+        except (EOFError, KeyboardInterrupt):
+            return 130
+    known_hosts = Path(vulns.CACHE_DIR or vulns.default_data_dir()) / "known_hosts"  # the app's own
+    login = sshcommon.Login(ip, port, opts.tunnel_user, password, terminal.host_key_alias(None, ip), known_hosts)
+    ok, said = tunnel.test(login)
+    if not ok:
+        log(f"error: {said}")
+        return 1
+    log(f"Logged in to {login.where}. Scanning its network from it...")
+    res = empty_scan_result()
+    started = time.monotonic()
+    try:
+        look = tunnel.scan(res, login, opts.tunnel_factory, local_addresses(), STOP, log)
+    except KeyboardInterrupt:
+        STOP.set()
+        log("Stopped.")
+        return 130
+    except sshrun.SSHError as e:
+        log(f"error: {e}")
+        return 1
+    res.elapsed = time.monotonic() - started
+    if look.alias:
+        log(f"Used the temporary address {look.alias} to look for factory-reset gear; "
+            + ("it's removed again." if look.removed else "its removal couldn't be confirmed: check the device."))
+    log(f"{login.ip}: {len(look.seen)} device(s) seen from it.")
+    return res
 
 
 if __name__ == "__main__":

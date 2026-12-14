@@ -1,0 +1,351 @@
+"""Tunnel mode: scan a remote site's network from one device there that this computer reaches
+over SSH (often through a router's port forward to that device's port 22).
+
+Discovery doesn't travel through an SSH connection: UBNT discovery broadcasts, ARP and LLDP stay
+on the remote network, and a radio's Dropbear has no tunnel device. So the device does the
+looking, with commands its BusyBox shell has, and the app lists what it saw under it:
+
+- a ping to each address of its own subnets (a /24 at most around each of its addresses), which
+  fills its ARP table with every device that answers there;
+- its ARP table, its station list (airMAX), its LLDP neighbours;
+- its bridges' MAC tables: every device on the flat network the bridge has heard, whatever
+  address it took, even one on a subnet the device isn't on;
+- Ubiquiti discovery, where the device has a tool for it (UniFi, EdgeOS);
+- optionally, a temporary address in the factory subnet (192.168.1.0/24), to reach gear that was
+  reset to its factory address. It is removed when the look ends, and again from here
+  afterwards, whether the look ended, failed or was stopped.
+
+The devices found are listed under the device (found_by), so Open Web UI, Open SSH, Ping and the
+port searches reach them through it (devicegui's routed actions: SSH local port forwards).
+"""
+from __future__ import annotations
+
+import ipaddress
+import re
+import secrets
+import shlex
+import socket
+import threading
+from dataclasses import dataclass, field
+
+from opendisco import core, devicetools
+from opendisco.devicetools import Sighting, sshrun
+from opendisco.i18n import _, N_, tr
+
+FACTORY_NET = ipaddress.IPv4Network("192.168.1.0/24")  # where Ubiquiti gear is after a reset (.20, .1, .2)
+# Addresses tried for the temporary one in the factory subnet: high, away from factory defaults
+FACTORY_CANDIDATES = ("192.168.1.249", "192.168.1.248", "192.168.1.247")
+ALIAS_LABEL = "od"  # ifconfig's alias name: <interface>:od
+MAX_SWEEP = 512  # addresses pinged from the device, at most
+BATCH = 32  # pings at once on the device
+_IFACE = re.compile(r"[A-Za-z0-9_.-]{1,15}")
+_MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
+_IPV4 = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+GOOD = N_("Good!")
+
+# What each kind of sighting is called (with devicetools.SCAN_HOW's)
+devicetools.SCAN_HOW.setdefault("bridge", N_("its bridge table"))
+devicetools.SCAN_HOW.setdefault("discover", N_("Ubiquiti discovery from it"))
+
+
+@dataclass
+class Plan:
+    """What the device will do: from its own addresses (read first)."""
+    ifaces: list  # core.Iface, its IPv4 addresses
+    sweep: list  # the address ranges it pings: (first three octets, first, last)
+    alias_iface: str = ""  # where the temporary factory-subnet address goes ("": none)
+    own: set = field(default_factory=set)  # its own addresses
+
+    @property
+    def main(self):
+        """Its address on the network behind it: a bridge's first, else the first private one."""
+        usable = [i for i in self.ifaces if not i.ip.startswith(("127.", "169.254."))]
+        bridges = [i for i in usable if i.name.startswith("br")]
+        return (bridges or usable or [None])[0]
+
+
+def read_addresses(login, stop=None) -> list:
+    """The device's IPv4 addresses (core.Iface), from ip or ifconfig."""
+    out = sshrun.run(login, "ip -o -4 addr show 2>/dev/null || ifconfig 2>/dev/null", timeout=40, stop=stop).out
+    return parse_addresses(out)
+
+
+def parse_addresses(text: str) -> list:
+    found = core._parse_ip_addr(text) or core._parse_ifconfig(text)
+    return [i for i in found if _IFACE.fullmatch(i.name.split("@")[0]) and i.prefix <= 32]
+
+
+def plan(ifaces, factory: bool = True) -> Plan:
+    """The addresses to ping (each subnet the device is on, a /24 at most around its address),
+    and whether and where to add the temporary factory-subnet address: not when the device is on
+    that subnet already (then it's pinged like the others)."""
+    own = {i.ip for i in ifaces}
+    ranges, nets = [], []
+    for i in ifaces:
+        if i.ip.startswith(("127.", "169.254.")) or i.prefix >= 31:
+            continue
+        net = i.network if i.prefix >= 24 else ipaddress.IPv4Network(f"{i.ip}/24", strict=False)
+        if any(net.overlaps(n) for n in nets):
+            continue
+        nets.append(net)
+        first, last = int(net.network_address) + 1, int(net.broadcast_address) - 1
+        ranges.append((str(net.network_address).rsplit(".", 1)[0], first & 0xFF, last & 0xFF))
+    kept, count = [], 0
+    for r in ranges:
+        if count + r[2] - r[1] + 1 > MAX_SWEEP:
+            break
+        kept.append(r)
+        count += r[2] - r[1] + 1
+    result = Plan(list(ifaces), kept, own=own)
+    main = result.main
+    if factory and main is not None and not any(FACTORY_NET.overlaps(n) for n in nets):
+        result.alias_iface = main.name.split("@")[0]
+    return result
+
+
+def sweep_count(p: Plan) -> int:
+    return sum(hi - lo + 1 for _prefix, lo, hi in p.sweep)
+
+
+def _sweep(ranges) -> str:
+    """Ping each address of the ranges once, BATCH at a time, in the background: what answers
+    lands in the ARP table. The addresses are counted out on the device (a long command line is
+    too long for some SSH servers)."""
+    if not ranges:
+        return "true"
+    loops = "; ".join(f"i={lo}; while [ $i -le {hi} ]; do ping -c 1 -W 1 {prefix}.$i >/dev/null 2>&1 & "
+                      f"n=$((n+1)); if [ $n -ge {BATCH} ]; then wait; n=0; fi; i=$((i+1)); done"
+                      for prefix, lo, hi in ranges)
+    return f"n=0; {loops}; wait"
+
+
+def remove_alias_command(iface: str, own=()) -> str:
+    """Take the temporary factory-subnet address off again (any of the candidates: the one used
+    isn't known if the look was cut short). Never one of the device's own addresses."""
+    if not _IFACE.fullmatch(iface):
+        raise ValueError(f"invalid interface name: {iface!r}")
+    parts = [f"ip addr del {ip}/24 dev {iface} 2>/dev/null" for ip in FACTORY_CANDIDATES if ip not in own]
+    if not any(ip in own for ip in FACTORY_CANDIDATES):
+        parts.append(f"ifconfig {iface}:{ALIAS_LABEL} down 2>/dev/null")
+    return "; ".join(parts + ["true"])
+
+
+def tunnel_command(p: Plan, path: str) -> str:
+    """One shell command that looks and writes what it found to path, in devicetools' @@section
+    form. No single quotes inside: it runs as sh -c '...'."""
+    parts = []
+    if p.alias_iface:
+        if not _IFACE.fullmatch(p.alias_iface):
+            raise ValueError(f"invalid interface name: {p.alias_iface!r}")
+        dev = p.alias_iface
+        candidates = " ".join(ip for ip in FACTORY_CANDIDATES if ip not in p.own)
+        parts += [
+            "echo @@alias",
+            f"A=; for c in {candidates}; do ping -c 1 -W 1 $c >/dev/null 2>&1 || {{ A=$c; break; }}; done",
+            f"D=; if [ -n \"$A\" ]; then if ip addr add $A/24 dev {dev} 2>/dev/null; then D=\"ip addr del $A/24 dev "
+            f"{dev}\"; elif ifconfig {dev}:{ALIAS_LABEL} $A netmask 255.255.255.0 up 2>/dev/null; then "
+            f"D=\"ifconfig {dev}:{ALIAS_LABEL} down\"; fi; fi",
+            "if [ -n \"$D\" ]; then trap \"$D 2>/dev/null\" EXIT INT TERM HUP; echo added $A; fi",
+        ]
+    parts.append(_sweep(p.sweep))
+    if p.alias_iface:
+        parts.append(f"if [ -n \"$D\" ]; then {_sweep([('192.168.1', 1, 246)])}; fi")
+    parts += [
+        "echo @@arp", "cat /proc/net/arp 2>/dev/null",
+        "echo @@stations", "if command -v wstalist >/dev/null 2>&1; then wstalist 2>/dev/null; fi",
+        "echo @@lldp",
+        "if command -v lldpcli >/dev/null 2>&1; then lldpcli -f keyvalue show neighbors details 2>/dev/null; fi",
+        "echo @@bridge",
+        "for b in /sys/class/net/*/bridge; do b=${b%/bridge}; b=${b##*/}; [ -d /sys/class/net/$b ] || continue; "
+        "echo \"== $b\"; brctl showmacs $b 2>/dev/null || bridge fdb show br $b 2>/dev/null; done",
+        "echo @@discover",
+        "T=; command -v timeout >/dev/null 2>&1 && T=\"timeout 10\"; if [ -n \"$T\" ]; then "
+        "if command -v ubnt-discover >/dev/null 2>&1; then $T ubnt-discover 2>/dev/null; "
+        "elif command -v ubnt-tools >/dev/null 2>&1; then $T ubnt-tools ubnt-discover 2>/dev/null; fi; fi",
+        "echo @@self", "uname -n 2>/dev/null",
+        "for i in /sys/class/net/*; do echo link ${i##*/} $(cat $i/address 2>/dev/null); done",
+        "ip -o -4 addr show 2>/dev/null || ifconfig 2>/dev/null",
+    ]
+    if p.alias_iface:
+        parts.append("if [ -n \"$D\" ]; then $D 2>/dev/null; trap - EXIT INT TERM HUP; echo @@removed; echo $A; fi")
+    parts.append("echo @@end")
+    script = "; ".join(parts)
+    if "'" in script:
+        raise ValueError("the tunnel's command can't hold a single quote")
+    return f"sh -c '{script}' >{shlex.quote(path)} 2>/dev/null"
+
+
+def _bridge_sightings(lines) -> list:
+    """brctl showmacs (port no, mac addr, is local?, ageing timer) or bridge fdb show (MAC dev
+    IFACE ... [permanent]): the MACs heard on the device's bridges, not its own."""
+    found, bridge, seen = [], "", set()
+    for line in lines:
+        if line.startswith("== "):
+            bridge = line[3:].strip()
+            continue
+        f = line.split()
+        macs = [x for x in f if _MAC.fullmatch(x)]
+        if not macs:
+            continue
+        mac = macs[0].lower()
+        if (len(f) >= 3 and f[0].isdigit() and f[2] == "yes") or "permanent" in f or "self" in f:
+            continue  # its own
+        if int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":  # multicast and broadcast
+            continue
+        if mac not in seen:
+            seen.add(mac)
+            port = f[f.index("dev") + 1] if "dev" in f and f.index("dev") + 1 < len(f) else bridge
+            found.append(Sighting("bridge", mac, port=port))
+    return found
+
+
+def _discover_sightings(lines) -> list:
+    """What a discovery tool printed: any line with a MAC and an IPv4 address (the tools' formats
+    differ), and the name after them when there is one."""
+    found = []
+    for line in lines:
+        mac = _MAC.search(line)
+        ips = [ip for ip in _IPV4.findall(line) if core._usable_ip(ip)]
+        if mac and ips:
+            found.append(Sighting("discover", mac.group(0).lower(), ips[0]))
+    return found
+
+
+def parse(text: str) -> list:
+    """Everything the look found, as devicetools' sightings (the arp, stations and lldp sections
+    the same way Scan from device reads them)."""
+    found = devicetools.parse_scan(text)
+    parts = devicetools.sections(text)
+    found += _bridge_sightings(parts.get("bridge", []))
+    found += _discover_sightings(parts.get("discover", []))
+    return found
+
+
+def alias_used(text: str) -> str:
+    """The temporary address the look added ("" when none)."""
+    for line in devicetools.sections(text).get("alias", []):
+        if line.startswith("added "):
+            return line.split()[1]
+    return ""
+
+
+def failure_text(e: Exception) -> str:
+    """Why a tunnel's test or scan failed, for its window."""
+    if isinstance(e, sshrun.SSHError):
+        return str(e)
+    return f"{type(e).__name__}: {e}"
+
+
+def test(login, stop=None) -> tuple:
+    """Log in to the tunnel's device once: (True, "Good!") or (False, why it didn't work: timed
+    out, refused, the login wasn't accepted, its host key changed...), translated."""
+    try:
+        sshrun.check_login(login, stop)
+    except sshrun.SSHError as e:
+        return False, failure_text(e)
+    return True, _(GOOD)
+
+
+@dataclass
+class Look:
+    """What a tunnel scan saw, for its report."""
+    finder: object
+    sightings: list
+    seen: list
+    new: list
+    alias: str = ""  # the temporary address used ("" none)
+    removed: bool = True  # it was taken off again
+
+
+def scan(res, login, factory: bool = True, local=frozenset(), stop: threading.Event | None = None,
+         log=None) -> Look:
+    """Scan the network behind the tunnel's device: it becomes a device of the scan's (by the
+    MAC of its main interface, at the address and port it was reached on), and what it found is
+    listed under it. The temporary factory-subnet address, when added, is always taken off again
+    (by the look itself, and from here after it, whatever happened)."""
+    log = log or (lambda message: None)
+    ifaces = read_addresses(login, stop)
+    p = plan(ifaces, factory)
+    if p.alias_iface:
+        log(tr("{ip}: looking for factory-reset gear through a temporary address in {net} on its {iface}.",
+               ip=login.ip, net=str(FACTORY_NET), iface=p.alias_iface))
+    log(tr("{ip}: pinging {count} address(es) from it, then reading its ARP and bridge tables…", ip=login.ip,
+           count=sweep_count(p)))
+    path = f"/tmp/opendisco-tunnel-{secrets.token_hex(6)}.txt"
+    text, removed = "", True
+    try:
+        text = devicetools._read_written(login, tunnel_command(p, path), path, stop, timeout=240)
+    finally:
+        if p.alias_iface:
+            removed = _remove_alias(login, p, log)
+    alias = alias_used(text)
+    sightings = parse(text)
+    main = p.main
+    me = devicetools.parse_self(text, main.ip) if main is not None else devicetools.Identity()
+    finder = (res.inv.find(mac=me.mac) if me.mac else None) or res.inv.find(ip=login.ip)
+    if finder is None or (me.mac and not finder.mac):
+        finder = res.inv.lookup(mac=me.mac or None, ip=login.ip)
+    if finder.ip != login.ip:  # the address it's reached at comes first: its actions use it
+        if login.ip in finder.ips:
+            finder.ips.remove(login.ip)
+        finder.ips.insert(0, login.ip)
+        res.inv._index_ip(finder, login.ip)
+    for i in ifaces:  # (its own addresses, so what it lists at them isn't taken for another device)
+        if not i.ip.startswith("127."):
+            finder.add_ip(i.ip)
+    finder.via.add("ssh")
+    finder.services.setdefault(login.port, "ssh")
+    if me.name:
+        finder.info.setdefault("hostname", me.name)
+    seen, new = devicetools.merge_scan(res, finder, sightings, set(local) | set(me.macs))
+    return Look(finder, sightings, seen, new, alias, removed)
+
+
+def _remove_alias(login, p: Plan, log) -> bool:
+    """Take the temporary address off from here too: the look may have been stopped, or the
+    connection dropped, before its own removal ran. True when it's gone (or the device
+    couldn't be asked: said in the log)."""
+    command = remove_alias_command(p.alias_iface, p.own)
+    for _attempt in range(3):
+        try:
+            sshrun.run(login, command, timeout=30)
+        except sshrun.SSHError:
+            continue
+        try:
+            out = sshrun.run(login, "ip -o -4 addr show 2>/dev/null || ifconfig 2>/dev/null", timeout=30).out
+        except sshrun.SSHError:
+            continue
+        left = {i.ip for i in parse_addresses(out)} & (set(FACTORY_CANDIDATES) - p.own)
+        if not left:
+            return True
+    log(tr("{ip}: couldn't confirm the temporary address in {net} was removed from {iface}. Log in to it and check "
+           "(ip addr), or restart it.", ip=login.ip, net=str(FACTORY_NET), iface=p.alias_iface))
+    return False
+
+
+def parse_target(text: str) -> tuple:
+    """--tunnel HOST[:PORT] -> (host, port), 22 when no port is given; ValueError when it isn't one."""
+    text = text.strip()
+    host, port = (text.rsplit(":", 1) if text.count(":") == 1 else (text, "22"))
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"invalid port in {text!r}")
+    if not host or not re.fullmatch(r"[A-Za-z0-9.-]+", host) or host.startswith("-"):
+        raise ValueError(f"invalid address in {text!r}")
+    return host, int(port)
+
+
+def resolve(host: str) -> str:
+    """The IPv4 address of a tunnel's host (an address, or a name such as a dynamic DNS one);
+    ValueError when it has none."""
+    try:
+        ipaddress.IPv4Address(host)
+        return host
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as e:
+        raise ValueError(tr("{host} can't be found (DNS): {error}", host=host, error=e)) from None
+    if not infos:
+        raise ValueError(tr("{host} can't be found (DNS).", host=host))
+    return infos[0][4][0]

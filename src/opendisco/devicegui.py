@@ -677,10 +677,17 @@ async def ask_route(app, d, purpose: str, hops_only: bool = False):
     nearest first. A device this computer can reach itself is logged in to directly. With
     hops_only, the logins of the devices on the way only (a tuple; empty when it's direct)."""
     hops = route(app, d)
-    if hops and await _work(devicetools.answers, d.ip, d.port("ssh"), 2):
+    tunnels = getattr(app, "tunnel_logins", None) or {}
+    # Behind a tunnel, the same address here is another device (a remote site's 192.168.1.20 is
+    # not this network's): never reached directly.
+    tunneled = any(hop.key in tunnels for hop in hops)
+    if hops and not tunneled and await _work(devicetools.answers, d.ip, d.port("ssh"), 2):
         hops = []  # reachable from here after all
     via = ()
     for n, hop in enumerate(hops, 1):
+        if hop.key in tunnels and not via:  # the tunnel's own login, kept while the app is open
+            via += (tunnels[hop.key],)
+            continue
         login = await ask_login(app, hop, i18n.sentences(tr("Device {number} of {total} on the way to {ip}.", number=n,
                                                             total=len(hops), ip=d.ip), purpose), via)
         if not login:
@@ -2505,3 +2512,226 @@ async def _address_window(app, ip, port, user, password, problem, chosen=None):
         return await answer
     finally:
         app.unregister_dialog_cancel(cancel_cb)
+
+
+# ---------------------------------------------------------------------------
+# Tunnel mode: scan a remote site's network from one device there, reached over SSH
+# ---------------------------------------------------------------------------
+
+TUNNEL_KEY = "tunnel"  # settings.json: the last tunnel's address, port, username and factory choice (no password)
+
+
+def tunnel_login(app, d):
+    """The login of the tunnel d was found through, kept while the app is open (never saved), or
+    None when d isn't behind a tunnel."""
+    tunnels = getattr(app, "tunnel_logins", None) or {}
+    for hop in [*route(app, d), d]:
+        if hop.key in tunnels:
+            return tunnels[hop.key]
+    return None
+
+
+async def tunnel_flow(app):
+    """Scan in Tunnel mode: ask for the tunnel (its address, port and login), with Test to try it,
+    then scan the network behind it from its device (tunnel.py)."""
+    if app.running or app.rescanning or app.finding:
+        app.status.text = _("Works once the scan has finished.")
+        return
+    if not sshrun.available():
+        app.status.text = _("Tunnel mode needs ssh and scp.")
+        return
+    last = app.settings.get(TUNNEL_KEY) if isinstance(app.settings.get(TUNNEL_KEY), dict) else {}
+    user, password, chosen = await login_to_fill(app)
+    answer = await _tunnel_window(app, str(last.get("host") or ""), int(last.get("port") or 22),
+                                  str(last.get("user") or user), password, chosen, bool(last.get("factory", True)))
+    if answer is None:
+        return
+    login, host, factory = answer
+    app.settings[TUNNEL_KEY] = {"host": host, "port": login.port, "user": login.user, "factory": factory}
+    app.settings["ssh_user"] = login.user
+    app._save_settings()
+    if app.running or app.rescanning or app.finding:
+        app.status.text = _("A scan started meanwhile: start the tunnel's scan again once it has finished.")
+        return
+    await _tunnel_scan(app, login, factory)
+
+
+async def _tunnel_scan(app, login, factory: bool):
+    from opendisco import tunnel
+    if app.demo is not None:  # a real scan ends the demo
+        app.demo.end()
+        app.demo = None
+    result = _empty_result()  # a scan of its own: the remote site's devices, not mixed with this network's
+    app.result, app.live_inv, app.shown_packets = None, None, None
+    app.table.data = []
+    app._clear_device()
+    app.wire.value = app.notes.value = ""
+    app._start_log(tr("Tunnel: {where}", where=login.where))
+    app.finding = True
+    app.start_button.enabled, app.stop_button.enabled = False, True
+    app.export_button.enabled = app.hold_button.enabled = app.recheck_button.enabled = False
+    app.spinner.start()
+    core.STOP.clear()
+    app.status.text = tr("Scanning the network behind {where}…", where=login.where)
+
+    def log(message):
+        app._from_worker(app._append_log, message)
+
+    def work():
+        return tunnel.scan(result, login, factory, core.local_addresses(), core.STOP, log)
+
+    look, error = None, None
+    try:
+        look = await _work(work)
+    except sshrun.SSHError as e:
+        error = (_("Stopped.") if e.kind == "cancelled" else str(e))
+    except (devicetools.ToolError, ValueError) as e:
+        error = str(e)
+    except Exception as e:  # a bug, not the device: say so rather than fail silently
+        app._append_log(traceback.format_exc())
+        error = f"{type(e).__name__}: {e}"
+    finally:
+        app.finding = False
+        app.spinner.stop()
+        app.start_button.enabled, app.stop_button.enabled = True, False
+    if error:
+        app.status.text = tr("Tunnel {where}: {error}", where=login.where, error=error)
+        app._append_log(app.status.text)
+        return
+    finder = look.finder
+    app.tunnel_logins = {**(getattr(app, "tunnel_logins", None) or {}), finder.key: login}
+    app.result = result
+    app.export_button.enabled = True
+    if getattr(app, "recheck_button", None) is not None:
+        app.recheck_button.enabled = bool(result.devices)
+    app._show_devices(result.devices)
+    if look.alias:
+        app._append_log(tr("Used the temporary address {ip} on {where} to look for factory-reset gear; {state}",
+                           ip=look.alias, where=login.ip,
+                           state=_("it's removed again.") if look.removed else _("its removal couldn't be confirmed.")))
+    if finder.mac:
+        await remember_login(app, finder.mac, login.user, login.password, login.port)
+        app._save_settings()
+    _report_scan(app, finder, look.sightings, look.seen, look.new)
+    await warn_factory_login(app, finder, login)
+
+
+async def _tunnel_window(app, host, port, user, password, chosen, factory):
+    """The Tunnel window: the tunnel's address and port (a port forward to its device's SSH,
+    say), and its username and password. Test logs in once and says Good! or why it didn't
+    work; Scan logs in and, when that works, closes the window to scan. (login, host, factory),
+    or None when cancelled."""
+    from opendisco import tunnel
+    answer = app.loop.create_future()
+    host_box = toga.TextInput(value=host, placeholder=_("e.g. 203.0.113.10 or a host name"), style=Pack(flex=1))
+    port_box = toga.TextInput(value=str(port), style=Pack(width=80))
+    user_box = toga.TextInput(value=user, placeholder=_("e.g. ubnt or admin"), style=Pack(flex=1))
+    password_box = util.no_password_autofill(toga.PasswordInput(value=password, style=Pack(flex=1)))
+    picker = saved_login_picker(app, user_box, password_box, chosen)
+    factory_box = toga.Switch(_("Also look for factory-reset gear in 192.168.1.0/24 (a temporary address on the "
+                                "device, removed afterwards)"), value=factory)
+    trouble = _status("")
+    busy = {"on": False}
+
+    def read():
+        """(Login, host) from the boxes, or None after saying what's wrong."""
+        address, text = host_box.value.strip(), port_box.value.strip()
+        user_val = user_box.value.strip()
+        try:
+            address, _port = tunnel.parse_target(address)
+        except ValueError:
+            trouble.text = _fill(_("The address is an IPv4 address or a host name."), 46)
+            return None
+        if not text.isdigit() or not 0 < int(text) < 65536:
+            trouble.text = _fill(_("The port is a number from 1 to 65535."), 46)
+            return None
+        if not user_val:
+            trouble.text = _("Logging in needs a username.")
+            return None
+        if not sshcommon.valid_user(user_val):
+            trouble.text = _fill(_("A username can't have spaces, quotes or line breaks."), 46)
+            return None
+        if picker and picker.busy():
+            trouble.text = _fill(_("Wait a moment: the saved login is still being filled in."), 46)
+            return None
+        return address, int(text), user_val, password_box.value
+
+    async def attempt(scan: bool):
+        if busy["on"] or answer.done():
+            return
+        typed = read()
+        if typed is None:
+            return
+        address, port_val, user_val, password_val = typed
+        busy["on"] = True
+        test_button.enabled = scan_button.enabled = False
+        trouble.text = tr("Connecting to {host} port {port}…", host=address, port=port_val)
+        try:
+            try:
+                ip = await _work(tunnel.resolve, address)
+            except ValueError as e:
+                trouble.text = _fill(str(e), 46)
+                return
+            login = sshrun.Login(ip, port_val, user_val, password_val, terminal.host_key_alias(None, ip),
+                                 app.known_hosts)
+            ok, said = await _work(tunnel.test, login)
+            if answer.done():
+                return
+            if not ok:
+                trouble.text = _fill(said, 46)
+                return
+            if not scan:
+                trouble.text = said
+                return
+            answer.set_result((login, address, bool(factory_box.value)))
+            if picker:
+                picker.close()
+            window.close()
+        finally:
+            busy["on"] = False
+            if not answer.done():
+                test_button.enabled = scan_button.enabled = True
+
+    def cancel():
+        if not answer.done():
+            answer.set_result(None)
+            if picker:
+                picker.close()
+            window.close()
+
+    def closing(widget, **kwargs):
+        if not answer.done():
+            answer.set_result(None)
+        if picker:
+            picker.close()
+        return True
+
+    test_button = toga.Button(_("Test"), on_press=lambda w: app.loop.create_task(attempt(False)))
+    scan_button = toga.Button(_("Scan"), on_press=lambda w: app.loop.create_task(attempt(True)))
+    password_box.on_confirm = lambda widget: app.loop.create_task(attempt(True))
+    user_box.on_confirm = lambda widget: password_box.focus()
+    host_box.on_confirm = lambda widget: port_box.focus()
+    label = Pack(width=_label_width(picker, _("IP"), _("Port"), _("Admin username"), _("Admin password")))
+    row = Pack(direction=ROW, align_items="center", gap=8)
+    size = (600, 470 if picker else 430)
+    window = toga.Window(title=_("Tunnel"), on_close=closing, **app._window_frame(size, resizable=False))
+    window.content = _framed(app, size, _header(app, None, _("Scan through a tunnel")), [
+        toga.Label(_fill(_("Log in to one device at a remote site, by the address and port that reach its SSH (a "
+                           "router's port forward, say). It looks for the gear on its network: it pings its subnets "
+                           "and reads its ARP and bridge tables, so gear that took an address the router doesn't know "
+                           "still shows. What it finds is listed under it, and Open Web UI, Open SSH and the port "
+                           "searches reach it through the device."), 76)),
+        toga.Box(style=row, children=[toga.Label(_("IP"), style=label), host_box]),
+        toga.Box(style=row, children=[toga.Label(_("Port"), style=label), port_box]),
+        *([picker.row] if picker else []),
+        toga.Box(style=row, children=[toga.Label(_("Admin username"), style=label), user_box]),
+        toga.Box(style=row, children=[toga.Label(_("Admin password"), style=label), password_box]),
+        factory_box],
+        _footer(trouble, [toga.Button(_("Cancel"), on_press=lambda w: cancel()), test_button, scan_button]))
+    app._show_over_main(window)
+    host_box.focus()
+    app.register_dialog_cancel(cancel)
+    try:
+        return await answer
+    finally:
+        app.unregister_dialog_cancel(cancel)

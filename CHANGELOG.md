@@ -6,6 +6,17 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
+  for example through a router's port forward. Pick Tunnel as the Mode and press Scan: a window
+  asks for the device's address, port, admin username and password, with Test to check the
+  connection first. The device pings its subnets and reads its ARP and bridge tables, so gear
+  that took an address the router doesn't know still shows; it can also look for factory-reset
+  gear in 192.168.1.0/24 through a temporary address that is always removed afterwards. What it
+  finds is listed under it, and Open Web UI, Open SSH and the port searches reach it through the
+  device. On the command line: `--tunnel HOST:PORT --tunnel-user USER`.
+
 ## 2.0.1 (2026-12-08)
 
 - **Security fixes**:
