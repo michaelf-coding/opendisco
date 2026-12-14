@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from opendisco import core, demo, devicetools, fullexport, pcapng, records  # noqa: E402
+from opendisco import auditlog, core, demo, devicetools, fullexport, pcapng, records  # noqa: E402
 
 SECRET = "Example-Secret-4711"  # made up: it must not reach the .zip
 
@@ -161,6 +161,29 @@ class FullExport(unittest.TestCase):
                     self.assertNotIn(b'"password"', data, name)
         dropped = next(item["what"] for item in manifest["left_out"] if item["what"].startswith("settings.json"))
         self.assertIn("device_logins", dropped)
+
+    def test_backups_without_secrets(self):
+        backup = next(p for _mac, paths in records.all_backups() for p in paths)
+        Path(backup).write_text("users.1.name=ubnt\nusers.1.password=$1$salt$hash\naaa.1.wpa.psk=wifi-key\n"
+                                "wireless.1.ssid=Radio 1\n", encoding="utf-8")
+        path, manifest = self.export(extras={"settings": self.settings})
+        with zipfile.ZipFile(path) as z:
+            name = next(n for n in z.namelist() if "/backups/" in n and n.endswith("/" + Path(backup).name))
+            text = z.read(name).decode()
+            self.assertNotIn("$1$salt$hash", text)
+            self.assertNotIn("wifi-key", text)
+            self.assertIn("users.1.name=ubnt", text)
+            self.assertIn("wireless.1.ssid=Radio 1", text)
+            self.assertEqual(json.loads(z.read(name + ".json"))["secrets_removed"], 2)
+        self.assertTrue(any(item["what"].startswith("Secrets in the config backups") for item in manifest["left_out"]))
+
+    def test_activity_log_included(self):
+        log = auditlog.log_path(self.folder)
+        log.write_text('{"event": "login worked", "device": "192.0.2.20", "user": "admin"}\n', encoding="utf-8")
+        path, _manifest = self.export()
+        with zipfile.ZipFile(path) as z:
+            self.assertIn("login worked", z.read("app/activity.log").decode())
+            self.assertIn("app/activity.log", z.read("index.html").decode())
 
     def test_firmware_left_out(self):
         path, manifest = self.export(extras={"firmware": False})

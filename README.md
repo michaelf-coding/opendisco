@@ -1491,6 +1491,7 @@ Linux one inside containers, so nothing big ends up in iCloud. Finished installe
 | `src/opendisco/terminal.py` | The Terminal tab: SSH and ping sessions |
 | `src/opendisco/devicetools.py`, `devicegui.py`, `phonetools.py` | The device tools over SSH (firmware, config backups and uploads, Reboot, Locate, login, Scan from device) and their windows on desktops and phones |
 | `src/opendisco/credprobe.py` | The optional default-login check: whether Ubiquiti gear still takes its factory login, over SSH |
+| `src/opendisco/auditlog.py` | The activity log: the logins the app tried and the changes it made to devices, in the data folder and the Full Export |
 | `src/opendisco/sshrun.py`, `phonessh.py`, `sshcommon.py`, `credstore.py`, `savedlogins.py` | SSH for the device tools (the computer's `ssh` and `scp`; asyncssh on phones and on a Linux system without them; what both share: the login, result and error), remembered logins in the system's credential store, and Settings' saved logins |
 | `src/opendisco/demo.py`, `demossh.py` | The Demo network's made-up tower, in-memory SSH/shell simulator and state isolation |
 | `src/opendisco/vulns.py` | The CVE check and its updates from the NVD and Ubiquiti's advisories |

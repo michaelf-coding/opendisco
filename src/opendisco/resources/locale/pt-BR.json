@@ -1589,7 +1589,6 @@
  "OpenDisco Full Export": "Exportação completa do OpenDisco",
  "Everything from this scan: every device, its packets (pcapng for Wireshark), reports, logs, notes, backups and firmware": "Tudo deste escaneamento: cada dispositivo, seus pacotes (pcapng para o Wireshark), relatórios, logs, notas, backups e firmware",
  "Everything from this scan, packets, backups and firmware too: .zip": "Tudo deste escaneamento, inclusive pacotes, backups e firmware: .zip",
- "It holds the config backups, with password hashes and Wi-Fi keys: keep it private.": "Contém os backups da configuração, com hashes de senhas e chaves Wi-Fi: mantenha-o em sigilo.",
  "With the downloaded firmware": "Com o firmware baixado",
  "uploaded": "enviada",
  "backups {backups}, firmware {firmware}": "backups {backups}, firmware {firmware}",
@@ -1723,5 +1722,7 @@
  "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "Os dispositivos recusaram {count} logins nos últimos {window}. Para protegê-los, o app não tentará outro login por {wait}.",
  "its default gateway {ip} is there": "seu gateway padrão {ip} está lá",
  "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "Não será adicionado um endereço temporário em {net} em {name}: só redes privadas (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) recebem um.",
- "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: uma sub-rede pública só é varrida quando Redes a lista como uma das suas. Sub-redes privadas (10.x, 172.16-31.x, 192.168.x) e compartilhadas (100.64-127.x) não precisam ser listadas."
+ "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: uma sub-rede pública só é varrida quando Redes a lista como uma das suas. Sub-redes privadas (10.x, 172.16-31.x, 192.168.x) e compartilhadas (100.64-127.x) não precisam ser listadas.",
+ "Its config backups leave out passwords, password hashes and Wi-Fi keys (Config backups saves them whole). It still maps the network: keep it private.": "Os backups de configuração nele omitem senhas, hashes de senhas e chaves Wi-Fi (Backups de configuração os salva completos). Ainda assim ele descreve a rede: mantenha-o privado.",
+ "Activity log: the logins the app tried and the changes it made": "Registro de atividade: os logins que o app tentou e as alterações que fez"
 }

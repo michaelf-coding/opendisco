@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from opendisco import auditlog
 from opendisco.i18n import tr
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>]")
@@ -321,14 +322,21 @@ def guarded(fn):
     its limit is reached, a rejected one is counted, and one that worked clears its device's count."""
     @functools.wraps(fn)
     def wrapper(login, *args, **kwargs):
-        check_login_allowed(login)
+        check = "default login" if _budget(login) == "probe" else None
+        try:
+            check_login_allowed(login)
+        except SSHError:
+            auditlog.record(login, "login refused by limit", check=check)
+            raise
         try:
             result = fn(login, *args, **kwargs)
         except SSHError as e:
             if e.kind == "auth" and not getattr(e, "counted", False):
                 e.counted = True
                 note_login_failed(login)
+                auditlog.record(login, "login rejected", check=check)
             raise
         note_login_worked(login)
+        auditlog.record(login, "login worked", check=check)
         return result
     return wrapper
