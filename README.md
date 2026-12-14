@@ -1390,7 +1390,7 @@ apply to the app, the command line and Tunnel mode alike:
   no listing.
 - **Changes to a device** (config, login, firmware, reboot) need that device's admin login and a
   confirmation, one device at a time. The config before a change is kept as a backup. Before a
-  config is applied, the device keeps a copy of the config it runs and a 5-minute timer: if
+  config is applied, the device keeps a copy of the config it runs and a 10-minute timer: if
   OpenDisco can't reach it again after the change, the device puts that config back and
   restarts.
 - **The activity log** (`activity.log` in the data folder) records rejected and refused logins,

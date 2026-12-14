@@ -45,6 +45,14 @@ class Limits(unittest.TestCase):
         sshcommon.check_login_allowed(self.login("192.0.2.21"), now=1000 + per_device)  # another device
         sshcommon.check_login_allowed(login, now=1000 + per_device + window)  # the window passed
 
+    def test_learning_the_mac_does_not_reset_the_count(self):
+        per_device = sshcommon.LIMITS["user"][0]
+        for n in range(per_device):
+            self.fail(self.login(), 1000 + n)
+        known = Login("192.0.2.20", 22, "admin", "secret", "ubnt-00112233aabb", self.folder / "known_hosts")
+        with self.assertRaises(SSHError):
+            sshcommon.check_login_allowed(known, now=1000 + per_device)
+
     def test_the_limits_survive_a_restart(self):
         per_device = sshcommon.LIMITS["user"][0]
         for n in range(per_device):
@@ -215,3 +223,36 @@ class PublicNetworks(unittest.TestCase):
         targets = ["10.0.0.0/24", "198.51.100.0/24", "203.0.113.0/24"]
         self.assertEqual(records.undeclared_public(targets, "203.0.113.0/24 # site B\n"), ["198.51.100.0/24"])
         self.assertEqual(records.undeclared_public(targets[:1], ""), [])
+
+
+class TerminalReconnects(unittest.TestCase):
+    """The Terminal tab's sessions count a password asked again as a rejected login, and Enter's
+    reconnect is refused while the limit holds."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        sshcommon._LIMITS_MEMORY.clear()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.addCleanup(sshcommon._LIMITS_MEMORY.clear)
+
+    def session(self):
+        from opendisco import terminal
+        s = terminal.Session.__new__(terminal.Session)
+        s.kind, s.password, s.login_failed, s.alive = "ssh", "wrong", False, False
+        s.typed, s.tail, s.hands_on, s.key_changed = {}, b"", False, False
+        s.limits = Login("192.0.2.20", 22, "admin", "wrong", "192.0.2.20", self.folder / "known_hosts")
+        s.written, s.shown, s.starts = [], [], 0
+        s.write, s.close = s.written.append, lambda: None
+        s._emit = s.shown.append
+        s.start = lambda: setattr(s, "starts", s.starts + 1)
+        return s
+
+    def test_rejections_count_and_reconnects_stop(self):
+        for _n in range(sshcommon.LIMITS["user"][0]):
+            s = self.session()
+            s._watch(b"admin@192.0.2.20's password: ")
+            s._watch(b"\r\nPermission denied, please try again.\r\nadmin@192.0.2.20's password: ")
+            self.assertTrue(s.login_failed)
+        s.type(b"\r")
+        self.assertEqual(s.starts, 0)
+        self.assertIn(b"rejected", b"".join(s.shown))

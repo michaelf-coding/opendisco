@@ -412,7 +412,7 @@ class TunnelWindow:
         title = tr("{ip}  SSH {user}@ via {route}  {name}", ip=c.ip, user=target.user, route=login.ip,
                    name=c.name if c.name != c.ip else "").rstrip()
         argv = sshrun.ssh_command(target, None)
-        c.session = app.term.open(c.key, "ssh", title, argv, target.passwords)
+        c.session = app.term.open(c.key, "ssh", title, argv, target.passwords, target)
         c.state = "open"
         app._show_terminal(c.session)
 

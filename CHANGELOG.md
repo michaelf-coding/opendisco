@@ -48,7 +48,7 @@ and known issues.
   keys and SNMP communities replaced by `REMOVED`. Export > Config backups still saves them
   whole, for restoring.
 - **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
-  airFiber, LTU) or boots (EdgeOS) and a 5-minute timer. If OpenDisco can't reach the device
+  airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
   again after the change, the device puts that config back and restarts.
 - **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
   removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts

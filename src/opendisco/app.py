@@ -3004,7 +3004,8 @@ class OpenDiscoApp(toga.App):
             terminal.open_console_window(argv)
             self.status.text = tr("SSH to {ip} opened in its own window.", ip=d.ip)
             return
-        self._show_terminal(self.term.open(d.key, "ssh", title, argv, password))
+        limits = devicetools.sshrun.Login(d.ip, port, user, password, alias, self.known_hosts)
+        self._show_terminal(self.term.open(d.key, "ssh", title, argv, password, limits))
 
     def _ssh_login_failed(self, session):
         """A Terminal session's login stopped working (ssh asked for the password again): it's
