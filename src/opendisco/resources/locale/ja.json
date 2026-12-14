@@ -1381,7 +1381,6 @@
  "Quit": "終了",
  "If the update fails or is interrupted, the device can stop working, and getting it back may need someone on site.": "更新が失敗または中断した場合、デバイスが動作しなくなることがあり、復旧には現地での作業が必要になる場合があります。",
  "A wrong config takes effect at the next reboot and can cut the device off; getting it back may need someone on site.": "誤ったコンフィグは次回の再起動時に有効になり、デバイスとの接続が断たれることがあります。復旧には現地での作業が必要になる場合があります。",
- "A wrong config takes effect now and can cut the device off; getting it back may need someone on site.": "誤ったコンフィグはただちに有効になり、デバイスとの接続が断たれることがあります。復旧には現地での作業が必要になる場合があります。",
  "Check every line before saving or applying: the file replaces the device's whole config, its radio settings, address and logins included.": "保存または適用する前に、すべての行を確認してください：このファイルは、無線設定、アドレス、ログイン情報を含め、デバイスのコンフィグ全体を置き換えます。",
  "If the new login is lost, the device can only be reached again after a reset, which may need someone on site.": "新しいログイン情報を紛失した場合、デバイスにはリセット後にしか再び到達できず、リセットには現地での作業が必要になる場合があります。",
  "The device can fail to come back after restarting, and getting it back may need someone on site.": "再起動後にデバイスが復帰しないことがあり、復旧には現地での作業が必要になる場合があります。",
@@ -1724,5 +1723,9 @@
  "Won't add a temporary address in {net} on {name}: only private networks (10.x, 172.16-31.x, 192.168.x, 100.64-127.x) get one.": "{name}の{net}には一時アドレスを追加しません。一時アドレスはプライベートネットワーク（10.x、172.16-31.x、192.168.x、100.64-127.x）にのみ追加します。",
  "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: パブリックサブネットは、ネットワークに自分のものとして登録されている場合にのみスイープされます。プライベート (10.x、172.16-31.x、192.168.x) と共有 (100.64-127.x) のサブネットは登録不要です。",
  "Its config backups leave out passwords, password hashes and Wi-Fi keys (Config backups saves them whole). It still maps the network: keep it private.": "設定バックアップからはパスワード、パスワードハッシュ、Wi-Fi キーが除かれています（設定バックアップではそのまま保存されます）。それでもネットワークの構成がわかるため、非公開にしてください。",
- "Activity log: the logins the app tried and the changes it made": "アクティビティログ: アプリが試したログインと行った変更"
+ "Activity log: the logins the app tried and the changes it made": "アクティビティログ: アプリが試したログインと行った変更",
+ "If the app can't reach the device again, it goes back by itself to the config it ran before and restarts, {minutes} minutes after the change.": "アプリがデバイスに再接続できない場合、デバイスは変更から {minutes} 分後に、以前の設定に自動的に戻して再起動します。",
+ "The app couldn't reach it again to keep the change, so it goes back by itself to the config it ran before and restarts, {minutes} minutes after the change.": "変更を確定するためにアプリが再接続できなかったため、デバイスは変更から {minutes} 分後に、以前の設定に自動的に戻して再起動します。",
+ "It isn't set to go back automatically: the device had no copy of the config it ran.": "自動的に元に戻す設定はされていません: デバイスに実行中の設定のコピーがありませんでした。",
+ "A wrong config takes effect now and can cut the device off. If the app can't reach it again, it goes back by itself to the config it ran before and restarts after 5 minutes; if that fails too, getting it back may need someone on site.": "誤った設定はすぐに反映され、デバイスに接続できなくなることがあります。アプリが再接続できない場合、デバイスは 5 分後に以前の設定に自動的に戻して再起動します。それも失敗した場合、復旧には現地での作業が必要になることがあります。"
 }

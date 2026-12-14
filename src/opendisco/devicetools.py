@@ -920,6 +920,75 @@ _CANT_TELL = {
 }
 
 
+# Apply with an automatic revert: before a config is applied, the device keeps a copy of the config
+# it runs (airOS: /tmp/running.cfg) or boots (EdgeOS: config.boot) and starts a timer of its own.
+# Once the app has reached it again after applying, the app stops the timer; if the app can't,
+# the timer puts the copy back as the saved config and restarts the device, REVERT_AFTER seconds
+# after the change, so a config that cuts the device off undoes itself.
+REVERT_AFTER = 300
+_REVERT_FROM = {"airos": AIROS_RUNNING, "edgeos": EDGEOS_CONFIG}
+_REVERT_TO = {"airos": f"cp {{copy}} {AIROS_CONFIG} && {AIROS_SAVE} && reboot",
+              "edgeos": f"sudo -n cp {{copy}} {EDGEOS_CONFIG} && sudo -n /sbin/reboot"}
+REVERT_NOTE = N_("If the app can't reach the device again, it goes back by itself to the config it ran before and "
+                 "restarts, {minutes} minutes after the change.")
+REVERT_MISSED = N_("The app couldn't reach it again to keep the change, so it goes back by itself to the config it "
+                   "ran before and restarts, {minutes} minutes after the change.")
+REVERT_NONE = N_("It isn't set to go back automatically: the device had no copy of the config it ran.")
+
+
+def revert_command(kind: str, run: str, after: float = REVERT_AFTER) -> tuple:
+    """The command that arms the revert on the device (it prints opendisco-armed), and the files
+    that stopping it removes: (command, (marker, copy))."""
+    mark, copy = f"/tmp/opendisco-revert-{run}", f"/tmp/opendisco-revert-{run}.cfg"
+    source, restore = _REVERT_FROM[kind], _REVERT_TO[kind].format(copy=copy)
+    timer = (f"sh -c 'trap \"\" HUP; sleep {int(after)}; if [ -e {mark} ]; then rm -f {mark}; {restore}; fi; "
+             f"rm -f {copy}' </dev/null >/dev/null 2>&1 &")
+    return (f"if [ -s {source} ] && (umask 077; cp {source} {copy}) && [ -s {copy} ]; then touch {mark}; {timer} "
+            "echo opendisco-armed; fi", (mark, copy))
+
+
+def _revert_minutes(after: float = REVERT_AFTER) -> int:
+    return max(1, round(after / 60))
+
+
+def _arm_revert(login: sshrun.Login, kind: str, untouched: str, stop=None) -> tuple | None:
+    """Arm the revert (revert_command); the files that stop it, or None when the device has no copy
+    to go back to. A break here leaves the device as it was (LostConnection "not done")."""
+    command, files = revert_command(kind, secrets.token_hex(6))
+    try:
+        said = sshrun.run(login, command, timeout=30, stop=stop).out
+    except sshrun.SSHError as e:
+        if e.kind in ("auth", "key", "cancelled", "limited"):
+            raise
+        raise LostConnection(f"{untouched} ({e})", "not done") from None
+    return files if "opendisco-armed" in said else None
+
+
+def _disarm_revert(logins: list, files: tuple | None, stop=None) -> bool:
+    """Stop the revert with the first login that works; False when none reached the device."""
+    if not files:
+        return True
+    for login in logins:
+        try:
+            sshrun.run(login, "rm -f " + " ".join(files), timeout=30, stop=stop)
+            return True
+        except sshrun.SSHError as e:
+            if e.kind in ("key", "cancelled", "limited"):
+                return False
+    return False
+
+
+def _with_revert(e: LostConnection, logins: list, files: tuple | None, stop=None) -> LostConnection:
+    """A LostConnection from applying, said with what the revert does: stopped when nothing was
+    done, its note added when the app can't tell."""
+    if files and e.outcome == "not done":
+        _disarm_revert(logins, files, stop)
+        return e
+    if files:
+        return LostConnection(sentences(str(e), _(REVERT_NOTE).format(minutes=_revert_minutes())), e.outcome)
+    return e
+
+
 @auditlog.audited("write config")
 def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=None,
                  new_login: sshrun.Login | None = None, confirm_within: float = 240, check_tools: bool = False) -> str:
@@ -959,11 +1028,20 @@ def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=
 
     say(_("Copying the config to the device…"))
     _stage(login, [(text, STAGED_CONFIG)], what, untouched, stop)
+    logins = [login, new_login] if new_login else [login]
+    revert = None
+    if apply and not runs_it:
+        revert = _arm_revert(login, "airos", untouched, stop)
     say(_("Applying it: the device restarts the services the change affects…") if apply else _("Saving it to flash…"))
     # Detached: applying can restart SSH itself, which would end a command run in the session.
-    code, said, sent, dropped = _run_staged(
-        login, f"mv -f {STAGED_CONFIG} {AIROS_CONFIG} && " + (AIROS_APPLY if apply and not runs_it else AIROS_SAVE),
-        STAGED_CONFIG, what, apply, [login, new_login] if new_login else [login], confirm_within, stop, say)
+    try:
+        code, said, sent, dropped = _run_staged(
+            login, f"mv -f {STAGED_CONFIG} {AIROS_CONFIG} && " + (AIROS_APPLY if apply and not runs_it else AIROS_SAVE),
+            STAGED_CONFIG, what, apply, logins, confirm_within, stop, say)
+    except LostConnection as e:
+        raise _with_revert(e, logins, revert, stop) from None
+    # The login the device takes now first: the new one once a change of login is applied
+    kept = _disarm_revert(logins[::-1] if new_login and not code else logins, revert, stop)
     if code:
         if apply:
             raise ToolError(tr("Applying failed: {said}", said=said[-300:]) if said else _("Applying failed."))
@@ -974,6 +1052,10 @@ def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=
     if not sent or (dropped and not apply):  # applying restarts SSH: drops then are expected
         done = sentences(done, _("The connection dropped meanwhile: the device finished on its own, checked after "
                                  "reconnecting."))
+    if apply and not runs_it and revert is None:
+        done = sentences(done, _(REVERT_NONE))
+    elif not kept:
+        done = sentences(done, _(REVERT_MISSED).format(minutes=_revert_minutes()))
     return done
 
 
@@ -1270,6 +1352,16 @@ def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=
         except Exception:
             pass
         raise
+    revert = None
+    if apply:
+        try:
+            revert = _arm_revert(login, "edgeos", untouched, stop)
+        except BaseException:
+            try:
+                sshrun.run(login, f"rm -rf {shlex.quote(rdir)}", timeout=30)
+            except Exception:
+                pass
+            raise
     say(_("Loading and committing it: EdgeOS restarts what the change affects…") if apply
         else _("Checking that EdgeOS reads it, then saving it as the boot config…"))
     try:
@@ -1281,13 +1373,14 @@ def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=
                 sshrun.run(login, f"rm -rf {shlex.quote(rdir)}", timeout=30)
             except Exception:
                 pass
-        raise
+        raise _with_revert(e, [login], revert, stop) from None
     except BaseException:
         try:
             sshrun.run(login, f"rm -rf {shlex.quote(rdir)}", timeout=30)
         except Exception:
             pass
         raise
+    kept = _disarm_revert([login], revert, stop)
     nothing = "opendisco: nothing to commit" in said
     said = "\n".join(l for l in said.split("\n") if not l.startswith("opendisco:")).strip()
     if code:
@@ -1314,6 +1407,10 @@ def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=
     if not sent or (dropped and not apply):
         done = sentences(done, _("The connection dropped meanwhile: the device finished on its own, checked after "
                                  "reconnecting."))
+    if apply and revert is None:
+        done = sentences(done, _(REVERT_NONE))
+    elif not kept:
+        done = sentences(done, _(REVERT_MISSED).format(minutes=_revert_minutes()))
     return done
 
 
