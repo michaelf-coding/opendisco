@@ -1896,10 +1896,10 @@ def scan_command(fam: str, path: str = SCAN_FILE) -> str:
            f"' >{shlex.quote(path)} 2>/dev/null"
 
 
-def _read_written(login: sshrun.Login, command: str, path: str, stop=None) -> str:
+def _read_written(login: sshrun.Login, command: str, path: str, stop=None, timeout: float = 90) -> str:
     """Run a command that writes its output to path on the device, then bring the file back."""
     q_path = shlex.quote(path)
-    sshrun.run(login, command, timeout=90, stop=stop)
+    sshrun.run(login, command, timeout=timeout, stop=stop)
     try:
         try:
             return _fetch(login, path, stop)
@@ -2125,9 +2125,9 @@ def merge_scan(res, finder, sightings: list, local: set = frozenset()) -> tuple:
         above.add(up.found_by["key"])
         up = res.inv.devices.get(up.found_by["key"])
     own_ports = {p["port"]: p for p in getattr(sightings, "ports", None) or []}
-    order = {"stations": 0, "lldp": 1, "arp": 2}  # the most telling first
+    order = {"stations": 0, "lldp": 1, "discover": 2, "arp": 3, "bridge": 4}  # the most telling first
     seen, new = [], []
-    for s in sorted(sightings, key=lambda s: order[s.how]):
+    for s in sorted(sightings, key=lambda s: order.get(s.how, len(order))):
         mac = core.norm_mac(s.mac) if core.valid_mac(s.mac) else None
         ip = s.ip if s.ip and core._usable_ip(s.ip) else ""
         if (not mac and not ip) or mac in local or (ip and ip in local) or mac == finder.mac or (ip and ip in finder.ips):

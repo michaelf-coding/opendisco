@@ -404,8 +404,9 @@ async def remember_login(app, mac, user: str, password: str, port: int) -> bool:
     return False
 
 
-def _login(app, d, user: str, password: str, port: int, via: tuple = ()) -> sshrun.Login:
-    return sshrun.Login(d.ip, port, user, password, terminal.host_key_alias(d.mac, d.ip), app.known_hosts, via)
+def _login(app, d, user: str, password: str, port: int, via: tuple = (), alias: str | None = None) -> sshrun.Login:
+    return sshrun.Login(d.ip, port, user, password, alias or terminal.host_key_alias(d.mac, d.ip), app.known_hosts,
+                        via)
 
 
 # ---------------------------------------------------------------------------
@@ -677,10 +678,17 @@ async def ask_route(app, d, purpose: str, hops_only: bool = False):
     nearest first. A device this computer can reach itself is logged in to directly. With
     hops_only, the logins of the devices on the way only (a tuple; empty when it's direct)."""
     hops = route(app, d)
-    if hops and await _work(devicetools.answers, d.ip, d.port("ssh"), 2):
+    tunnels = getattr(app, "tunnel_logins", None) or {}
+    # Behind a tunnel, the same address here is another device (a remote site's 192.168.1.20 is
+    # not this network's): never reached directly.
+    tunneled = any(hop.key in (getattr(app, "tunnel_keys", None) or ()) for hop in hops)
+    if hops and not tunneled and await _work(devicetools.answers, d.ip, d.port("ssh"), 2):
         hops = []  # reachable from here after all
     via = ()
     for n, hop in enumerate(hops, 1):
+        if hop.key in tunnels and not via:  # the tunnel's own login, kept while the app is open
+            via += (tunnels[hop.key],)
+            continue
         login = await ask_login(app, hop, i18n.sentences(tr("Device {number} of {total} on the way to {ip}.", number=n,
                                                             total=len(hops), ip=d.ip), purpose), via)
         if not login:
@@ -703,7 +711,7 @@ async def forget_login(app, d) -> None:
                                device=d.ip or d.mac, store=credstore.store_name()))
 
 
-async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | None:
+async def ask_login(app, d, purpose: str, via: tuple = (), alias: str | None = None) -> sshrun.Login | None:
     """Ask for the username, password and port, then log in once to check them. Remembers or
     forgets the login as the checkbox says, once it has worked. None when cancelled. (The
     credential store is asked from a worker thread: it can wait up to a minute to be unlocked.)"""
@@ -717,7 +725,7 @@ async def ask_login(app, d, purpose: str, via: tuple = ()) -> sshrun.Login | Non
         if answer is None:
             return None
         user, password, port, chosen = answer
-        login = _login(app, d, user, password, port, via)
+        login = _login(app, d, user, password, port, via, alias)
         app.status.text = tr("Logging in to {where}…", where=login.where)
         try:
             await _work(sshrun.check_login, login)
@@ -1004,6 +1012,11 @@ async def routed_ssh(app, d):
     if session:
         app._show_terminal(session)
         return
+    through = tunnel_login(app, d)
+    if through is not None and route(app, d):  # found through the tunnel: its Connect path
+        from opendisco import tunnelgui
+        await tunnelgui.open_from_list(app, "SSH", d, d.port("ssh"), through)
+        return
     login = await ask_route(app, d, _("Log in for an SSH session."))
     if not login:
         return
@@ -1064,6 +1077,11 @@ async def routed_web(app, d):
     if session and session.alive:
         webbrowser.open(session.url)
         app.status.text = tr("Opened {url} (forwarded to {ip}:{port}).", url=session.url, ip=d.ip, port=port)
+        return
+    through = tunnel_login(app, d)
+    if through is not None and route(app, d):  # found through the tunnel: its Connect path
+        from opendisco import tunnelgui
+        await tunnelgui.open_from_list(app, "HTTPS", d, port, through)
         return
     hops = await ask_route(app, d, tr("Log in to forward {ip}'s web UI to this computer.", ip=d.ip),
                            hops_only=True)
@@ -2505,3 +2523,90 @@ async def _address_window(app, ip, port, user, password, problem, chosen=None):
         return await answer
     finally:
         app.unregister_dialog_cancel(cancel_cb)
+
+
+# ---------------------------------------------------------------------------
+# Tunnel mode: scan a remote site's network from one device there, reached over SSH
+# ---------------------------------------------------------------------------
+
+TUNNEL_KEY = "tunnel"  # settings.json: the last tunnel's address, port, username and factory choice (no password)
+
+
+def tunnel_login(app, d):
+    """The login of the tunnel d was found through, kept while the app is open (never saved), or
+    None when d isn't behind a tunnel."""
+    tunnels = getattr(app, "tunnel_logins", None) or {}
+    for hop in [*route(app, d), d]:
+        if hop.key in tunnels:
+            return tunnels[hop.key]
+    return None
+
+
+async def tunnel_flow(app):
+    """Scan in Tunnel mode: the Tunnel window (tunnelgui), an ordinary window beside this one."""
+    if not sshrun.available():
+        app.status.text = _("Tunnel mode needs ssh and scp.")
+        return
+    from opendisco import tunnelgui
+    await tunnelgui.show(app)
+
+
+async def _tunnel_scan(app, login, factory: bool):
+    from opendisco import tunnel
+    if app.demo is not None:  # a real scan ends the demo
+        app.demo.end()
+        app.demo = None
+    result = _empty_result()  # a scan of its own: the remote site's devices, not mixed with this network's
+    app.result, app.live_inv, app.shown_packets = None, None, None
+    app.table.data = []
+    app._clear_device()
+    app.wire.value = app.notes.value = ""
+    app._start_log(tr("Tunnel: {where}", where=login.where))
+    app.finding = True
+    app.start_button.enabled, app.stop_button.enabled = False, True
+    app.export_button.enabled = app.hold_button.enabled = app.recheck_button.enabled = False
+    app.spinner.start()
+    core.STOP.clear()
+    app.status.text = tr("Scanning the network behind {where}…", where=login.where)
+
+    def log(message):
+        app._from_worker(app._append_log, message)
+
+    def work():
+        return tunnel.scan(result, login, factory, core.local_addresses(), core.STOP, log)
+
+    look, error = None, None
+    try:
+        look = await _work(work)
+    except sshrun.SSHError as e:
+        error = (_("Stopped.") if e.kind == "cancelled" else str(e))
+    except (devicetools.ToolError, ValueError) as e:
+        error = str(e)
+    except Exception as e:  # a bug, not the device: say so rather than fail silently
+        app._append_log(traceback.format_exc())
+        error = f"{type(e).__name__}: {e}"
+    finally:
+        app.finding = False
+        app.spinner.stop()
+        app.start_button.enabled, app.stop_button.enabled = True, False
+    if error:
+        app.status.text = tr("Tunnel {where}: {error}", where=login.where, error=error)
+        app._append_log(app.status.text)
+        return None
+    finder = look.finder
+    app.tunnel_logins = {**(getattr(app, "tunnel_logins", None) or {}), finder.key: login}
+    app.tunnel_keys = {*(getattr(app, "tunnel_keys", None) or ()), finder.key}  # never reached directly
+    app.result = result
+    app.export_button.enabled = True
+    if getattr(app, "recheck_button", None) is not None:
+        app.recheck_button.enabled = bool(result.devices)
+    app._show_devices(result.devices)
+    if look.alias:
+        app._append_log(tr("Used the temporary address {ip} on {where} to look for factory-reset gear; {state}",
+                           ip=look.alias, where=login.ip,
+                           state=_("it's removed again.") if look.removed else _("its removal couldn't be confirmed.")))
+    # (the tunnel's login isn't remembered for its device: its port is the router's forward, and on
+    # site the device is reached on its own port 22)
+    _report_scan(app, finder, look.sightings, look.seen, look.new)
+    await warn_factory_login(app, finder, login)
+    return look
