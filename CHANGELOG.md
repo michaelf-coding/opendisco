@@ -6,40 +6,52 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
-## Unreleased
+## 2.1.0 (2026-12-14)
 
-- **Data folder**: a new data folder holding only Finder's or Explorer's own files (a
-  `.DS_Store`, `Thumbs.db` or `desktop.ini`) no longer counts as in use, so the earlier
-  version's settings, backups and logins are brought over. For data that 2.0.0 to 2.1.0 skipped
-  this way, the next start adds the earlier folder's data to what's there, once, and never
-  replaces anything: each file the new folder doesn't have, each setting it doesn't have (or
-  has empty, apart from logins and hidden devices, which may have been cleared), and the networks list if it's still the default. The earlier folder stays as it
-  was.
-- **Settings**: when `settings.json` can't be written (no permission, a full disk), Save keeps
-  the Settings window open with what you picked and says why. The settings stay as they were,
-  instead of looking saved until the next start. A `settings.json` edited by hand with a
-  `"language"` that isn't a language code (a list, say) no longer stops OpenDisco from opening:
-  it uses the system's language, and other settings are kept.
+- **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
+  for example through a router's port forward. Pick Tunnel as the Mode and press Scan: the Tunnel
+  window asks for the device's address, port, admin username and password, with Test to check the
+  connection first. It's an ordinary window, so the main window stays usable beside it. Tunnel
+  mode works only through a Ubiquiti jump device.
+  - The device pings its subnets and reads its ARP and bridge tables, so gear that took an
+    address the router doesn't know still shows. It can also look for factory-reset gear in
+    192.168.1.0/24 through a temporary address that is always removed afterwards, and skipped
+    when the device's own traffic uses that subnet.
+  - **Connect to device** opens HTTPS (in the browser, through an SSH port forward) or SSH (in
+    the Terminal tab) to any address the device reaches, adding a temporary address there only
+    when the device can't otherwise reach it. Open Web UI and Open SSH on the devices found go the
+    same way. Each connection is listed with Open, Copy and Close; closing the window or
+    Disconnect ends them all and removes the temporary addresses.
+  - A temporary address goes only in a private or shared network, never in the subnet of the
+    jump device's default gateway, and never on an alias interface the device already uses. If
+    adding one can't be confirmed (the connection drops, or the answer can't be read), OpenDisco
+    removes any address it may have added.
+  - The tunnel's password is kept only while the app is open.
+  - On the command line: `--tunnel HOST:PORT --tunnel-user USER`. The password is typed at a
+    terminal only; it isn't read from an environment variable.
 - **Login limits**: OpenDisco stops trying to log in to a device that rejected 3 logins in 15
   minutes, and to any device after 10 rejected logins in 15 minutes, and says how long to wait.
   The default-login check has a separate limit of 6 rejected logins per device a day, so it
   can't lock you out of a device. The limits hold across restarts and the command line.
-- **Default-login check**: it now checks only devices at private addresses (10.x, 172.16-31.x,
-  192.168.x), shared addresses (100.64-127.x) and link-local addresses (169.254.x). Devices at
-  public addresses are never checked.
-- **Change login** (airMAX): while the new login is applied, OpenDisco checks progress with the
-  login that works, instead of sending the new password before the device takes it.
-- **Tunnel mode**: Connect to device adds a temporary address on the jump device only in a
-  private or shared network, never in the subnet of the jump device's default gateway, and
-  never on an alias interface the device already uses. Tunnel mode works only through a
-  Ubiquiti jump device. The command line's Tunnel password is typed at a terminal only; the
-  `OPENDISCO_TUNNEL_PASSWORD` environment variable is no longer read.
-- **Default-login check**: it sends one login per device, Ubiquiti's factory login, over SSH
-  only. The web-UI fallback and the other factory logins are removed. A saved login is tried
-  only on a device rechecked from its own menu, never across a scan or Recheck all.
+- **Default-login check**: it checks only devices at private addresses (10.x, 172.16-31.x,
+  192.168.x), shared addresses (100.64-127.x) and link-local addresses (169.254.x); devices at
+  public addresses are never checked. It sends one login per device, Ubiquiti's factory login,
+  over SSH only; the web-UI fallback and the other factory logins are removed. A saved login is
+  tried only on a device rechecked from its own menu, never across a scan or Recheck all.
 - **Public networks**: a scan, a sweep subnet or a temporary-address network at a public address
   needs that network listed in the networks file (Settings > Networks) as one of yours. Private,
-  shared and link-local networks need no listing.
+  shared and link-local networks need no listing. When a scan can't start because of its
+  settings, the message says why instead of showing an exit code.
+- **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
+  airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
+  again after the change, the device puts that config back and restarts. If applying fails
+  another way after the timer is set (the device stops taking the login, for example), the
+  timer stays set and the message says so. OpenDisco confirms the timer is gone before it says
+  the change is kept.
+- **Change login**: on EdgeOS a new password gets the same 10-minute timer, so if the new
+  password doesn't work, the router goes back to its earlier login and restarts. On airMAX,
+  while the new login is applied, OpenDisco checks progress with the login that works, instead
+  of sending the new password before the device takes it.
 - **Activity log**: OpenDisco keeps `activity.log` in its data folder: rejected logins, logins
   refused by a limit, working logins (once per device every 10 minutes) and every change it
   makes to a device (config, login, firmware, restart, Locate), never a password. The Full
@@ -47,40 +59,21 @@ and known issues.
 - **Full Export**: config backups in it have their passwords, password hashes, Wi-Fi and RADIUS
   keys and SNMP communities replaced by `REMOVED`. Export > Config backups still saves them
   whole, for restoring.
-- **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
-  airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
-  again after the change, the device puts that config back and restarts. If applying fails
-  another way after the timer is set (the device stops taking the login, for example), the
-  timer stays set and the message says so. OpenDisco confirms the timer is gone before it says
-  the change is kept.
-- **Change login** (EdgeOS): a new password gets the same 10-minute timer. If the new password
-  doesn't work, the router goes back to its earlier login and restarts.
-- **Tunnel mode**: if adding a temporary address on the jump device can't be confirmed (the
-  connection drops, or the answer can't be read), OpenDisco removes any address it may have
-  added.
-- **Scan**: when a scan can't start because of its settings (a public network the networks file
-  doesn't list, say), the message says why instead of showing an exit code.
 - **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
   removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts
   the updated terms at the next start.
-
-## 2.1.0 (2026-12-14)
-
-- **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
-  for example through a router's port forward. Pick Tunnel as the Mode and press Scan: the Tunnel
-  window asks for the device's address, port, admin username and password, with Test to check the
-  connection first. It's an ordinary window, so the main window stays usable beside it.
-  - The device pings its subnets and reads its ARP and bridge tables, so gear that took an
-    address the router doesn't know still shows. It can also look for factory-reset gear in
-    192.168.1.0/24 through a temporary address that is always removed afterwards, and skipped
-    when the device's own traffic uses that subnet.
-  - **Connect to device** opens HTTPS (in the browser, through an SSH port forward) or SSH (in
-    the Terminal tab) to any address the device reaches, adding a temporary address there only
-    when the device can't otherwise reach it. Open Web UI and Open SSH on the devices found go the same
-    way. Each connection is listed with Open, Copy and Close; closing the window or Disconnect
-    ends them all and removes the temporary addresses.
-  - The tunnel's password is kept only while the app is open.
-  - On the command line: `--tunnel HOST:PORT --tunnel-user USER`.
+- **Data folder**: a new data folder holding only Finder's or Explorer's own files (a
+  `.DS_Store`, `Thumbs.db` or `desktop.ini`) no longer counts as in use, so the earlier
+  version's settings, backups and logins are brought over. For data that 2.0.0 and 2.0.1
+  skipped this way, the next start adds the earlier folder's data to what's there, once, and
+  never replaces anything: each file the new folder doesn't have, each setting it doesn't have
+  (or has empty, apart from logins and hidden devices, which may have been cleared), and the
+  networks list if it's still the default. The earlier folder stays as it was.
+- **Settings**: when `settings.json` can't be written (no permission, a full disk), Save keeps
+  the Settings window open with what you picked and says why. The settings stay as they were,
+  instead of looking saved until the next start. A `settings.json` edited by hand with a
+  `"language"` that isn't a language code (a list, say) no longer stops OpenDisco from opening:
+  it uses the system's language, and other settings are kept.
 
 ## 2.0.1 (2026-12-08)
 
