@@ -105,6 +105,98 @@ class MoveOldData(unittest.TestCase):
         self.assertTrue((new / "networks.txt").exists())
         self.assertFalse((new / "python" / "bin").exists())
 
+    def test_a_folder_holding_only_finders_or_explorers_files_is_not_in_use(self):
+        # A .DS_Store from opening the new folder in Finder made it count as in use: the earlier
+        # folder was skipped, and marked so for good (#104)
+        self.new.mkdir(parents=True)
+        for name in (".DS_Store", "._settings.json", "Thumbs.db", "desktop.ini", ".localized"):
+            (self.new / name).write_bytes(b"\0")
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual((self.new / "settings.json").read_text(), (self.old / "settings.json").read_text())
+        self.assertEqual((self.marker()["done"], self.marker()["from"]), (True, str(self.old)))
+
+    def test_an_earlier_folder_holding_only_finders_files_is_passed_over(self):
+        newer = self.top / "Michael-Froehlke-not" / "x"  # (any path: earlier_folders is what decides)
+        newer.mkdir(parents=True)
+        (newer / ".DS_Store").write_bytes(b"\0")
+        with mock.patch.object(datafolder, "earlier_folders", return_value=[newer, self.old]):
+            self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual(self.marker()["from"], str(self.old))
+        self.assertTrue((self.new / "known_hosts").exists())
+
+    def skipped(self, settings, networks=None):
+        """The new folder as 2.0.0 to 2.1.0 left it after skipping the earlier one: marked done with
+        nothing brought, then started afresh (terms agreed to, settings and networks written)."""
+        self.new.mkdir(parents=True)
+        (self.new / ".DS_Store").write_bytes(b"\0")
+        datafolder._write(self.new / datafolder.MARKER, {"done": True, "from": None})
+        (self.new / "terms.json").write_text('{"accepted": ["this version"]}')
+        (self.new / "settings.json").write_text(json.dumps(settings))
+        (self.new / "networks.txt").write_bytes(networks or datafolder.DEFAULT_NETWORKS.read_bytes())
+        (self.old / "terms.json").write_text('{"accepted": ["the earlier one"]}')
+        (self.old / "settings.json").write_text(json.dumps({"hidden": {"aa:bb:cc:dd:ee:ff": "AP"},
+                                                            "language": "ja", "ssh_user": "ubnt"}))
+        (self.old / "networks.txt").write_text("10.9.0.0/24 # the earlier version's own\n")
+
+    def test_an_earlier_folder_skipped_by_an_earlier_version_is_brought_over_now(self):
+        self.skipped({"hidden": {"11:22:33:44:55:66": "x"}, "language": "system", "cred_checked": []})
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual((self.new / "known_hosts").read_text(), "host key")
+        self.assertTrue(filecmp.cmp(self.old / "config-backups" / "aa-bb-cc-dd-ee-ff" / "1.cfg",
+                                    self.new / "config-backups" / "aa-bb-cc-dd-ee-ff" / "1.cfg", shallow=False))
+        self.assertEqual(json.loads((self.new / "settings.json").read_text()),
+                         {"hidden": {"11:22:33:44:55:66": "x"}, "language": "system", "cred_checked": [],
+                          "ssh_user": "ubnt"})  # the missing ones added, those set since kept
+        self.assertEqual((self.new / "networks.txt").read_text(), "10.9.0.0/24 # the earlier version's own\n")
+        self.assertEqual((self.new / "terms.json").read_text(), '{"accepted": ["this version"]}')
+        self.assertEqual(self.marker(), {**self.marker(), "done": True, "from": str(self.old), "recovered": True})
+        self.assertEqual(sorted(p.name for p in self.new.glob(".*.part")), [])
+        (self.old / "notes.txt").write_text("added to the earlier folder since")  # once only
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertFalse((self.new / "notes.txt").exists())
+        self.assertIsNone(datafolder.in_use)
+
+    def test_a_skipped_earlier_folder_never_overwrites_what_is_saved_since(self):
+        self.skipped({"hidden": {"11:22:33:44:55:66": "saved since"}, "ssh_user": "admin"}, b"10.1.0.0/24\n")
+        (self.new / "known_hosts").write_text("a key saved since")
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual(json.loads((self.new / "settings.json").read_text()),
+                         {"hidden": {"11:22:33:44:55:66": "saved since"}, "ssh_user": "admin", "language": "ja"})
+        self.assertEqual((self.new / "networks.txt").read_text(), "10.1.0.0/24\n")
+        self.assertEqual((self.new / "known_hosts").read_text(), "a key saved since")
+        self.assertTrue((self.new / "config-backups" / "aa-bb-cc-dd-ee-ff" / "1.cfg").exists())
+
+    def test_logins_and_hidden_devices_emptied_since_stay_empty(self):
+        cleared = {"hidden": {}, "saved_logins": [], "device_logins": {}, "factory_logins": {}}
+        self.skipped({**cleared, "ssh_user": "", "cred_checked": []})
+        (self.old / "settings.json").write_text(json.dumps({
+            "hidden": {"aa:bb:cc:dd:ee:ff": "AP"}, "saved_logins": [{"id": "1", "label": "x", "user": "ubnt"}],
+            "device_logins": {"aa:bb:cc:dd:ee:ff": "ubnt"}, "factory_logins": {"aa:bb:cc:dd:ee:ff": ["ubnt"]},
+            "ssh_user": "ubnt", "cred_checked": ["aa:bb:cc:dd:ee:ff"]}))
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual(json.loads((self.new / "settings.json").read_text()),
+                         {**cleared, "ssh_user": "ubnt", "cred_checked": ["aa:bb:cc:dd:ee:ff"]})
+
+    def test_a_skipped_earlier_folder_that_cannot_be_brought_is_tried_again(self):
+        self.skipped({})
+        with mock.patch.object(datafolder, "_copy_checked", side_effect=OSError("disk full")):
+            self.assertEqual(datafolder.move_old_data(self.new), self.new)  # the new folder all the same
+        self.assertIsNone(datafolder.in_use)
+        self.assertEqual((self.marker()["done"], self.marker()["from"]), (True, None))
+        self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        self.assertEqual((self.new / "known_hosts").read_text(), "host key")
+        self.assertTrue(self.marker()["recovered"])
+
+    def test_a_first_install_is_not_written_again_each_time(self):
+        shutil.rmtree(self.top / "Nekobyte-Coding")
+        shutil.rmtree(self.top / "Unknown")
+        datafolder.move_old_data(self.new)
+        written = self.marker()["time"]
+        with mock.patch.object(datafolder, "_write") as write:
+            self.assertEqual(datafolder.move_old_data(self.new), self.new)
+        write.assert_not_called()
+        self.assertEqual(self.marker()["time"], written)
+
     def test_windows_folder(self):
         with mock.patch.object(datafolder.sys, "platform", "win32"), \
                 mock.patch.dict(datafolder.os.environ, {"LOCALAPPDATA": str(self.top)}):

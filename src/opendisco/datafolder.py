@@ -35,7 +35,16 @@ LEGACY_FOLDERS = {"com.michaelfroehlke.opendisco": ("*.opendisco", "*.ubnt-disco
                   "OpenDisco": ("UBNT Discovery Reloaded", "UBNT Discover"),
                   "opendisco": ("ubnt-discover", "ubnt_discover")}
 NOT_DATA = ("python",)  # the portable Linux version's Python environment, kept in the folder: not data
+# Finder's and Explorer's own files (and macOS's "._" AppleDouble files): a folder holding only
+# these isn't in use. Lower case: Windows' names (Thumbs.db, desktop.ini) vary in case.
+OS_METADATA = (".ds_store", ".localized", "thumbs.db", "ehthumbs.db", "desktop.ini")
 MARKER = ".moved.json"  # {"done": bool, "from": the earlier folder or None, "time": ...}
+RECOVERED = "recovered"  # in MARKER: a skipped earlier folder was brought over later (_recover)
+SETTINGS, NETWORKS = "settings.json", "networks.txt"  # the app's own (app.py)
+# settings.json's lists of logins and hidden devices: one that's empty may have been emptied
+# (savedlogins.KEY, app.py's "device_logins", "factory_logins", "hidden")
+CLEARABLE = ("saved_logins", "device_logins", "factory_logins", "hidden")
+DEFAULT_NETWORKS = Path(__file__).resolve().parent / "resources" / NETWORKS  # (core.DEFAULT_NETWORKS_FILE)
 STAGING = ".copying-"  # <data folder's name><this>...: a copy being made beside the data folder
 in_use = None  # the earlier folder, when move_old_data couldn't bring it over this time
 
@@ -61,8 +70,14 @@ def earlier_folders(new: Path) -> list[Path]:
     return [p for p in found if p != new and p.is_dir()]
 
 
+def _is_os_metadata(name: str) -> bool:
+    """A file the system leaves in any folder it shows (Finder, Explorer): not the app's data."""
+    return name.lower() in OS_METADATA or name.startswith("._")
+
+
 def _has_data(folder: Path) -> bool:
-    return folder.is_dir() and any(p.name not in (*NOT_DATA, MARKER) for p in folder.iterdir())
+    return folder.is_dir() and any(p.name not in (*NOT_DATA, MARKER) and not _is_os_metadata(p.name)
+                                   for p in folder.iterdir())
 
 
 def _files(folder: Path) -> dict[str, Path]:
@@ -214,6 +229,93 @@ def _bring(old: Path, new: Path) -> None:
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def _recover(new: Path, marker: Path) -> None:
+    """2.0.0 to 2.1.0 took a new folder holding only Finder's or Explorer's files (.DS_Store) as
+    in use, marked it done with nothing brought, and the app then started afresh in it. Brings
+    the earlier folder's data over now, adding to what's here and never replacing it:
+    - each file the new folder doesn't have, copied and checked byte for byte;
+    - settings.json: each setting it doesn't have (the ones saved since stay as they are);
+    - networks.txt, if the one here is still the bundled default.
+    Then the note says so, and this isn't done again. Nothing found: the note stands (a first
+    install). If it can't finish, the note stands too and the next opening tries again; the app
+    uses the new folder either way, as it has since."""
+    try:
+        old = next((p for p in earlier_folders(new) if _has_data(p)), None)
+        if old is None:
+            return
+        for rel, source in _files(old).items():
+            if _is_os_metadata(Path(rel).name):
+                continue
+            target = new / rel
+            if rel == SETTINGS:
+                _merge_settings(source, target)
+            elif target.exists() or target.is_symlink():
+                if rel == NETWORKS and _same(target, DEFAULT_NETWORKS) and not _same(source, target):
+                    _copy_checked(source, target)
+            else:
+                _copy_checked(source, target)
+        _write(marker, {"done": True, "from": str(old), RECOVERED: True})
+    except OSError:
+        pass
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
+def _copy_checked(source: Path, target: Path) -> None:
+    """source to target by way of a temporary file beside it, checked before it's renamed in."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
+    os.close(fd)
+    try:
+        shutil.copyfile(source, tmp_name)
+        if not filecmp.cmp(source, tmp_name, shallow=False):
+            raise OSError(f"copied wrong: {source}")
+        os.replace(tmp_name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _merge_settings(source: Path, target: Path) -> None:
+    """The earlier settings.json's settings that target doesn't have, added to it. One that's
+    there but empty ({}, [], "") counts as not there, except for CLEARABLE: lists someone may
+    have emptied on purpose, which must not come back."""
+    try:
+        earlier = json.loads(source.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return  # (damaged: nothing to bring)
+    if not target.exists():
+        _copy_checked(source, target)
+        return
+    try:
+        here = json.loads(target.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return  # the app keeps a damaged one aside itself: left to it
+    if not isinstance(earlier, dict) or not isinstance(here, dict):
+        return
+    added = {key: value for key, value in earlier.items()
+             if (key not in here or (here[key] in ({}, [], "", None) and key not in CLEARABLE))
+             and value not in ({}, [], "", None)}
+    if not added:
+        return
+    payload = json.dumps({**here, **added}, indent=1)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp_name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
 def move_old_data(new: Path) -> Path:
     """Brings an earlier folder's data into new the first time (see the module's notes) and
     returns the folder to use this time: new, or the earlier folder if bringing it over didn't
@@ -225,6 +327,9 @@ def move_old_data(new: Path) -> Path:
         new.mkdir(parents=True, exist_ok=True)
         with _move_lock(new):
             state = _read(marker)
+            if state.get("done") and state.get("from") is None and not state.get(RECOVERED):
+                _recover(new, marker)
+                return new
             if state.get("done"):
                 return new
             old = Path(state["from"]) if state.get("from") else None

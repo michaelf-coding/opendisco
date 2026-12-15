@@ -6,6 +6,21 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## Unreleased
+
+- **Data folder**: a new data folder holding only Finder's or Explorer's own files (a
+  `.DS_Store`, `Thumbs.db` or `desktop.ini`) no longer counts as in use, so the earlier
+  version's settings, backups and logins are brought over. For data that 2.0.0 to 2.1.0 skipped
+  this way, the next start adds the earlier folder's data to what's there, once, and never
+  replaces anything: each file the new folder doesn't have, each setting it doesn't have (or
+  has empty, apart from logins and hidden devices, which may have been cleared), and the networks list if it's still the default. The earlier folder stays as it
+  was.
+- **Settings**: when `settings.json` can't be written (no permission, a full disk), Save keeps
+  the Settings window open with what you picked and says why. The settings stay as they were,
+  instead of looking saved until the next start. A `settings.json` edited by hand with a
+  `"language"` that isn't a language code (a list, say) no longer stops OpenDisco from opening:
+  it uses the system's language, and other settings are kept.
+
 ## 2.1.0 (2026-12-14)
 
 - **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
