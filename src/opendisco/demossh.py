@@ -1504,7 +1504,8 @@ def _nc(shell, argv, stdin, out, err):
 
 
 def _sleep(shell, argv, stdin, out, err):
-    time.sleep(min(10.0, float(argv[1]) if len(argv) > 1 else 0))
+    seconds = float(argv[1]) if len(argv) > 1 else 0
+    time.sleep(seconds if seconds <= 10 else max(10.0, seconds / 10))  # (minutes cut short, as in DELAYS)
     return 0
 
 

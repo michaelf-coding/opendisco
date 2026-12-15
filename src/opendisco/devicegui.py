@@ -27,7 +27,7 @@ from toga.sources import AccessorColumn
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
-from opendisco import core, credstore, devicetools, i18n, linkhealth, terminal, terms
+from opendisco import core, credstore, devicetools, i18n, linkhealth, sshcommon, terminal, terms
 from opendisco.devicetools import sshrun  # the system's ssh and scp, or without them the app's own (phonessh)
 from opendisco.i18n import N_, _, tr
 
@@ -464,6 +464,11 @@ async def routed_ssh(app, d):
     if not login.via:
         title = tr("{ip}  SSH {user}@port {port}  {name}", ip=d.ip, user=login.user, port=login.port,
                    name=d.name or d.model or "").rstrip()
+    try:  # the app's limits on rejected logins hold for SSH sessions too
+        sshcommon.check_login_allowed(login)
+    except sshrun.SSHError as e:
+        app.status.text = str(e)
+        return
     if devicetools.OWN_SSH:  # (it goes through the last hop's own client by itself where it must)
         app._show_terminal(app.term.open_own(d.key, "ssh", title, login))
         return
@@ -471,7 +476,7 @@ async def routed_ssh(app, d):
         argv = sshrun.ssh_command(sshrun.last_hop(login), sshrun.nested_command(login, None), "-tt")
     else:
         argv = sshrun.ssh_command(login, None)
-    app._show_terminal(app.term.open(d.key, "ssh", title, argv, login.passwords))
+    app._show_terminal(app.term.open(d.key, "ssh", title, argv, login.passwords, login))
 
 
 async def routed_ping(app, d):

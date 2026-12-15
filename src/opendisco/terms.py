@@ -49,8 +49,9 @@ RISKS = {
                    "need someone on site."),
     "save": N_("A wrong config takes effect at the next reboot and can cut the device off; getting it back may need "
                "someone on site."),
-    "apply": N_("A wrong config takes effect now and can cut the device off; getting it back may need someone on "
-                "site."),
+    "apply": N_("A wrong config takes effect now and can cut the device off. If the app can't reach it again, it "
+                "goes back by itself to the config it ran before and restarts after 10 minutes; if that fails too, "
+                "getting it back may need someone on site."),
     "upload": N_("Check every line before saving or applying: the file replaces the device's whole config, its radio "
                  "settings, address and logins included."),
     "login": N_("If the new login is lost, the device can only be reached again after a reset, which may need "

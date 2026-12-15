@@ -112,6 +112,7 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
 
 | Version | What's new | Released for | Known issues (fixed in) |
 |---|---|---|---|
+| 1.8.4 | Safeguards from 2.1.0: limits on rejected logins, public networks only when listed as yours, an activity log, Apply that undoes itself when the device can't be reached, and updated Terms of Use | macOS, Windows, Linux, Android |  |
 | 1.8.3 | The same app as 1.8.2, built with the new release process (Linux and Android in CI) | macOS, Windows, Linux, Android |  |
 | 1.8.2 | The Windows installer and uninstaller really close a running OpenDisco (1.8.1's check never found it), and uninstalling no longer leaves files behind. Includes everything in 1.8.1, which was tagged but never released | macOS, Windows, Linux, Android |  |
 | 1.8.1 | Updates check both the Git Box and GitHub and install the newest signed release (GitHub never gets the update key). The Windows installer and uninstaller close a running OpenDisco first instead of failing with "Error opening file for writing", and the installer builds on Windows again. Release workflow fixes (CHANGELOG.md) | macOS, Windows, Linux, Android |  |
@@ -155,9 +156,9 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
 
 ## The app
 
-- **Mac:** open `OpenDisco-1.8.3-macos-universal.dmg` (Apple silicon and Intel Macs) and drag
+- **Mac:** open `OpenDisco-1.8.4-macos-universal.dmg` (Apple silicon and Intel Macs) and drag
   the app to Applications.
-- **Windows:** run `OpenDisco-1.8.3-windows-x64-setup.exe` (64-bit; Windows on ARM runs it
+- **Windows:** run `OpenDisco-1.8.4-windows-x64-setup.exe` (64-bit; Windows on ARM runs it
   too). It installs for the current user without administrator rights, with Start menu and
   desktop shortcuts and an uninstaller in Apps.
   - **SmartScreen:** the installer isn't code-signed, so the first time Windows shows
@@ -169,16 +170,16 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
     (`%LOCALAPPDATA%\Programs\OpenDisco`), for example `opendisco.cmd --quick`.
 - **Linux:**
   - **Ubuntu 24.04 LTS, Linux Mint 22, Pop!_OS 24.04:**
-    `sudo apt install ./OpenDisco-1.8.3-ubuntu-24.04-amd64.deb`
-  - **Fedora 44:** `sudo dnf install ./OpenDisco-1.8.3-fedora-44-x86_64.rpm`
+    `sudo apt install ./OpenDisco-1.8.4-ubuntu-24.04-amd64.deb`
+  - **Fedora 44:** `sudo dnf install ./OpenDisco-1.8.4-fedora-44-x86_64.rpm`
   - **Any other distribution** (Debian 13, Arch, newer Ubuntu or Fedora...):
-    - **The AppImage** (x86-64, from 1.6.2): `OpenDisco-1.8.3-linux-x86_64.AppImage`. Make it
+    - **The AppImage** (x86-64, from 1.6.2): `OpenDisco-1.8.4-linux-x86_64.AppImage`. Make it
       executable (`chmod +x`) and run it. It brings its own Python and Toga and uses the
       system's GTK 3 and WebKitGTK 4.1, which most desktops have; if they're missing, it says
       what to install. Given options, it's the command-line tool. It runs on Ubuntu 24.04,
       Debian 13, Fedora 40, Linux Mint 22 and later. Where the system has no `ssh` and `scp`,
       Open SSH… and the device tools use the app's own SSH client (asyncssh, which it brings).
-    - **The portable** `OpenDisco-1.8.3-linux.tar.gz`: extract it and run `./opendisco`; its
+    - **The portable** `OpenDisco-1.8.4-linux.tar.gz`: extract it and run `./opendisco`; its
       `README-LINUX.md` lists the packages to install first. The environment it sets up has the
       app's own SSH client too, for a system without `ssh` and `scp`.
 
@@ -186,7 +187,7 @@ Installers are on the [Releases](https://github.com/Nekobyte-Coding/opendisco/re
   release, and pull in GTK, WebKitGTK, tcpdump, ip, iw and the ssh client. The app is in the
   desktop's app menu, and `opendisco` in a terminal runs it (with options, it's the
   command-line tool).
-- **Android:** `OpenDisco-1.8.3-android.apk`: sideload it with "Install unknown apps"
+- **Android:** `OpenDisco-1.8.4-android.apk`: sideload it with "Install unknown apps"
   allowed, on a phone or a tablet. It installs over 1.4.1 and later, keeping its data. See
   [On phones and tablets](#on-phones-and-tablets). From 1.4.1 the app is signed with
   OpenDisco's own release key, so later versions install over it. 1.4.0 was
@@ -1272,6 +1273,32 @@ A real UniFi Express on the test network also showed these:
 
 Any field the tool doesn't recognise shows up under "Unknown TLVs" in `-v`. `--raw` captures
 a packet for decoding.
+
+## Intended use and safeguards
+
+OpenDisco is for technicians working on network equipment they administer: finding it,
+diagnosing it, updating it and securing it. These limits are part of the app, not settings, and
+apply to the app and the command line alike:
+
+- **Rejected logins.** After a device rejects 3 logins in 15 minutes, OpenDisco doesn't try
+  another login on it until the 15 minutes have passed, and after 10 rejected logins across all
+  devices in 15 minutes it doesn't try any. It says how long to wait. The counts are kept in
+  `login-limits.json` in the app's data folder (devices hashed, no addresses), so restarting the
+  app or running the command line again doesn't reset them. A login that works clears its
+  device's count. Terminal sessions count too.
+- **Public networks** are scanned, swept or given a temporary address only when the networks
+  file (Settings > Networks) lists them as yours. Private, shared and link-local networks need
+  no listing.
+- **Changes to a device** (config, login, firmware, reboot) need that device's admin login and a
+  confirmation, one device at a time. The config before a change is kept as a backup. Before a
+  config is applied, the device keeps a copy of the config it runs and a 10-minute timer: if
+  OpenDisco can't reach it again after the change, the device puts that config back and
+  restarts. A new EdgeOS password gets the same timer, stopped only once the new password
+  works.
+- **The activity log** (`activity.log` in the data folder) records rejected and refused logins,
+  working logins and every change made to a device, without passwords.
+- **The Terms of Use** (section 7) prohibit removing or bypassing these safeguards to use
+  OpenDisco on networks or equipment you aren't authorized to manage.
 
 ## Limitations
 
