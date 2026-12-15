@@ -196,6 +196,7 @@ def _strip_sentinel(text: str, sentinel: str) -> str:
     return re.sub(rf"(?m)^[^\n]*{re.escape(sentinel)}\r?\n?", "", text, count=1)
 
 
+@sshcommon.guarded
 def run(login: Login, command: str, timeout: float = 60, stop: threading.Event | None = None,
         connect_timeout: float | None = None) -> Result:
     """Run a command on the device. Raises SSHError when ssh couldn't connect or log in;
@@ -250,6 +251,7 @@ def _run_nested(login: Login, command: str, timeout: float, stop, connect_timeou
     return Result(code, out, text)
 
 
+@sshcommon.guarded
 def check_login(login: Login, stop: threading.Event | None = None) -> None:
     """Log in and out again: raises SSHError if that doesn't work."""
     result = run(login, "true", timeout=40, stop=stop)
@@ -269,6 +271,7 @@ def download(login: Login, path: str, local: Path, stop: threading.Event | None 
     _copy(login, scp_command(login, remote(login, path), str(local)), None, stop, 120)
 
 
+@sshcommon.guarded
 def _copy(login: Login, argv: list, progress, stop, idle: float) -> None:
     def seen(data: bytes) -> None:
         if progress:

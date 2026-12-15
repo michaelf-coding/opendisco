@@ -11,6 +11,7 @@ This summary is a plain-English overview only. It does not replace the full Term
 - Its device tools have been tested only on simulated devices, not yet on real equipment.
 - michaelf-coding, Michael Froehlke and the project's contributors are not responsible for any bricked or damaged equipment, outage, lost revenue, tower climb or other loss, to the fullest extent the law allows, and the User agrees not to hold them liable for it.
 - The User will use OpenDisco lawfully, never maliciously, and only on networks and devices the User owns or is expressly authorized to scan and administer.
+- OpenDisco limits rejected logins and keeps a local activity log of the logins it tries and the changes it makes. The User will not remove, disable or get around its safeguards to use it on anything the User is not authorized to manage.
 - If anyone makes a claim against those people because of the User's use of OpenDisco, the User covers it.
 - Anyone who does not agree must not use OpenDisco.
 
@@ -125,6 +126,7 @@ The User represents, warrants and agrees that the User:
 - will not use OpenDisco to commit, help or encourage any crime, fraud, harassment or surveillance of others, or any infringement of anyone's rights;
 - will comply with every law and regulation that applies to the User's use of OpenDisco, including computer-misuse laws (such as the United States Computer Fraud and Abuse Act, California Penal Code section 502 and the United Kingdom Computer Misuse Act 1990), telecommunications and interception laws, radio-spectrum rules, and privacy and data-protection laws;
 - is not located in, ordinarily resident in or a national of a country or region subject to comprehensive United States, European Union or United Kingdom sanctions, is not named on any government list of prohibited or restricted parties, and will not use, export or provide OpenDisco in breach of export-control or sanctions laws;
+- will not remove, disable, alter or get around OpenDisco's safeguards (such as its limits on rejected logins, its activity log, the networks its checks are limited to, and its confirmation prompts), in OpenDisco or in a copy built from its source code, in order to use it on networks or equipment the User is not authorized to manage, or to do anything else this section prohibits;
 - will comply with the acceptable-use policies and other terms of any network operator, service provider, employer or client that apply to the User's activity.
 
 Each of these promises is made to every Protected Party. The Protected Parties do not monitor or control how OpenDisco is used and are not responsible for any use of it.

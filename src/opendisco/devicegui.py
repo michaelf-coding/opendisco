@@ -183,8 +183,9 @@ class _RecheckOpts:
         self.cred_attempts = {m: dict(r) for m, r in getattr(app, "_cred_attempts", {}).items()}
 
 
-async def recheck_credentials(app, devices, via_map: dict | None = None):
+async def recheck_credentials(app, devices, via_map: dict | None = None, hand_picked: bool = False):
     """Recheck the default/saved login on the given already-scanned devices, off a full rescan.
+    hand_picked: one device the user picked (its own menu), the only kind a saved login goes to.
 
     Runs the credential probe on just these devices (bypassing the once-per-device memory, so a
     changed password is noticed), then re-diagnoses so FACTORY-LOGIN warnings appear or clear."""
@@ -205,6 +206,7 @@ async def recheck_credentials(app, devices, via_map: dict | None = None):
         app.status.text = _("No device to recheck.")
         return
     opts = _RecheckOpts(app)
+    opts.hand_picked = hand_picked and len(targets) == 1
     checked_copy = set(getattr(app, "_cred_checked", set()))
     saved_creds: list[tuple[str, str, int]] = []
     app.finding = True
@@ -265,7 +267,7 @@ async def recheck_flow(app, d):
             return
         if asked:
             via_map = {d.key: asked}
-    await recheck_credentials(app, [d], via_map=via_map)
+    await recheck_credentials(app, [d], via_map=via_map, hand_picked=True)
 
 
 async def recheck_all(app):
@@ -1019,7 +1021,7 @@ async def routed_ssh(app, d):
         argv = sshrun.ssh_command(sshrun.last_hop(login), sshrun.nested_command(login, None), "-tt")
     else:
         argv = sshrun.ssh_command(login, None)
-    app._show_terminal(app.term.open(d.key, "ssh", title, argv, login.passwords))
+    app._show_terminal(app.term.open(d.key, "ssh", title, argv, login.passwords, login))
 
 
 async def routed_ping(app, d):

@@ -7,6 +7,8 @@ temporary addresses when run as administrator. The iOS app doesn't update itself
 installs from the App Store, TestFlight or Xcode only) and runs SSH device tools via phonessh.
 """
 import asyncio
+import contextlib
+import io
 import json
 import math
 import os
@@ -2111,10 +2113,14 @@ class OpenDiscoApp(toga.App):
         try:
             if self.caps["platform"] == "windows" and not await self._windows_ready():
                 return
+            said = io.StringIO()
             try:
-                opts = core.parse_args(self._args())
+                with contextlib.redirect_stderr(said):  # (argparse prints why, then exits with code 2)
+                    opts = core.parse_args(self._args())
             except SystemExit as e:
-                await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
+                reason = said.getvalue().strip().rsplit("\n", 1)[-1]
+                reason = reason.split(": error: ", 1)[-1] if ": error: " in reason else reason
+                await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), reason or str(e.code)))
                 return
             # The demo ends first (nothing after parse_args can call the scan off): while it's open,
             # known_hosts, the checked set and the saved logins are its own, not the real ones.
@@ -2975,7 +2981,8 @@ class OpenDiscoApp(toga.App):
             terminal.open_console_window(argv)
             self.status.text = tr("SSH to {ip} opened in its own window.", ip=d.ip)
             return
-        self._show_terminal(self.term.open(d.key, "ssh", title, argv, password))
+        limits = devicetools.sshrun.Login(d.ip, port, user, password, alias, self.known_hosts)
+        self._show_terminal(self.term.open(d.key, "ssh", title, argv, password, limits))
 
     def _ssh_login_failed(self, session):
         """A Terminal session's login stopped working (ssh asked for the password again): it's
@@ -4402,6 +4409,18 @@ class OpenDiscoApp(toga.App):
                 wrong = self._networks_problem()
                 if wrong:
                     found.append((settingsview.NETWORKS, networks_said, wrong))
+            if not found:  # a public subnet is swept only once the networks file lists it as yours
+                try:
+                    listed = (self.networks.value if self.networks is not None
+                              else self.networks_path.read_text(encoding="utf-8"))
+                except OSError:
+                    listed = ""
+                public = records.undeclared_public(records.parse_sweep_list(sweep.value)[0], listed)
+                if public:
+                    found.append((settingsview.SCANNING, sweep_said, tr(
+                        "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private "
+                        "(10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.",
+                        subnets=", ".join(public[:3]))))
             return found
 
         def apply() -> bool:

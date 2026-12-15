@@ -538,11 +538,6 @@ class Demo:
             return service, ""
         return None, ""
 
-    @staticmethod
-    def _demo_http_probe(*args, **kwargs):
-        """Simulated HTTP/HTTPS probe for credprobe in Demo Mode (never sends live traffic)."""
-        return None
-
     def _start(self) -> None:
         app, mobile = self.app, self.app.caps["mobile"]
         known = logins()
@@ -584,7 +579,6 @@ class Demo:
         self._set(credprobe, "credstore", demo_creds)
         self._set(credprobe, "PROBE_KNOWN_HOSTS", self.folder / "known_hosts")
         self._set(credprobe, "_tcp_probe_port", self._demo_tcp_probe)
-        self._set(credprobe, "_probe_http_login", self._demo_http_probe)
         if mobile:
             from opendisco import phone, phonetools
             phone.phonessh = phonetools.phonessh = demossh

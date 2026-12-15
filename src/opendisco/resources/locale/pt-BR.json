@@ -1381,7 +1381,6 @@
  "Quit": "Sair",
  "If the update fails or is interrupted, the device can stop working, and getting it back may need someone on site.": "Se a atualização falhar ou for interrompida, o dispositivo pode parar de funcionar, e recuperá-lo pode exigir alguém no local.",
  "A wrong config takes effect at the next reboot and can cut the device off; getting it back may need someone on site.": "Uma configuração errada entra em vigor na próxima reinicialização e pode isolar o dispositivo; recuperá-lo pode exigir alguém no local.",
- "A wrong config takes effect now and can cut the device off; getting it back may need someone on site.": "Uma configuração errada entra em vigor agora e pode isolar o dispositivo; recuperá-lo pode exigir alguém no local.",
  "Check every line before saving or applying: the file replaces the device's whole config, its radio settings, address and logins included.": "Verificar cada linha antes de salvar ou aplicar: o arquivo substitui toda a configuração do dispositivo, incluindo as definições de rádio, o endereço e os logins.",
  "If the new login is lost, the device can only be reached again after a reset, which may need someone on site.": "Se o novo login for perdido, o dispositivo só poderá ser alcançado novamente após uma redefinição, o que pode exigir alguém no local.",
  "The device can fail to come back after restarting, and getting it back may need someone on site.": "O dispositivo pode não voltar após reiniciar, e recuperá-lo pode exigir alguém no local.",
@@ -1589,7 +1588,6 @@
  "OpenDisco Full Export": "Exportação completa do OpenDisco",
  "Everything from this scan: every device, its packets (pcapng for Wireshark), reports, logs, notes, backups and firmware": "Tudo deste escaneamento: cada dispositivo, seus pacotes (pcapng para o Wireshark), relatórios, logs, notas, backups e firmware",
  "Everything from this scan, packets, backups and firmware too: .zip": "Tudo deste escaneamento, inclusive pacotes, backups e firmware: .zip",
- "It holds the config backups, with password hashes and Wi-Fi keys: keep it private.": "Contém os backups da configuração, com hashes de senhas e chaves Wi-Fi: mantenha-o em sigilo.",
  "With the downloaded firmware": "Com o firmware baixado",
  "uploaded": "enviada",
  "backups {backups}, firmware {firmware}": "backups {backups}, firmware {firmware}",
@@ -1717,5 +1715,15 @@
  "Login failed.": "Falha no login.",
  "Login failed: the device didn't take the password.": "Falha no login: o dispositivo não aceitou a senha.",
  "empty: use an SSH key": "vazia: usar uma chave SSH",
- "Login failed: {reason}": "Falha no login: {reason}"
+ "Login failed: {reason}": "Falha no login: {reason}",
+ "{minutes} minute(s)": "{minutes} minuto(s)",
+ "{device} rejected {count} logins in the last {window}. To protect it, the app won't try another login on it for {wait}.": "{device} recusou {count} logins nos últimos {window}. Para protegê-lo, o app não tentará outro login nele por {wait}.",
+ "Devices rejected {count} logins in the last {window}. To protect them, the app won't try another login for {wait}.": "Os dispositivos recusaram {count} logins nos últimos {window}. Para protegê-los, o app não tentará outro login por {wait}.",
+ "{subnets}: a public subnet is swept only once Networks lists it as one of yours. Private (10.x, 172.16-31.x, 192.168.x) and shared (100.64-127.x) subnets need no listing.": "{subnets}: uma sub-rede pública só é varrida quando Redes a lista como uma das suas. Sub-redes privadas (10.x, 172.16-31.x, 192.168.x) e compartilhadas (100.64-127.x) não precisam ser listadas.",
+ "Its config backups leave out passwords, password hashes and Wi-Fi keys (Config backups saves them whole). It still maps the network: keep it private.": "Os backups de configuração nele omitem senhas, hashes de senhas e chaves Wi-Fi (Backups de configuração os salva completos). Ainda assim ele descreve a rede: mantenha-o privado.",
+ "Activity log: the logins the app tried and the changes it made": "Registro de atividade: os logins que o app tentou e as alterações que fez",
+ "If the app can't reach the device again, it goes back by itself to the config it ran before and restarts, {minutes} minutes after the change.": "Se o app não conseguir alcançar o dispositivo novamente, ele volta sozinho à configuração que usava antes e reinicia, {minutes} minutos após a alteração.",
+ "The app couldn't reach it again to keep the change, so it goes back by itself to the config it ran before and restarts, {minutes} minutes after the change.": "O app não conseguiu alcançá-lo novamente para manter a alteração; por isso ele volta sozinho à configuração que usava antes e reinicia, {minutes} minutos após a alteração.",
+ "A wrong config takes effect now and can cut the device off. If the app can't reach it again, it goes back by itself to the config it ran before and restarts after 10 minutes; if that fails too, getting it back may need someone on site.": "Uma configuração errada entra em vigor agora e pode deixar o dispositivo inacessível. Se o app não conseguir alcançá-lo novamente, ele volta sozinho à configuração que usava antes e reinicia após 10 minutos; se isso também falhar, recuperá-lo pode exigir alguém no local.",
+ "It isn't set to go back automatically: the device couldn't keep a copy of its config, or couldn't restart on its own.": "Ele não está configurado para voltar automaticamente: o dispositivo não conseguiu guardar uma cópia da configuração ou não consegue reiniciar sozinho."
 }
