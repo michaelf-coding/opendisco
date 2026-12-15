@@ -1385,7 +1385,6 @@
  "Quit": "終了",
  "If the update fails or is interrupted, the device can stop working, and getting it back may need someone on site.": "更新が失敗または中断した場合、デバイスが動作しなくなることがあり、復旧には現地での作業が必要になる場合があります。",
  "A wrong config takes effect at the next reboot and can cut the device off; getting it back may need someone on site.": "誤ったコンフィグは次回の再起動時に有効になり、デバイスとの接続が断たれることがあります。復旧には現地での作業が必要になる場合があります。",
- "A wrong config takes effect now and can cut the device off; getting it back may need someone on site.": "誤ったコンフィグはただちに有効になり、デバイスとの接続が断たれることがあります。復旧には現地での作業が必要になる場合があります。",
  "Check every line before saving or applying: the file replaces the device's whole config, its radio settings, address and logins included.": "保存または適用する前に、すべての行を確認してください：このファイルは、無線設定、アドレス、ログイン情報を含め、デバイスのコンフィグ全体を置き換えます。",
  "If the new login is lost, the device can only be reached again after a reset, which may need someone on site.": "新しいログイン情報を紛失した場合、デバイスにはリセット後にしか再び到達できず、リセットには現地での作業が必要になる場合があります。",
  "The device can fail to come back after restarting, and getting it back may need someone on site.": "再起動後にデバイスが復帰しないことがあり、復旧には現地での作業が必要になる場合があります。",

@@ -101,6 +101,87 @@ class ApplyRevert(unittest.TestCase):
                     change()
                 self.assertEqual(cleared.call_count, n)
 
+    def test_a_failure_after_arming_keeps_the_revert_and_says_so(self):
+        text = devicetools._fetch(self.login, devicetools.AIROS_RUNNING)
+        failure = devicetools.sshrun.SSHError("The device didn't accept the username and password.", "auth")
+        with mock.patch.object(devicetools, "_run_staged", side_effect=failure):
+            with self.assertRaises(devicetools.sshrun.SSHError) as caught:
+                devicetools.write_config(self.login, text + "snmp.location=Site A\n", True)
+        self.assertEqual(caught.exception.kind, "auth")
+        self.assertIn("goes back by itself", str(caught.exception))
+        self.assertTrue(self.leftovers(), "the timer stays armed: the app can't tell what the device runs")
+        devicetools.clear_reverts(self.login)
+
+    def test_a_marker_left_in_place_is_not_taken_as_stopped(self):
+        command, files = devicetools.revert_command("airos", "test06", after=600)
+        self.assertIn("opendisco-armed", demossh.run(self.login, command).out)
+        real_run = demossh.run
+
+        def keep_marker(login, cmd, *args, **kwargs):  # (an rm that can't remove it: another login's file)
+            return real_run(login, cmd.replace(f"rm -f {' '.join(files)};", "true;"), *args, **kwargs)
+
+        with mock.patch.object(demossh, "run", side_effect=keep_marker):
+            self.assertFalse(devicetools._disarm_revert([self.login], files))
+        self.assertTrue(devicetools._disarm_revert([self.login], files))
+        self.assertEqual(self.leftovers(), [])
+
+
+class EdgeLoginRevert(unittest.TestCase):
+    """Changing an EdgeRouter's password: a revert armed as Apply's, stopped once the new one works."""
+
+    def setUp(self):
+        self.saved = demossh.NETWORK
+        self.net = demo.network()
+        demossh.NETWORK = self.net
+        self.router = next(g for g in self.net.gears.values() if g.kind == "edgeos")
+        self.folder = Path(tempfile.mkdtemp())
+        known = demo.logins()[self.router.mac]
+        user, password = known["user"], known["password"]
+        self.login = demossh.Login(self.router.ip, 22, user, password,
+                                   f"ubnt-{self.router.mac.replace(':', '')}", self.folder / "known_hosts")
+        patcher = mock.patch.object(devicetools, "sshrun", demossh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        demossh.NETWORK = self.saved
+
+    def leftovers(self):
+        return [name for name in self.router.files if "opendisco-revert" in name]
+
+    def test_new_password_stops_the_revert_once_it_works(self):
+        text = devicetools._fetch(self.login, devicetools.EDGEOS_CONFIG)
+        new = demossh.Login(self.login.ip, 22, self.login.user, "New-Secret-2026!", self.login.alias,
+                            self.login.known_hosts)
+        steps = devicetools.edgeos_login(text, self.login.user, self.login.user, new.password)
+        armed = []
+        real_arm = devicetools._arm_revert
+
+        def arm(*args, **kwargs):
+            armed.append(real_arm(*args, **kwargs))
+            return armed[-1]
+
+        with mock.patch.object(devicetools, "_arm_revert", side_effect=arm):
+            said = devicetools.change_edgeos_login(self.login, new, steps)
+        self.assertEqual(len(armed), 1)
+        self.assertIsNotNone(armed[0], "armed: the router keeps its boot config and can restart itself")
+        self.assertNotIn("goes back by itself", said)
+        self.assertEqual(self.leftovers(), [])
+        demossh.check_login(new)
+
+    def test_a_new_password_that_does_not_work_goes_back_by_itself(self):
+        text = devicetools._fetch(self.login, devicetools.EDGEOS_CONFIG)
+        new = demossh.Login(self.login.ip, 22, self.login.user, "New-Secret-2026!", self.login.alias,
+                            self.login.known_hosts)
+        steps = devicetools.edgeos_login(text, self.login.user, self.login.user, new.password)
+        refused = demossh.SSHError("The device didn't accept the username and password.", "auth")
+        with mock.patch.object(demossh, "check_login", side_effect=refused):
+            with self.assertRaises(devicetools.ToolError) as caught:
+                devicetools.change_edgeos_login(self.login, new, steps)
+        self.assertIn("goes back by itself", str(caught.exception))
+        self.assertTrue(self.leftovers(), "the timer stays armed")
+        devicetools.clear_reverts(new)
+
 
 if __name__ == "__main__":
     unittest.main()

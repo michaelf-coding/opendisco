@@ -1293,7 +1293,8 @@ apply to the app and the command line alike:
   confirmation, one device at a time. The config before a change is kept as a backup. Before a
   config is applied, the device keeps a copy of the config it runs and a 10-minute timer: if
   OpenDisco can't reach it again after the change, the device puts that config back and
-  restarts.
+  restarts. A new EdgeOS password gets the same timer, stopped only once the new password
+  works.
 - **The activity log** (`activity.log` in the data folder) records rejected and refused logins,
   working logins and every change made to a device, without passwords.
 - **The Terms of Use** (section 7) prohibit removing or bypassing these safeguards to use

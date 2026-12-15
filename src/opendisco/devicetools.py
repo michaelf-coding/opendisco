@@ -971,13 +971,16 @@ def _arm_revert(login: sshrun.Login, kind: str, untouched: str, stop=None) -> tu
 
 
 def _disarm_revert(logins: list, files: tuple | None, stop=None) -> bool:
-    """Stop the revert with the first login that works; False when none reached the device."""
+    """Stop the revert with the first login that works; False when none reached the device, or
+    the timer's marker is still there afterwards (another login's file in /tmp, say)."""
     if not files:
         return True
+    mark = files[0]
     for login in logins:
         try:
-            sshrun.run(login, "rm -f " + " ".join(files), timeout=30, stop=stop)
-            return True
+            said = sshrun.run(login, f"rm -f {' '.join(files)}; test -e {mark} && echo opendisco-still-armed",
+                              timeout=30, stop=stop).out
+            return "opendisco-still-armed" not in said
         except sshrun.SSHError as e:
             if e.kind in ("key", "cancelled", "limited"):
                 return False
@@ -992,6 +995,24 @@ def _with_revert(e: LostConnection, logins: list, files: tuple | None, stop=None
         return e
     if files:
         return LostConnection(sentences(str(e), _(REVERT_NOTE).format(minutes=_revert_minutes())), e.outcome)
+    return e
+
+
+def _noting_revert(e: BaseException, files: tuple | None) -> BaseException:
+    """Any other failure once the revert is armed (a login the device no longer takes, a refused
+    command): the revert stays armed, as the app can't tell what the device runs now, and the
+    error says so. The same kind of error, so callers handle it as before."""
+    if not files:
+        return e
+    note = _(REVERT_NOTE).format(minutes=_revert_minutes())
+    if isinstance(e, sshrun.SSHError):
+        noted = sshrun.SSHError(sentences(str(e), note), e.kind)
+        noted.counted = getattr(e, "counted", False)  # (sshcommon.guarded counted it already)
+        return noted
+    if isinstance(e, LostConnection):
+        return LostConnection(sentences(str(e), note), e.outcome)
+    if type(e) is ToolError:
+        return ToolError(sentences(str(e), note))
     return e
 
 
@@ -1047,6 +1068,8 @@ def write_config(login: sshrun.Login, text: str, apply: bool, report=None, stop=
             STAGED_CONFIG, what, apply, logins, confirm_within, stop, say)
     except LostConnection as e:
         raise _with_revert(e, logins, revert, stop) from None
+    except (sshrun.SSHError, ToolError) as e:
+        raise _noting_revert(e, revert) from None
     # The login the device takes now first: the new one once a change of login is applied
     kept = _disarm_revert(logins[::-1] if new_login and not code else logins, revert, stop)
     if code:
@@ -1326,6 +1349,8 @@ def write_edgeos(login: sshrun.Login, text: str, apply: bool, report=None, stop=
                                                 confirm_within, stop, say, EDGEOS_CONFIG_LOG)
     except LostConnection as e:
         raise _with_revert(e, [login], revert, stop) from None
+    except (sshrun.SSHError, ToolError) as e:
+        raise _noting_revert(e, revert) from None
     kept = _disarm_revert([login], revert, stop)
     nothing = "opendisco: nothing to commit" in said
     said = "\n".join(l for l in said.split("\n") if not l.startswith("opendisco:")).strip()
@@ -2321,6 +2346,7 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
         raise ToolError(tools["why"])
     script = EDGEOS_LOGIN_SCRIPT
     dropped_any = False
+    revert, kept = None, True
     for n, commands in enumerate(steps):
         acting, logins = (login, [login, new]) if n == 0 else (new, [new])  # each login reads its own log
         both = tr("The new login works; {user} wasn't deleted, so both work now.", user=login.user)
@@ -2336,10 +2362,25 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
                 raise
             raise LostConnection(f"{untouched} ({e})", "not done") from None
         _stage(acting, [(edgeos_login_script(commands), script)], "changed", untouched, stop, private=True)
+        if n == 0:  # the new login is committed and saved here: a revert, as Apply has
+            revert = _arm_revert(acting, "edgeos", untouched, stop)
+        # Stopped by the login that armed it while it still works (another login can't remove its file
+        # from /tmp), else by the new one: the same EdgeOS user when only the password changes.
+        stoppers = [login] if len(steps) > 1 else [new, login]
         say(_("Committing and saving it…"))
-        code, said, sent, dropped = _run_staged(acting, f"sh {script}", script, "changed", True, logins,
-                                                confirm_within, stop, say, EDGEOS_CONFIG_LOG)
+        try:
+            code, said, sent, dropped = _run_staged(acting, f"sh {script}", script, "changed", True, logins,
+                                                    confirm_within, stop, say, EDGEOS_CONFIG_LOG)
+        except LostConnection as e:
+            raise _with_revert(e, stoppers, revert if n == 0 else None, stop) from None
+        except (sshrun.SSHError, ToolError) as e:
+            if n == 0:
+                raise _noting_revert(e, revert) from None
+            raise
         dropped_any = dropped_any or dropped or not sent
+        stopped = True
+        if code and n == 0:  # either login still taking it: nothing is locked out, so the timer can go
+            stopped = _disarm_revert([login, new], revert, stop)
         if code:
             failed = (_(EDGEOS_LOGIN_FAILURES[code]) if code in EDGEOS_LOGIN_FAILURES
                       else tr("It failed (exit code {code})", code=code))
@@ -2347,15 +2388,19 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
             if n:
                 raise ToolError(sentences(tr("Deleting {user} failed: {reason}", user=login.user, reason=told), both,
                                           tr("Delete {user} in EdgeOS's web UI or CLI.", user=login.user)))
-            raise ToolError(told)
+            raise _noting_revert(ToolError(told), None if stopped else revert)
         if n == 0:
             say(_("Logging in with the new login…"))
             try:
                 sshrun.check_login(new, stop=stop)
             except sshrun.SSHError as e:
-                kept = tr("{user} was kept, so both are set on it.", user=login.user) if len(steps) > 1 else ""
-                raise ToolError(sentences(tr("EdgeOS took the new login, but logging in with it failed ({error}).",
-                                             error=e), kept)) from None
+                also = tr("{user} was kept, so both are set on it.", user=login.user) if len(steps) > 1 else ""
+                # The earlier login kept (a new name): nothing is locked out, so the timer can go
+                stopped = bool(also) and _disarm_revert(stoppers, revert, stop)
+                raise _noting_revert(ToolError(sentences(tr("EdgeOS took the new login, but logging in with it "
+                                                            "failed ({error}).", error=e), also)),
+                                     None if stopped else revert) from None
+            kept = _disarm_revert(stoppers, revert, stop)
     if len(steps) > 1:
         done = tr("Committed and saved: {new} logs in (checked), and {old} is deleted.", new=new.user, old=login.user)
     else:
@@ -2372,6 +2417,8 @@ def change_edgeos_login(login: sshrun.Login, new: sshrun.Login, steps: list, rep
     if dropped_any:
         done = sentences(done, _("The connection dropped meanwhile: the device finished on its own, checked after "
                                  "reconnecting."))
+    if not kept:
+        done = sentences(done, _(REVERT_MISSED).format(minutes=_revert_minutes()))
     return done
 
 

@@ -6,6 +6,8 @@ Windows can't capture traffic, add addresses or tag VLANs. The iOS app doesn't u
 (Apple allows installs from the App Store, TestFlight or Xcode only) and has no SSH tools.
 """
 import asyncio
+import contextlib
+import io
 import json
 import math
 import os
@@ -1031,10 +1033,14 @@ class OpenDiscoApp(toga.App):
         try:
             if self.caps["platform"] == "windows" and not await self._windows_ready():
                 return
+            said = io.StringIO()
             try:
-                opts = core.parse_args(self._args())
+                with contextlib.redirect_stderr(said):  # (argparse prints why, then exits with code 2)
+                    opts = core.parse_args(self._args())
             except SystemExit as e:
-                await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
+                reason = said.getvalue().strip().rsplit("\n", 1)[-1]
+                reason = reason.split(": error: ", 1)[-1] if ": error: " in reason else reason
+                await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), reason or str(e.code)))
                 return
             if self.demo is not None:  # only now, when nothing can call the scan off: the demo's devices go
                 self.demo.end()
