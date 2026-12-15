@@ -229,14 +229,16 @@ def atomic_write_zip(path, fill_fn, *, compression: int = zipfile.ZIP_DEFLATED, 
 
 def no_password_autofill(widget):
     """A password box macOS leaves alone: without this, clicking into one opens the Passwords
-    app's AutoFill list over the box (the app's passwords are a device's, which that app doesn't
-    have). Apple's advice: a "new-password" content type with automatic completion off, which
-    also keeps the strong-password suggestion away. Elsewhere it changes nothing. Gives the widget."""
+    app's AutoFill pop-up over the box (the app's passwords are a device's, which that app doesn't
+    have), and it hides the dots being typed. A "one-time-code" content type with automatic
+    completion off keeps it away. Apple's advice, a "new-password" type, didn't: measured on
+    macOS 27, the pop-up still opened over the first password box of the Add saved login window
+    every time. Elsewhere it changes nothing. Gives the widget."""
     native = getattr(getattr(widget, "_impl", None), "native", None)
     if native is not None and hasattr(native, "setAutomaticTextCompletionEnabled_"):  # (AppKit's NSTextField)
         try:
             native.setAutomaticTextCompletionEnabled_(False)
-            native.setContentType_("new-password")
+            native.setContentType_("one-time-code")  # (NSTextContentTypeOneTimeCode)
         except Exception:  # (an older macOS without these)
             pass
     return widget

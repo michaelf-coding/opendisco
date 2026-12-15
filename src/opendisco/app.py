@@ -557,6 +557,7 @@ class OpenDiscoApp(toga.App):
         self._watch_tab_labels()
         self.loop.call_later(0.3, self._align_tab_labels)
         self.loop.call_later(0.3, self._fit_safe_area)
+        self.loop.call_later(0.3, self._fit_search)
         if terms.agreed(self.paths.data):
             self._opened()
         else:
@@ -576,6 +577,7 @@ class OpenDiscoApp(toga.App):
 
     def _on_resized(self):
         self._resize_handle = None
+        self._fit_search()
         self._align_tab_labels()
         self._size_columns()
         self._fit_safe_area()
@@ -1131,17 +1133,16 @@ class OpenDiscoApp(toga.App):
         page beside that column from top to bottom, and the status line."""
         row = Pack(direction=ROW, align_items="center", gap=8)
         self.start_button.style.font_weight = "bold"  # the button the window is for
-        # The search's count sits before it and is the bar's flexible gap, so the search box stays
-        # put as the count comes and goes. The count and the status line give way when the window
-        # is narrow (the count's numbers come first), so a long text can't push the window off
-        # the screen.
-        self.search_count.style.update(flex=1, text_align="right")
-        del self.search.style.flex
-        try:  # a narrower box in a window that opens narrow (a small screen), or the count has no room
+        # The search box takes the bar's spare room, up to its most width (_fit_search); its count
+        # sits before it, right-aligned, and takes the rest. The count and the status line give
+        # way when the window is narrow (the count's numbers come first), so a long text can't
+        # push the window off the screen.
+        self.search_count.style.update(flex=0, text_align="right")
+        self._at_least(self.search, mainview.SEARCH_WIDTHS[0])
+        try:  # narrower lists in a window that opens narrow (a small screen)
             wide = self.main_window.size.width >= 1340
         except Exception:
             wide = False
-        self.search.style.width = 220 if wide else 160
         self.mode.style.width = 175 if wide else 160
         self.port.style.width = 180 if wide else 165
         self.saved_login_selection.style.width = 180 if wide else 165
@@ -1218,6 +1219,8 @@ class OpenDiscoApp(toga.App):
 
         def shrinking():
             hint()
+            width = label.intrinsic.width  # what its words need, kept for _fit_search
+            label.natural_width = getattr(width, "value", width) or 0
             label.intrinsic.width = at_least(0)
 
         impl.rehint = shrinking
@@ -1231,6 +1234,35 @@ class OpenDiscoApp(toga.App):
                 impl.native.AutoEllipsis = True
         except Exception:
             pass  # cut at the label's edge, then
+
+    @staticmethod
+    def _at_least(widget, width):
+        """A widget that is never narrower than width but takes more where its row gives it
+        (flex), without its own size setting a larger least width for the window."""
+        impl = widget._impl
+        hint = impl.rehint
+
+        def least():
+            hint()
+            widget.intrinsic.width = at_least(width)
+
+        impl.rehint = least
+        widget.style.flex = 1
+
+    def _fit_search(self):
+        """Desktops: the search box as wide as the bar's spare room allows, up to its most width
+        (mainview.search_room), the count before it taking the rest. Asked again as the window
+        is resized and the count changes. The window's least width doesn't change with it."""
+        if self.caps["mobile"]:
+            return
+        try:
+            spare = self.search.layout.content_width + self.search_count.layout.content_width
+            need = getattr(self.search_count, "natural_width", 0) if self.search_count.text else 0
+        except Exception:
+            return  # not laid out yet
+        width, count_flex = mainview.search_room(spare, need)
+        if abs((self.search_count.style.flex or 0) - count_flex) > 0.005:
+            self.search_count.style.flex = count_flex
 
     def _start_screen(self):
         """In the list's place until the first scan: what the app is for, and three ways to begin,
@@ -2310,6 +2342,7 @@ class OpenDiscoApp(toga.App):
                 values["name"] = (self.dots[mainview.dot_level(d)], values["name"])
                 values["status"] = mainview.status_text(values["status"])
             rows.append((d.key, values))
+        shown_count = self.search_count.text
         if not ((self.search.value or "").strip() or self.filter != mainview.ALL):
             self.search_count.text = ""
         elif self.caps["mobile"]:
@@ -2317,6 +2350,8 @@ class OpenDiscoApp(toga.App):
         else:  # beside the search box in the bar, which is short of room: the picked filter's own count
             self.search_count.text = tr("{shown} of {count}", shown=counts.get(self.filter, len(rows)),
                                         count=len(listed))
+        if self.search_count.text != shown_count:
+            self.loop.call_later(0.05, self._fit_search)  # once the bar is laid out with the new count
         data = self.table.data
         selected = getattr(self.table.selection, "key", None)
         if [key for key, _ in rows] == [getattr(row, "key", None) for row in data]:

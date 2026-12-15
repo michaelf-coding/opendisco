@@ -60,13 +60,13 @@ class LoginFailsInTheWindowNotTheTerminal(unittest.TestCase):
 
 
 class NoPasswordsAutoFill(unittest.TestCase):
-    def test_macos_box_gets_new_password_type_and_no_completion(self):
+    def test_macos_box_gets_one_time_code_type_and_no_completion(self):
         calls = []
         native = SimpleNamespace(setAutomaticTextCompletionEnabled_=lambda v: calls.append(("complete", v)),
                                  setContentType_=lambda v: calls.append(("type", v)))
         box = SimpleNamespace(_impl=SimpleNamespace(native=native))
         self.assertIs(util.no_password_autofill(box), box)
-        self.assertEqual(calls, [("complete", False), ("type", "new-password")])
+        self.assertEqual(calls, [("complete", False), ("type", "one-time-code")])
 
     def test_elsewhere_nothing_changes(self):
         box = SimpleNamespace(_impl=SimpleNamespace(native=object()))

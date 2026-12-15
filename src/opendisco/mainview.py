@@ -81,6 +81,22 @@ def status_text(text: str) -> str:
     return text.removeprefix(f"{core.ALERT} ")
 
 
+SEARCH_WIDTHS = (160, 460)  # the desktop bar's search box: its least and most widths
+
+
+def search_room(spare: float, count_need: float, widths=SEARCH_WIDTHS) -> tuple:
+    """The desktop bar's search box takes the room the bar has left (spare: the search box's
+    width and its count's together), less what the count's words need, between its least and
+    most widths. Gives the search box's width and the count's flex beside its flex of 1 (the
+    count, right-aligned, takes what's left: none when it has no words and the box isn't at
+    its most)."""
+    least, most = widths
+    width = min(max(spare - max(count_need, 0), least), most)
+    if spare <= width:
+        return width, 0
+    return width, (spare - width) / width
+
+
 def list_floors(need, least, width, name=None, name_least=0.0, whole=(), other_least=0.0) -> tuple:
     """The least width each column keeps in a list too narrow for what its columns hold, so every
     row can still be read: the name's column name_least (a name's worth of letters), the columns
