@@ -540,3 +540,26 @@ class Widgets(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchRoomTest(unittest.TestCase):
+    """The desktop bar's search box takes the spare room up to its most width; the count gets the rest."""
+
+    def test_takes_spare_room_without_count(self):
+        self.assertEqual(mainview.search_room(300, 0), (300, 0))
+
+    def test_stops_at_most_width(self):
+        width, flex = mainview.search_room(1000, 0)
+        self.assertEqual(width, mainview.SEARCH_WIDTHS[1])
+        self.assertAlmostEqual(width * (1 + flex), 1000)  # the count takes the rest
+
+    def test_leaves_the_count_its_words(self):
+        width, flex = mainview.search_room(400, 60)
+        self.assertEqual(width, 340)
+        self.assertAlmostEqual(width * flex, 60)
+
+    def test_never_below_least_width(self):
+        width, flex = mainview.search_room(170, 60)
+        self.assertEqual(width, mainview.SEARCH_WIDTHS[0])
+        self.assertAlmostEqual(width * flex, 10)
+        self.assertEqual(mainview.search_room(100, 0), (mainview.SEARCH_WIDTHS[0], 0))
