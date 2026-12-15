@@ -114,7 +114,7 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
 
 | Version | What's new | Released for | Known issues (fixed in) |
 |---|---|---|---|
-| 2.1.0 | Tunnel mode: scan a remote site's network from one device there reached over SSH, and open HTTPS or SSH to any device behind it through that connection | macOS, Windows, Linux, Android |  |
+| 2.1.0 | Tunnel mode: scan a remote site's network from one device there reached over SSH, and open HTTPS or SSH to any device behind it through that connection. Safeguards: login limits, a factory-login check over SSH only, public networks only when listed, an activity log, a redacted Full Export and an automatic revert after Apply | macOS, Windows, Linux, Android |  |
 | 2.0.1 | A page for each device beside the list, the drawer under the list, tool windows in one layout and Settings in sections. The default-login check finds more factory logins and flags them as errors. Security fixes in SSH logins, the updater, firmware installs and exports, and many fixes on every platform | macOS, Windows, Linux, Android |  |
 | 2.0.0 | A new main window on a Mac, Windows and Linux: one bar, filters with counts, a status dot beside each name, the device beside the list and a drawer under both, light and dark. Product names instead of model codes, Saved logins, Full Export, an Ethernet column, and fixes | macOS, Windows, Linux, Android |  |
 | 1.8.3 | The same app as 1.8.2; only how the installers are built and checked changed | macOS, Windows, Linux, Android |  |
