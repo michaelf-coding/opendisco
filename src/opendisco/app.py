@@ -1240,13 +1240,13 @@ class OpenDiscoApp(toga.App):
         """A widget that is never narrower than width but takes more where its row gives it
         (flex), without its own size setting a larger least width for the window."""
         impl = widget._impl
-        hint = impl.rehint
+        hint = getattr(impl, "rehint", None)
+        if hint is not None:  # (a test backend may have none)
+            def least():
+                hint()
+                widget.intrinsic.width = at_least(width)
 
-        def least():
-            hint()
-            widget.intrinsic.width = at_least(width)
-
-        impl.rehint = least
+            impl.rehint = least
         widget.style.flex = 1
 
     def _fit_search(self):
