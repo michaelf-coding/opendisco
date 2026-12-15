@@ -545,14 +545,31 @@ def add_alias(login, ifaces, ip: str, label: str, name: str = "") -> Alias:
                f"echo ip $A; elif {_alias_free(iface, label)} && "
                f"ifconfig {iface}:{label} $A netmask 255.255.255.0 up 2>/dev/null; then "
                f"echo ifconfig $A; else echo failed; fi")
-    words = sshrun.run(login, command, timeout=40).out.split()
+    try:
+        words = sshrun.run(login, command, timeout=40).out.split()
+    except sshrun.SSHError as e:
+        if e.kind not in ("auth", "key", "limited", "algorithms"):  # (it may have got as far as adding one)
+            _remove_candidates(login, iface, label, candidates)
+        raise
     if len(words) >= 2 and words[0] in ("ip", "ifconfig") and words[1] in candidates:
         return Alias(iface, words[1], net, words[0], label)
     if words[:1] == ["none"]:
         raise TunnelError(tr("Couldn't add a temporary address on {name}: every address it tries in {net} "
                              "answers already.", name=name, net=str(net)))
+    _remove_candidates(login, iface, label, candidates)  # (an answer it can't read: one may be on it)
     raise TunnelError(tr("Couldn't add a temporary address on {name}: it refused (ip addr add, ifconfig).",
                          name=name))
+
+
+def _remove_candidates(login, iface: str, label: str, candidates) -> None:
+    """After add_alias couldn't tell what it did: take off any address it may have added (only the
+    candidates, which aren't the device's own, and the alias interface only while it holds one)."""
+    command = "; ".join([f"ip addr del {c}/24 dev {iface} 2>/dev/null" for c in candidates]
+                        + [_alias_down(iface, label, candidates), "true"])
+    try:
+        sshrun.run(login, command, timeout=30)
+    except sshrun.SSHError:
+        pass
 
 
 def remove_alias(login, alias: Alias) -> None:

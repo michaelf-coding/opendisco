@@ -7,6 +7,8 @@ temporary addresses when run as administrator. The iOS app doesn't update itself
 installs from the App Store, TestFlight or Xcode only) and runs SSH device tools via phonessh.
 """
 import asyncio
+import contextlib
+import io
 import json
 import math
 import os
@@ -2132,10 +2134,14 @@ class OpenDiscoApp(toga.App):
         try:
             if self.caps["platform"] == "windows" and not await self._windows_ready():
                 return
+            said = io.StringIO()
             try:
-                opts = core.parse_args(self._args())
+                with contextlib.redirect_stderr(said):  # (argparse prints why, then exits with code 2)
+                    opts = core.parse_args(self._args())
             except SystemExit as e:
-                await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), str(e.code)))
+                reason = said.getvalue().strip().rsplit("\n", 1)[-1]
+                reason = reason.split(": error: ", 1)[-1] if ": error: " in reason else reason
+                await self.main_window.dialog(toga.ErrorDialog(_("Can't start"), reason or str(e.code)))
                 return
             # A scan of this network: the last tunnel's logins are no longer used for what it lists
             self.tunnel_logins.clear()
