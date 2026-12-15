@@ -20,6 +20,49 @@ and known issues.
   instead of looking saved until the next start. A `settings.json` edited by hand with a
   `"language"` that isn't a language code (a list, say) no longer stops OpenDisco from opening:
   it uses the system's language, and other settings are kept.
+- **Login limits**: OpenDisco stops trying to log in to a device that rejected 3 logins in 15
+  minutes, and to any device after 10 rejected logins in 15 minutes, and says how long to wait.
+  The default-login check has a separate limit of 6 rejected logins per device a day, so it
+  can't lock you out of a device. The limits hold across restarts and the command line.
+- **Default-login check**: it now checks only devices at private addresses (10.x, 172.16-31.x,
+  192.168.x), shared addresses (100.64-127.x) and link-local addresses (169.254.x). Devices at
+  public addresses are never checked.
+- **Change login** (airMAX): while the new login is applied, OpenDisco checks progress with the
+  login that works, instead of sending the new password before the device takes it.
+- **Tunnel mode**: Connect to device adds a temporary address on the jump device only in a
+  private or shared network, never in the subnet of the jump device's default gateway, and
+  never on an alias interface the device already uses. Tunnel mode works only through a
+  Ubiquiti jump device. The command line's Tunnel password is typed at a terminal only; the
+  `OPENDISCO_TUNNEL_PASSWORD` environment variable is no longer read.
+- **Default-login check**: it sends one login per device, Ubiquiti's factory login, over SSH
+  only. The web-UI fallback and the other factory logins are removed. A saved login is tried
+  only on a device rechecked from its own menu, never across a scan or Recheck all.
+- **Public networks**: a scan, a sweep subnet or a temporary-address network at a public address
+  needs that network listed in the networks file (Settings > Networks) as one of yours. Private,
+  shared and link-local networks need no listing.
+- **Activity log**: OpenDisco keeps `activity.log` in its data folder: rejected logins, logins
+  refused by a limit, working logins (once per device every 10 minutes) and every change it
+  makes to a device (config, login, firmware, restart, Locate), never a password. The Full
+  Export includes it.
+- **Full Export**: config backups in it have their passwords, password hashes, Wi-Fi and RADIUS
+  keys and SNMP communities replaced by `REMOVED`. Export > Config backups still saves them
+  whole, for restoring.
+- **Apply**: before a config is applied, the device keeps a copy of the config it runs (airOS,
+  airFiber, LTU) or boots (EdgeOS) and a 10-minute timer. If OpenDisco can't reach the device
+  again after the change, the device puts that config back and restarts. If applying fails
+  another way after the timer is set (the device stops taking the login, for example), the
+  timer stays set and the message says so. OpenDisco confirms the timer is gone before it says
+  the change is kept.
+- **Change login** (EdgeOS): a new password gets the same 10-minute timer. If the new password
+  doesn't work, the router goes back to its earlier login and restarts.
+- **Tunnel mode**: if adding a temporary address on the jump device can't be confirmed (the
+  connection drops, or the answer can't be read), OpenDisco removes any address it may have
+  added.
+- **Scan**: when a scan can't start because of its settings (a public network the networks file
+  doesn't list, say), the message says why instead of showing an exit code.
+- **Terms of Use**: the authorized-use section adds that the app's safeguards are not to be
+  removed or bypassed to use it on equipment you aren't authorized to manage. Everyone accepts
+  the updated terms at the next start.
 
 ## 2.1.0 (2026-12-14)
 

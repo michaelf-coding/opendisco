@@ -218,6 +218,12 @@ class TunnelWindow:
         if not ok:
             self.said.text = devicegui._fill(said, 50)
             return None
+        try:  # only through Ubiquiti gear
+            state = await devicegui._work(tunnel.read_state, login)
+            tunnel.require_ubiquiti(state, host)
+        except (tunnel.TunnelError, sshrun.SSHError) as e:
+            self.said.text = devicegui._fill(str(e), 50)
+            return None
         app = self.app
         app.settings[devicegui.TUNNEL_KEY] = {"host": host, "port": port, "user": user,
                                               "factory": bool(self.factory_box.value)}
@@ -225,7 +231,7 @@ class TunnelWindow:
         app._save_settings()
         if self.login is not None and (self.login.ip, self.login.port, self.login.user) != (ip, port, user):
             await self._end_connections()  # another tunnel: the old one's connections end
-        self.login, self.ifaces = login, None
+        self.login, self.ifaces = login, state
         self.name = self.name if self.finder_key else ip
         self.said.text = said
         self.disconnect_button.enabled = True
@@ -337,7 +343,9 @@ class TunnelWindow:
         login = self.login
         name = self.name or login.ip
         if self.ifaces is None:
-            self.ifaces = await devicegui._work(tunnel.read_state, login)
+            state = await devicegui._work(tunnel.read_state, login)
+            tunnel.require_ubiquiti(state, name)
+            self.ifaces = state
         said = await devicegui._work(tunnel.probe, login, c.ip, c.port)
         if (said in ("silent", "down") and not tunnel.on_subnet(self.ifaces, c.ip)
                 and not tunnel.routed(self.ifaces, c.ip)):
@@ -404,7 +412,7 @@ class TunnelWindow:
         title = tr("{ip}  SSH {user}@ via {route}  {name}", ip=c.ip, user=target.user, route=login.ip,
                    name=c.name if c.name != c.ip else "").rstrip()
         argv = sshrun.ssh_command(target, None)
-        c.session = app.term.open(c.key, "ssh", title, argv, target.passwords)
+        c.session = app.term.open(c.key, "ssh", title, argv, target.passwords, target)
         c.state = "open"
         app._show_terminal(c.session)
 

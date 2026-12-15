@@ -1,7 +1,7 @@
 """The app's data folder, and bringing data over from where earlier versions kept it.
 
 Windows keeps an app's files in %LOCALAPPDATA%\\<publisher>\\<app>. The publisher was "Unknown"
-until 1.4.1, then "Nekobyte-Coding"; from 1.8.4 it's "Michael-Froehlke". macOS names the folder
+until 1.4.1, then "Nekobyte-Coding"; from 2.0.0 it's "Michael-Froehlke". macOS names the folder
 after the app ID (earlier IDs ended .opendisco or .ubnt-discover), Linux after the app's name.
 
 Bringing data over happens once, the first time a version with a new folder name opens (the app

@@ -1235,8 +1235,7 @@ class _MobileRecheckOpts:
 
 
 async def recheck_credentials(app):
-    """Recheck factory-default credentials on the open Ubiquiti device (SSH via phonessh or
-    HTTPS/HTTP fallback), then re-diagnose so FACTORY-LOGIN warnings appear or clear; Stop
+    """Recheck factory-default credentials on the open Ubiquiti device (SSH via phonessh), then re-diagnose so FACTORY-LOGIN warnings appear or clear; Stop
     cancels an in-progress recheck."""
     job = app.device_job
     if job:

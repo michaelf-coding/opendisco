@@ -201,8 +201,8 @@ Installers are on the [Releases](https://github.com/michaelf-coding/opendisco/re
 **Upgrading:** saved data (Settings and the networks file, hidden devices, device notes,
 config backups, remembered logins and SSH host keys) is retained with the new install and
 picked up the first time the new version opens. The Windows installer removes the earlier
-install; from 1.8.4 the Windows app keeps its data in
-`%LOCALAPPDATA%\Michael-Froehlke\OpenDisco` (1.4.1 to 1.8.3 used
+install; from 2.0.0 the Windows app keeps its data in
+`%LOCALAPPDATA%\Michael-Froehlke\OpenDisco` (1.4.1 to 1.8.x used
 `%LOCALAPPDATA%\Nekobyte-Coding\OpenDisco`, earlier versions `%LOCALAPPDATA%\Unknown\OpenDisco`).
 The first time a new version opens, it copies the earlier folder, checks the copy file by file
 and only then uses it; if that can't finish, it keeps using the earlier folder and tries again
@@ -635,12 +635,14 @@ Right-click a device in the table (or select it and use the **Device** menu):
   is kept as a backup.
 - **Change login…** (airMAX, EdgeOS) sets a new username and password. It won't set a factory
   password (`ubnt` or `ui`).
-- **Recheck credentials** (and **Check for Default Login** during scans) tests Ubiquiti gear
-  for factory logins (`ubnt`/`ubnt`, `ui`/`ui`, `root`/`ubnt`, `root`/`ui`) over SSH or, when
-  SSH is closed, fingerprinted Ubiquiti HTTPS/HTTP login pages, and optionally checks a chosen
-  saved login. Factory logins are never saved to the credential store; whenever a check or
-  device tool logs in with one, the device is flagged `FACTORY-LOGIN` (an error: red dot in the
-  app, red `❗` on the command line) until the factory login is explicitly rejected or replaced
+- **Recheck credentials** (and **Check for Default Login** during scans) checks whether Ubiquiti
+  gear still takes the factory login `ubnt`/`ubnt`: one attempt per device, over SSH only. A
+  chosen saved login is checked too, but only on a device you recheck from its own menu, never
+  on every device a scan finds. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
+  (100.64-127.x) and link-local addresses, never a public one (see
+  [Intended use and safeguards](#intended-use-and-safeguards)). Factory logins are never saved
+  to the credential store; whenever a check or device tool logs in with one, the device is
+  flagged `FACTORY-LOGIN` (an error: red dot in the app, red `❗` on the command line) until the factory login is explicitly rejected or replaced
   with **Change login…**. The flag is kept by MAC address with the app's settings, so it
   outlives rescans and restarts.
 - **Back up config** (airMAX, airFiber, LTU, GigaBeam, EdgeOS) reads the device's config and
@@ -867,7 +869,7 @@ Every problem found is listed below the table. `-v` shows every field each devic
 | `opendisco.py 10.20.0.0/24` | Also unicast-probes a routed subnet (another VLAN, a site over VPN) |
 | `opendisco.py --deep` | Adds TCP port checks (22, 80, 443, 8080, 8443, the standard ports given, and the ports each device reports, naming what answers) and the UniFi OS console API (`/api/system`, installed apps) |
 | `opendisco.py --deep --ssh-port 2222 --https-port 8443` | The same, flagging any device whose SSH or web UI isn't on the standard port |
-| `opendisco.py --check-default-login` | After discovery (and while temporary aliases/VLANs are active), checks Ubiquiti gear for factory logins over SSH or fingerprinted HTTPS/HTTP and flags matches as `FACTORY-LOGIN` (can't be combined with `--listen` or `--demo`) |
+| `opendisco.py --check-default-login` | After discovery (and while temporary aliases/VLANs are active), checks whether Ubiquiti gear at private, shared or link-local addresses still takes the factory login `ubnt`/`ubnt` (one attempt per device, over SSH) and flags it `FACTORY-LOGIN` (can't be combined with `--listen` or `--demo`) |
 | `opendisco.py --listen -t 60` | Sends nothing. Picks up adoption announcements and other hosts' discovery probes |
 | `opendisco.py --watch` | Live monitor that prints NEW, LOST, BACK, REBOOT, IP and CHANGED events |
 | `opendisco.py --raw` | Decodes and hex-dumps every UBNT packet as it arrives |
@@ -1365,6 +1367,45 @@ A real UniFi Express on the test network also showed these:
 Any field the tool doesn't recognise shows up under "Unknown TLVs" in `-v`. `--raw` captures
 a packet for decoding.
 
+## Intended use and safeguards
+
+OpenDisco is for technicians working on network equipment they administer: finding it,
+diagnosing it, updating it and securing it. These limits are part of the app, not settings, and
+apply to the app, the command line and Tunnel mode alike:
+
+- **Rejected logins.** After a device rejects 3 logins in 15 minutes, OpenDisco doesn't try
+  another login on it until the 15 minutes have passed, and after 10 rejected logins across all
+  devices in 15 minutes it doesn't try any. It says how long to wait. The counts are kept in
+  `login-limits.json` in the app's data folder (devices hashed, no addresses), so restarting the
+  app or running the command line again doesn't reset them. A login that works clears its
+  device's count.
+- **The default-login check** tries one login per device, Ubiquiti's factory login
+  `ubnt`/`ubnt`, over SSH only, at most once per scan; a device is checked once and again only
+  when its address changes or it looks reset. A saved login is tried only on a device you
+  recheck from its own menu. It checks only devices at private (10.x, 172.16-31.x, 192.168.x), shared
+  (100.64-127.x) and link-local (169.254.x) addresses, never a public one. Its own limit is 6
+  rejected logins per device a day, separate from yours, so it can't lock you out of a device.
+- **Public networks** are scanned, swept or given a temporary address only when the networks
+  file (Settings > Networks) lists them as yours. Private, shared and link-local networks need
+  no listing.
+- **Changes to a device** (config, login, firmware, reboot) need that device's admin login and a
+  confirmation, one device at a time. The config before a change is kept as a backup. Before a
+  config is applied, the device keeps a copy of the config it runs and a 10-minute timer: if
+  OpenDisco can't reach it again after the change, the device puts that config back and
+  restarts. A new EdgeOS password gets the same timer, stopped only once the new password
+  works.
+- **The activity log** (`activity.log` in the data folder) records rejected and refused logins,
+  working logins and every change made to a device, without passwords. The Full Export
+  includes it.
+- **The Full Export** leaves the secrets out of its config backups (passwords and their hashes,
+  Wi-Fi and RADIUS keys, SNMP communities). Export > Config backups saves them whole.
+- **Tunnel mode** works only through a Ubiquiti jump device. It adds temporary addresses on the
+  jump device only in private or shared networks, never in the subnet of its default gateway,
+  and removes them when the connection closes. The command line asks for the Tunnel password at
+  a terminal; it isn't read from the environment.
+- **The Terms of Use** (section 7) prohibit removing or bypassing these safeguards to use
+  OpenDisco on networks or equipment you aren't authorized to manage.
+
 ## Limitations
 
 - IPv4 only.
@@ -1465,7 +1506,8 @@ Linux one inside containers, so nothing big ends up in iCloud. Finished installe
 | `src/opendisco/phone.py`, `phone_android.py`, `phone_ios.py` | The phone screens, shared by Android and iPhone/iPad, and each one's native parts |
 | `src/opendisco/terminal.py` | The Terminal tab: SSH and ping sessions |
 | `src/opendisco/devicetools.py`, `devicegui.py`, `phonetools.py` | The device tools over SSH (firmware, config backups and uploads, Reboot, Locate, login, Scan from device) and their windows on desktops and phones |
-| `src/opendisco/credprobe.py` | Optional Ubiquiti default-login and saved-login verification over SSH and fingerprinted HTTPS/HTTP |
+| `src/opendisco/credprobe.py` | The optional default-login check: whether Ubiquiti gear still takes its factory login, over SSH |
+| `src/opendisco/auditlog.py` | The activity log: the logins the app tried and the changes it made to devices, in the data folder and the Full Export |
 | `src/opendisco/sshrun.py`, `phonessh.py`, `sshcommon.py`, `credstore.py`, `savedlogins.py` | SSH for the device tools (the computer's `ssh` and `scp`; asyncssh on phones and on a Linux system without them; what both share: the login, result and error), remembered logins in the system's credential store, and Settings' saved logins |
 | `src/opendisco/demo.py`, `demossh.py` | The Demo network's made-up tower, in-memory SSH/shell simulator and state isolation |
 | `src/opendisco/vulns.py` | The CVE check and its updates from the NVD and Ubiquiti's advisories |

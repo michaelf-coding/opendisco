@@ -210,8 +210,11 @@ class Session:
     to collect; once it ends, Enter starts it again with the same settings."""
 
     def __init__(self, sid: str, device_key: str, kind: str, title: str, argv: list,
-                 password: "str | dict | None" = None):
+                 password: "str | dict | None" = None, limits=None):
         self.sid, self.device_key, self.kind, self.title, self.argv = sid, device_key, kind, title, argv
+        # The login (sshcommon.Login) a reconnect counts against: the app's limits on rejected logins
+        # hold for Enter's reconnects too, and a password ssh asks for again counts as rejected.
+        self.limits = limits
         # In memory only, to log in again after a reconnect. Through other devices (ssh -J), one
         # per device on the way: {the name its host key is filed under: password}.
         self.password = password or None
@@ -291,6 +294,7 @@ class Session:
                 return
         if not isinstance(self.password, dict) and self.kind == "ssh" and not self.login_failed:
             self.login_failed = True
+            self._note_rejected()
             self.tail = b""
             self.close()
 
@@ -334,7 +338,29 @@ class Session:
             self.write(data)
         elif b"\r" in data:
             self._emit(b"\r\n")
-            self.start()
+            if not self._limit_refused():
+                self.start()
+
+    def _limit_refused(self) -> bool:
+        """Whether the app's limit on rejected logins refuses a reconnect now (it says so)."""
+        if getattr(self, "limits", None) is None:
+            return False
+        try:
+            sshcommon.check_login_allowed(self.limits)
+        except sshcommon.SSHError as e:
+            from opendisco import auditlog
+            auditlog.record(self.limits, "login refused by limit", via="terminal")
+            self._emit(f"\x1b[33m[{e}]\x1b[0m\r\n".encode())
+            return True
+        return False
+
+    def _note_rejected(self) -> None:
+        """The device asked for the password again: a rejected login, counted as the tools count it."""
+        if getattr(self, "limits", None) is None:
+            return
+        from opendisco import auditlog
+        sshcommon.note_login_failed(self.limits)
+        auditlog.record(self.limits, "login rejected", via="terminal")
 
     def resize(self, cols: int, rows: int) -> None:
         if cols < 2 or rows < 2 or (rows, cols) == self.size:
@@ -384,7 +410,7 @@ class OwnSession(Session):
                  forward: tuple | None = None):
         self.login, self.command, self.forward = login, command, forward
         self.shell, self.asking = None, None  # asking: (typed so far, future, loop) while a password is asked
-        super().__init__(sid, device_key, kind, title, [], login.password)
+        super().__init__(sid, device_key, kind, title, [], login.password, limits=login if kind == "ssh" else None)
 
     def start(self) -> None:
         from opendisco import phonessh
@@ -418,6 +444,8 @@ class OwnSession(Session):
         For a device's own SSH session, none: the login didn't work, so the session ends with
         login_failed and the login window asks again (as Session does)."""
         if self.kind == "ssh" and not isinstance(self.password, dict):
+            if not self.login_failed:
+                self._note_rejected()
             self.login_failed = True
             return None
         future = asyncio.get_running_loop().create_future()
@@ -585,8 +613,10 @@ class TerminalPane(webpane.Bridge):
         return next((self.sessions[sid] for sid in reversed(self.order)
                      if self.sessions[sid].device_key == device_key and self.sessions[sid].kind == kind), None)
 
-    def open(self, device_key: str, kind: str, title: str, argv: list, password: str | None = None) -> Session:
-        return self._add(title, lambda sid, title: Session(sid, device_key, kind, title, argv, password))
+    def open(self, device_key: str, kind: str, title: str, argv: list, password: str | None = None,
+             limits=None) -> Session:
+        """limits: the login (sshcommon.Login) its reconnects count against."""
+        return self._add(title, lambda sid, title: Session(sid, device_key, kind, title, argv, password, limits))
 
     def open_own(self, device_key: str, kind: str, title: str, login, command: str | None = None,
                  forward: tuple | None = None) -> Session:

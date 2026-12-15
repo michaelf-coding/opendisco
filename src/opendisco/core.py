@@ -5515,7 +5515,7 @@ examples:
                                 says, live, and whether its config survived
   %(prog)s --tunnel 203.0.113.10:2222 --tunnel-user admin
                                scan a remote site's network from the device a port forward
-                                reaches over SSH (password: asked, or OPENDISCO_TUNNEL_PASSWORD)
+                                reaches over SSH (the password is asked for at the terminal)
 
 VIA column:  ubnt = answered UBNT discovery (broadcast/unicast)   mcast = answered the
 multicast probe   announce = sent an unsolicited announcement   sniff = heard in traffic on
@@ -5547,11 +5547,11 @@ def parse_args(argv=None):
     g.add_argument("--ports", action="store_true", help=f"check TCP {', '.join(map(str, CHECK_PORTS))}")
     g.add_argument("--deep", action="store_true", help="--ports plus the UniFi OS console API")
     g.add_argument("--check-default-login", action="store_true",
-                   help="after discovery, defensively test Ubiquiti factory logins (ubnt/ubnt, ui/ui, "
-                        "root/ubnt, root/ui by device family) over SSH with an HTTPS/HTTP web UI fallback for those, "
-                        "plus up to two selected saved logins over SSH only, each login at most once per "
-                        "device, stopping on first success. "
-                        "Factory logins are flagged FACTORY-LOGIN and are never saved to the credential store.")
+                   help="after discovery, check whether Ubiquiti devices at private, shared (100.64/10) or "
+                        "link-local addresses still take the factory login ubnt/ubnt: one attempt per device, "
+                        "over SSH only, never at a public address. "
+                        "Devices that do are flagged FACTORY-LOGIN; factory logins are never saved to the "
+                        "credential store.")
     # Two flags rather than argparse.BooleanOptionalAction, which needs Python 3.9 (the command
     # line still runs on 3.8).
     g.add_argument("--save-device-credentials", dest="save_device_credentials", action="store_true",
@@ -5651,7 +5651,7 @@ def parse_args(argv=None):
     t.add_argument("--tunnel", metavar="HOST[:PORT]",
                    help="log in to this device over SSH (port 22 unless given, e.g. a router's port forward) and "
                         "scan its network from it: it pings its subnets and reads its ARP, bridge and LLDP tables. "
-                        "The password is asked for, or read from the OPENDISCO_TUNNEL_PASSWORD environment variable")
+                        "The password is asked for at the terminal")
     t.add_argument("--tunnel-user", metavar="USER", help="the username to log in to the tunnel's device with")
     t.add_argument("--tunnel-factory", dest="tunnel_factory", action="store_true", default=True,
                    help=argparse.SUPPRESS)
@@ -5717,6 +5717,11 @@ def parse_args(argv=None):
             p.error("--tunnel-user can't have spaces, quotes or line breaks")
     elif opts.tunnel_user:
         p.error("--tunnel-user goes with --tunnel")
+    public = public_targets(opts, p.error)
+    if public:
+        p.error(f"{', '.join(public[:3])}{' and more' if len(public) > 3 else ''}: a public network is scanned only "
+                f"when the networks file lists it as one of yours ({opts.networks}). Private (10.x, 172.16-31.x, "
+                "192.168.x), shared (100.64-127.x) and link-local networks need no listing")
     if opts.timeout is None:
         opts.timeout = 30.0 if opts.listen else 6.0
     opts.rate = max(10, opts.rate)
@@ -5751,6 +5756,40 @@ def parse_vlan_ids(specs, error) -> list:
                 error("--vlan: ranges are limited to 256 VLANs")
             ids.update(range(lo, hi + 1))
     return sorted(ids)
+
+
+# Networks scanned without being declared: private (RFC 1918), shared (RFC 6598) and link-local.
+# Any other (public) target or --alias network has to be inside a network the networks file lists,
+# the operator's statement that it's theirs.
+OWN_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                    "100.64.0.0/10", "169.254.0.0/16"))
+
+
+def _target_network(t: str):
+    try:
+        return ipaddress.IPv4Network(t, strict=False)
+    except ValueError:
+        try:
+            return ipaddress.IPv4Network(socket.gethostbyname(t))
+        except (OSError, UnicodeError):
+            return None  # (expand_targets says it can't be resolved)
+
+
+def public_targets(opts, parser_error) -> list:
+    """The targets and --alias networks that are public and not inside a network the networks
+    file lists ([] when there are none)."""
+    wanted = [(t, _target_network(t)) for t in opts.targets]
+    for spec in opts.alias or ():
+        try:
+            wanted += [(spec, a.network) for a in parse_alias_spec(spec)]
+        except ValueError:
+            continue  # (load_alias_targets says what's wrong with it)
+    public = [(t, net) for t, net in wanted if net is not None and not any(net.subnet_of(own) for own in OWN_NETS)]
+    if not public:
+        return []
+    declared = ([a.network for a in load_alias_targets(opts.networks, [], parser_error)]
+                if opts.networks and os.path.exists(opts.networks) else [])
+    return [t for t, net in public if not any(net.subnet_of(d) for d in declared)]
 
 
 def expand_targets(targets, parser_error):
@@ -6570,7 +6609,8 @@ def main(argv=None) -> int:
 
 def tunnel_cli(opts, log):
     """--tunnel: log in to the remote device, then scan its network from it (tunnel.py). The
-    password comes from OPENDISCO_TUNNEL_PASSWORD or is asked for; it's never printed."""
+    password is asked for at the terminal, never taken from the environment or a pipe, and never
+    printed."""
     import getpass
     from pathlib import Path
     from opendisco import sshcommon, sshrun, tunnel
@@ -6583,12 +6623,13 @@ def tunnel_cli(opts, log):
     if not sshrun.available():
         log("error: --tunnel needs ssh and scp")
         return 2
-    password = os.environ.get("OPENDISCO_TUNNEL_PASSWORD")
-    if password is None:
-        try:
-            password = getpass.getpass(f"Password for {opts.tunnel_user}@{host} port {port}: ")
-        except (EOFError, KeyboardInterrupt):
-            return 130
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):  # typed by a person, one login at a time
+        log("error: --tunnel asks for the password at a terminal; run it in one")
+        return 2
+    try:
+        password = getpass.getpass(f"Password for {opts.tunnel_user}@{host} port {port}: ")
+    except (EOFError, KeyboardInterrupt):
+        return 130
     known_hosts = Path(vulns.CACHE_DIR or vulns.default_data_dir()) / "known_hosts"  # the app's own
     login = sshcommon.Login(ip, port, opts.tunnel_user, password, tunnel.host_alias(ip, port), known_hosts)
     ok, said = tunnel.test(login)
@@ -6604,7 +6645,7 @@ def tunnel_cli(opts, log):
         STOP.set()
         log("Stopped.")
         return 130
-    except sshrun.SSHError as e:
+    except (sshrun.SSHError, tunnel.TunnelError) as e:
         log(f"error: {e}")
         return 1
     res.elapsed = time.monotonic() - started

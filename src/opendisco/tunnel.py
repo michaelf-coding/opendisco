@@ -72,17 +72,42 @@ def read_addresses(login, stop=None) -> list:
 
 class State(list):
     """The device's IPv4 addresses (core.Iface), with where this SSH connection comes from (as
-    the device sees it) and the networks it routes somewhere (not its default route)."""
+    the device sees it), the networks it routes somewhere (not its default route) and its
+    default gateways."""
     client: str = ""
     routes: list = []
+    gateways: list = []
+    ubiquiti: bool = False  # it identifies as Ubiquiti gear (UBIQUITI_TEST)
 
 
+# The only networks a temporary address goes in: private (RFC 1918) and shared address space
+# (RFC 6598, carrier-grade NAT). A public subnet on the device would take over traffic for
+# addresses that belong to someone else.
+ALIAS_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                      "100.64.0.0/10"))
+
+
+# What marks a device as Ubiquiti gear, as its own shell sees it: airOS, airFiber, LTU and UniFi
+# devices' /etc/board.info and /proc/ubnthal, EdgeOS's /opt/vyatta, UniFi OS's ubnt-device-info,
+# airOS's mca-status and ubntbox, or a system name that says Ubiquiti.
+UBIQUITI_TEST = ("{ test -e /etc/board.info || test -d /proc/ubnthal || test -d /opt/vyatta "
+                 "|| command -v ubnt-device-info || command -v mca-status || command -v ubntbox "
+                 "|| grep -qsi ubiquiti /etc/os-release /etc/openwrt_release /proc/device-tree/model; } "
+                 ">/dev/null 2>&1 && echo ubiquiti")
 STATE_COMMAND = ("echo @@addr; ip -o -4 addr show 2>/dev/null || ifconfig 2>/dev/null; echo @@client; "
-                 "echo $SSH_CONNECTION $SSH_CLIENT; echo @@route; ip -4 route show 2>/dev/null || route -n 2>/dev/null")
+                 "echo $SSH_CONNECTION $SSH_CLIENT; echo @@route; ip -4 route show 2>/dev/null || route -n 2>/dev/null; "
+                 f"echo @@ubnt; {UBIQUITI_TEST}")
 
 
 def read_state(login, stop=None) -> State:
     return parse_state(sshrun.run(login, STATE_COMMAND, timeout=40, stop=stop).out)
+
+
+def require_ubiquiti(state, name: str) -> None:
+    """Tunnel mode reaches a site only through Ubiquiti gear: TunnelError for any other device."""
+    if not getattr(state, "ubiquiti", False):
+        raise TunnelError(tr("{name} doesn't identify as Ubiquiti gear, so Tunnel mode won't use it: it works only "
+                             "through Ubiquiti devices (airMAX, airFiber, LTU, UniFi, EdgeMAX, UISP).", name=name))
 
 
 def parse_state(text: str) -> State:
@@ -90,11 +115,15 @@ def parse_state(text: str) -> State:
     state = State(parse_addresses("\n".join(parts.get("addr", []))))
     client = " ".join(parts.get("client", [])).split()
     state.client = client[0] if client and _IPV4.fullmatch(client[0]) else ""
-    routes = []
+    routes, gateways = [], []
     for line in parts.get("route", []):
         f = line.split()
         try:
-            if f and "/" in f[0]:  # ip route: 192.168.1.0/24 via 10.0.0.1 dev eth0
+            if len(f) >= 3 and f[0] == "default" and f[1] == "via" and _IPV4.fullmatch(f[2]):
+                gateways.append(f[2])  # ip route: default via 10.0.0.1 dev eth0
+            elif len(f) >= 3 and f[0] == "0.0.0.0" and _IPV4.fullmatch(f[1]) and f[2] == "0.0.0.0":
+                gateways.append(f[1])  # route -n: 0.0.0.0 10.0.0.1 0.0.0.0 UG ...
+            elif f and "/" in f[0]:  # ip route: 192.168.1.0/24 via 10.0.0.1 dev eth0
                 routes.append(ipaddress.IPv4Network(f[0], strict=False))
             elif len(f) >= 3 and _IPV4.fullmatch(f[0]) and _IPV4.fullmatch(f[2]):  # route -n
                 routes.append(ipaddress.IPv4Network(f"{f[0]}/{f[2]}", strict=False))
@@ -103,6 +132,8 @@ def parse_state(text: str) -> State:
         except ValueError:
             continue
     state.routes = [r for r in routes if r.prefixlen > 0]
+    state.gateways = [g for g in gateways if g != "0.0.0.0"]
+    state.ubiquiti = any(line.strip() == "ubiquiti" for line in parts.get("ubnt", []))
     return state
 
 
@@ -113,6 +144,9 @@ def in_use(state, net: ipaddress.IPv4Network) -> str:
     client = getattr(state, "client", "")
     if client and ipaddress.IPv4Address(client) in net:
         return tr("this connection comes from {ip}", ip=client)
+    for gateway in getattr(state, "gateways", ()):
+        if ipaddress.IPv4Address(gateway) in net:
+            return tr("its default gateway {ip} is there", ip=gateway)
     own = [i.network for i in state]
     for route in getattr(state, "routes", ()):
         if route.overlaps(net) and route not in own:
@@ -131,6 +165,19 @@ def _free_test(iface: str) -> str:
     detection on iface where the device has arping, else no ping reply)."""
     return (f"free() {{ if command -v arping >/dev/null 2>&1; then arping -D -q -c 2 -w 3 -I {iface} $1 "
             f">/dev/null 2>&1; else ! ping -c 1 -W 1 $1 >/dev/null 2>&1; fi; }}")
+
+
+def _alias_free(iface: str, label: str) -> str:
+    """A shell test: true when the device has no alias interface <iface>:<label> with an address
+    (one it had before is never given another address, nor taken down)."""
+    return f"! ifconfig {iface}:{label} 2>/dev/null | grep -q \"inet \""
+
+
+def _alias_down(iface: str, label: str, ips) -> str:
+    """Take the alias interface <iface>:<label> down, only when it holds one of ips (the app's)."""
+    pattern = "|".join(re.escape(ip) for ip in ips)
+    return (f"if ifconfig {iface}:{label} 2>/dev/null | grep -qE \"inet (addr:)?({pattern}) \"; then "
+            f"ifconfig {iface}:{label} down 2>/dev/null; fi")
 
 
 def parse_addresses(text: str) -> list:
@@ -185,12 +232,13 @@ def _sweep(ranges) -> str:
 
 def remove_alias_command(iface: str, own=()) -> str:
     """Take the temporary factory-subnet address off again (any of the candidates: the one used
-    isn't known if the look was cut short). Never one of the device's own addresses."""
+    isn't known if the look was cut short). Never one of the device's own addresses, nor an alias
+    interface of that name holding another address."""
     if not _IFACE.fullmatch(iface):
         raise ValueError(f"invalid interface name: {iface!r}")
     parts = [f"ip addr del {ip}/24 dev {iface} 2>/dev/null" for ip in FACTORY_CANDIDATES if ip not in own]
     if not any(ip in own for ip in FACTORY_CANDIDATES):
-        parts.append(f"ifconfig {iface}:{ALIAS_LABEL} down 2>/dev/null")
+        parts.append(_alias_down(iface, ALIAS_LABEL, [ip for ip in FACTORY_CANDIDATES if ip not in own]))
     return "; ".join(parts + ["true"])
 
 
@@ -208,7 +256,8 @@ def tunnel_command(p: Plan, path: str) -> str:
             _free_test(dev),
             f"A=; for c in {candidates}; do if free $c; then A=$c; break; fi; done",
             f"D=; if [ -n \"$A\" ]; then if ip addr add $A/24 dev {dev} 2>/dev/null; then D=\"ip addr del $A/24 dev "
-            f"{dev}\"; elif ifconfig {dev}:{ALIAS_LABEL} $A netmask 255.255.255.0 up 2>/dev/null; then "
+            f"{dev}\"; elif {_alias_free(dev, ALIAS_LABEL)} && "
+            f"ifconfig {dev}:{ALIAS_LABEL} $A netmask 255.255.255.0 up 2>/dev/null; then "
             f"D=\"ifconfig {dev}:{ALIAS_LABEL} down\"; fi; fi",
             "if [ -n \"$D\" ]; then trap \"$D 2>/dev/null\" EXIT INT TERM HUP; echo added $A; fi",
         ]
@@ -331,6 +380,7 @@ def scan(res, login, factory: bool = True, local=frozenset(), stop: threading.Ev
     (by the look itself, and from here after it, whatever happened)."""
     log = log or (lambda message: None)
     ifaces = read_state(login, stop)
+    require_ubiquiti(ifaces, login.ip)
     p = plan(ifaces, factory)
     why = in_use(ifaces, FACTORY_NET) if factory else ""
     if why:
@@ -458,7 +508,7 @@ class Alias:
     def remove_command(self) -> str:
         if self.how == "ip":
             return f"ip addr del {self.ip}/24 dev {self.iface} 2>/dev/null; true"
-        return f"ifconfig {self.iface}:{self.label} down 2>/dev/null; true"
+        return _alias_down(self.iface, self.label, [self.ip]) + "; true"
 
 
 def on_subnet(ifaces, ip: str) -> bool:
@@ -479,6 +529,9 @@ def add_alias(login, ifaces, ip: str, label: str, name: str = "") -> Alias:
     if not _IFACE.fullmatch(iface) or not re.fullmatch(r"[a-z0-9]{1,4}", label):
         raise ValueError("invalid interface or label")
     net = ipaddress.IPv4Network(f"{ip}/24", strict=False)
+    if not any(net.subnet_of(allowed) for allowed in ALIAS_NETS):
+        raise TunnelError(tr("Won't add a temporary address in {net} on {name}: only private networks (10.x, "
+                             "172.16-31.x, 192.168.x, 100.64-127.x) get one.", net=str(net), name=name))
     own = {i.ip for i in ifaces}
     base = int(net.network_address)
     candidates = [str(ipaddress.IPv4Address(base + n)) for n in (250, 249, 248, 247, 246)]
@@ -489,16 +542,34 @@ def add_alias(login, ifaces, ip: str, label: str, name: str = "") -> Alias:
                              "the wrong way.", net=str(net), name=name, reason=why))
     command = (f"{_free_test(iface)}; A=; for c in {' '.join(candidates)}; do if free $c; then A=$c; break; fi; "
                f"done; if [ -z \"$A\" ]; then echo none; elif ip addr add $A/24 dev {iface} 2>/dev/null; then "
-               f"echo ip $A; elif ifconfig {iface}:{label} $A netmask 255.255.255.0 up 2>/dev/null; then "
+               f"echo ip $A; elif {_alias_free(iface, label)} && "
+               f"ifconfig {iface}:{label} $A netmask 255.255.255.0 up 2>/dev/null; then "
                f"echo ifconfig $A; else echo failed; fi")
-    words = sshrun.run(login, command, timeout=40).out.split()
+    try:
+        words = sshrun.run(login, command, timeout=40).out.split()
+    except sshrun.SSHError as e:
+        if e.kind not in ("auth", "key", "limited", "algorithms"):  # (it may have got as far as adding one)
+            _remove_candidates(login, iface, label, candidates)
+        raise
     if len(words) >= 2 and words[0] in ("ip", "ifconfig") and words[1] in candidates:
         return Alias(iface, words[1], net, words[0], label)
     if words[:1] == ["none"]:
         raise TunnelError(tr("Couldn't add a temporary address on {name}: every address it tries in {net} "
                              "answers already.", name=name, net=str(net)))
+    _remove_candidates(login, iface, label, candidates)  # (an answer it can't read: one may be on it)
     raise TunnelError(tr("Couldn't add a temporary address on {name}: it refused (ip addr add, ifconfig).",
                          name=name))
+
+
+def _remove_candidates(login, iface: str, label: str, candidates) -> None:
+    """After add_alias couldn't tell what it did: take off any address it may have added (only the
+    candidates, which aren't the device's own, and the alias interface only while it holds one)."""
+    command = "; ".join([f"ip addr del {c}/24 dev {iface} 2>/dev/null" for c in candidates]
+                        + [_alias_down(iface, label, candidates), "true"])
+    try:
+        sshrun.run(login, command, timeout=30)
+    except sshrun.SSHError:
+        pass
 
 
 def remove_alias(login, alias: Alias) -> None:
