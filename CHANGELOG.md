@@ -6,6 +6,14 @@ when it came out. The Linux packages of 1.1.0 to 1.3.1 were added then too; thos
 never released for Linux. README.md's "Versions and platforms" lists each version's platforms
 and known issues.
 
+## 2.1.1 (2026-12-15)
+
+- **Mac:** the Passwords pop-up no longer opens over a password box and hides the dots as you
+  type. 2.0.1's fix didn't stop it in Add saved login or other windows with two password
+  boxes.
+- The search box at the top of the main window takes the free room in the bar, up to a set
+  width, so more of what you type shows. It still narrows for a small window.
+
 ## 2.1.0 (2026-12-14)
 
 - **Tunnel mode**: scan a remote site's network from one device there that you reach over SSH,
